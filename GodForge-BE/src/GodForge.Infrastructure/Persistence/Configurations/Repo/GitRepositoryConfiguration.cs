@@ -31,6 +31,7 @@ public sealed class GitRepositoryConfiguration : IEntityTypeConfiguration<GitRep
         builder.Property(r => r.WebhookId).HasColumnName("webhook_id");
         builder.Property(r => r.WebhookConfirmedAt).HasColumnName("webhook_confirmed_at");
         builder.Property(r => r.SyncGeneration).HasColumnName("sync_generation").IsConcurrencyToken();
+        builder.Property(r => r.ProvisionGeneration).HasColumnName("provision_generation").HasDefaultValue(1L).IsConcurrencyToken();
         builder.HasIndex(r => new { r.Provider, r.HostedRepositoryId }).IsUnique()
             .HasFilter("hosted_repository_id IS NOT NULL").HasDatabaseName("ux_repositories_hosted_identity");
         builder.Property(r => r.WorkspaceKey).HasColumnName("workspace_key").HasMaxLength(200);

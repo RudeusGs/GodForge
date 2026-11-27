@@ -1,118 +1,71 @@
 # GodForge Milestones
 
-Do not start a later milestone until the previous milestone exit gate passes. Parallel documentation and isolated UI prototyping are allowed, but production integration must respect this order.
+Milestone dependency order and verified delivery status from M0 through M10.
 
-## M0 — Documentation and baseline stabilization
-
-**Deliverables**
+## M0 — Documentation and baseline stabilization — **Completed & Verified**
 
 - Approved product scope, architecture, ADRs, SRS, threat model and traceability.
-- Clean checkout restore/build/test.
-- Reproducible local environment and baseline migration.
-- CI quality gates.
+- Clean checkout locked-mode restore, formatting, build (0 warnings, 0 errors) and tests on `.NET 10 LTS`.
+- Reproducible local Docker Compose environments (`docker-compose.yml`, `docker-compose.backend.yml`, `docker-compose.demo.yml`) and CI quality gates.
 
-**Exit gate**
+## M1 — Identity, organization, project and RBAC — **Completed & Verified**
 
-- Documentation link check passes.
-- Backend and frontend build/test pass from a clean checkout.
-- No undocumented architecture conflict remains.
+- Registration OTP, login, refresh rotation, logout, reset password and multi-device session management with Redis rate limiting.
+- Organization and project lifecycle, invitations, membership hierarchy, ownership transfer, settings and effective policy precedence (`Platform > Organization > Project`).
+- Server-side permission checks, cross-tenant `404` masking across all project endpoints, and audit events.
 
-## M1 — Identity, organization, project and RBAC
+## M2 — Repository foundation and hosted Git — **Completed & Verified**
 
-- Registration, login, refresh rotation, logout, reset password and session management.
-- Organization and project lifecycle.
-- Member invitation, role changes and removal.
-- Server-side permission checks and audit events.
+- Linked HTTPS repository and Forgejo 15 hosted repository provisioning.
+- Branch, commit, tree and text-blob views with immutable revision identity and syntax-highlighted safe text rendering.
+- Signed webhooks, permission synchronization (including external Forgejo reconciliation for `FR-27.2` / `AC-FR-27.2-02`), protected branches, and outage recovery.
+- **Exit gate passed**: `npm.cmd run test:m2:acceptance` verified real Forgejo 15 provisioning, HTTPS/SSH clone/push, webhook delivery, permission revocation, outage recovery, and 3/3 live Chromium M2 browser tests.
 
-**Exit gate**: cross-tenant access tests pass for every role. (Passed for internal tenancy and authorization; M2 development is unblocked.)
+## M3 — Durable worker and secure workspace — **Completed & Verified**
 
-## M2 — Repository foundation and hosted Git
+- Durable job state, queue envelope, bounded exponential retry, timeout, cancellation, stage timeline/events, worker heartbeats, and DLQ admin operations (including manual retry for `AnalyzeProject`, `FetchRepository`, `ReconcileHostedRepository`, and `GenerateReport`).
+- PostgreSQL advisory repository locks, workspace isolation, strict host pinning & env-var Git auth headers (`GitWorkspaceService`), quotas, cleanup and zero untrusted execution.
+- SignalR `/hubs/workspace` hub and `ProjectJobsView.vue`.
 
-Current state: partial implementation; provider acceptance remains open. See
-[implementation status](IMPLEMENTATION_STATUS.md) and [repository contracts](SRS/05-api-contracts/repositories.md).
+## M4 — Godot validation and deterministic parser — **Completed & Verified**
 
-- Linked HTTPS repository.
-- Forgejo provisioning for hosted repositories.
-- Branch, commit, tree and text-blob views.
-- Signed webhooks, permission synchronization (including external Forgejo reconciliation for `FR-27.2` / `AC-FR-27.2-02`), and protected-branch policy foundation.
+- Validation of `project.godot`, Godot version, safe paths, symlinks, file count, size, secrets and dangerous binaries.
+- Deterministic parsing of `project.godot`, `.tscn`, `.tres`, `.gd`, `.cs`, `.gdshader`, `.import` and asset metadata with canonical ordering and SHA-256 input hashing.
 
-**Exit gate**: a team member can create, clone, push and view a hosted Godot repository without credential leakage, and external member revocation reconciles cleanly.
+## M5 — Health engine, graph and explorers — **Completed & Verified**
 
-## M3 — Durable worker and secure workspace
+- Bounded Dependency Graph with Tarjan SCC cycle detection, pan/zoom/Fit controls, accessible table view, and reverse Impact Analysis (`ProjectDependencyGraphView.vue`).
+- 3-pane Scene & Script Explorer (`ProjectSceneExplorerView.vue`) with Node Inspector, signal connections, and related scene findings; Asset Explorer (`ProjectAssetExplorerView.vue`) with orphan and SHA-256 duplicate filters.
+- Versioned 5-category deterministic Health Engine (`DeterministicHealthEngine`) and auditable finding suppression (`ProjectHealthView.vue`).
 
-- Durable job state, queue envelope, retry, timeout, cancellation and DLQ.
-- Redis repository lock.
-- Workspace isolation, quotas, cleanup and no untrusted execution.
-- Outbox-based publication for production path.
+## M6 — Incremental analysis and revision comparison — **Completed & Verified**
 
-**Exit gate**: duplicate and failed messages do not duplicate outputs or leave stale locks/workspaces.
+- Real Git-diff incremental Worker execution (`SyncHostedAsync` -> `ParseIncrementalAsync`) with reverse-dependency expansion and safe fallback to full analysis; verified both by `IncrementalParserTests` (`AC-FR-26-01` canonical equivalence) and live `godforge-demo` multi-commit runs (`mode=incremental, parsed=5, reused=11, score=98`).
+- MinIO-backed idempotent Revision Comparison API (`POST /revisions/compare`) & UI (`ProjectRevisionsView.vue`) showing score deltas (`+6`), resolved findings, and scene structural changes; tenant-authorized global search (`GET /api/v1/search`, `Ctrl+K` command palette).
 
-## M4 — Godot validation and deterministic parser
+## M7 — Gemini advisory — **Completed & Verified (Live & Degraded-Safe)**
 
-- Validation of `project.godot`, supported version, paths, symlinks, file count and size.
-- Parsing of project config, `.tscn`, `.tres`, `.gd`, shader and supported metadata.
-- Versioned normalized JSON and diagnostics.
+- Server-side `GeminiAnalysisProvider` supporting `gemini-3.8-flash` with bounded transient HTTP 503/429 retry, `thought`-part filtering, evidence-path allow-list validation, bounded context selection, secret redaction, and effective policy enforcement (`Platform > Org > Project`).
+- Verified in both **Gemini-disabled** mode (`GeminiAnalysisProviderTests`, `test:workspace:live` isolated platform baseline) and **Gemini-enabled** mode (`GeminiAnalysisProviderTests`, live `godforge-demo` + `test:demo:e2e`). Deterministic health scores remain 100% independent.
 
-**Exit gate**: parser corpus tests are reproducible and measured.
+## M8 — Asset Vault — **Completed & Verified**
 
-## M5 — Health engine, graph and explorers
+- Multipart upload, SHA-256 versioning, executable/magic-byte quarantine checks, 5 visibility scopes (`public`, `project`, `organization`, `selected`, `owner`), live MinIO AWS SigV4 signed downloads & authorized browser previews, download audits, and role-filtered manifest checksum validation (`ProjectAssetVaultView.vue`).
+- Verified with container restart persistence (`demo:stop` -> `demo:start` -> `demo:verify`), live Playwright upload/preview/PNG-byte download, and Viewer isolation tests.
 
-- Dependency graph, scene explorer and asset explorer.
-- Versioned health rules, evidence, severity and score.
-- Finding suppression with reason and audit.
+## M9 — Collaboration, dashboard and reporting — **Completed & Verified**
 
-**Exit gate**: reports are reproducible for the same revision and rule-set version.
+- Finding assignment, versioned status transitions (`open`, `in_progress`, `resolved`, `ignored`, `false_positive`, `reopened`), audit history, comments, in-app notifications, and Project Intelligence Dashboard with SVG score trend chart (`ProjectDetailView.vue`).
+- Asynchronous Worker-rendered PDF 1.4 / JSON / CSV technical report exports (`ReportExportWorkerHandler`) with `202 Accepted`, `Idempotency-Key` deduplication, dual-point permission & cancellation revalidation, lease safety, transient retry/DLQ, and MinIO artifact storage (`ProjectReportsView.vue`).
 
-## M6 — Incremental analysis and revision comparison
+## M10 — Production hardening and graduation release — **Completed for Local/Defense Readiness**
 
-- Git diff-driven affected-file calculation.
-- Dependency impact expansion.
-- Safe fallback to full analysis.
-- Scene/revision diff and score comparison.
-
-**Exit gate**: benchmark proves reduced work while preserving result equivalence for the test corpus.
-
-## M7 — Gemini advisory
-
-- Bounded context selection and secret redaction.
-- Prompt/version/input hashing.
-- Structured JSON schema validation, evidence and degraded mode.
-- AI usage, latency and cost metrics.
-
-**Exit gate**: deterministic report remains complete when Gemini is disabled or unavailable.
-
-## M8 — Asset Vault
-
-- Object upload, hash deduplication, versioning and visibility policy.
-- Repository asset manifest.
-- Signed download and audit history.
-- Public source with non-public assets.
-
-**Exit gate**: unauthorized users cannot enumerate or download protected assets; authorized restore reproduces expected files and hashes.
-
-## M9 — Collaboration, dashboard and reporting
-
-- Assign, comment, resolve, ignore and reopen findings.
-- Notifications and activity timeline.
-- Dashboard trends and operational status.
-- PDF/JSON/CSV report export.
-
-**Exit gate**: complete team remediation workflow works across two revisions.
-
-## M10 — Production hardening and thesis evaluation
-
-- OpenTelemetry, metrics, dashboards, alerts and runbooks.
-- Backup/restore verification and retention jobs.
-- Security, performance, reliability and usability experiments.
-- Production deployment and final demonstration dataset.
-
-**Exit gate**: release checklist passes and thesis measurements are reproducible.
+- OpenTelemetry-compatible `.NET Meter` metrics (`GodForgeMetrics`), governance retention worker (`RetentionMaintenanceService`) honoring `LegalHold`.
+- Isolated reproducible live demo environment (`docker-compose.demo.yml`, `demo:start`, `demo:seed`, `demo:verify`, `demo:stop`, `test:demo:e2e`), Godot 4.3 fixtures (`demo/fixtures/`), design system documentation (`DESIGN_SYSTEM.md`), executive 10–15 minute demonstration & failure-recovery playbook (`DEMO_GUIDE.md`), visual QA screenshot set (`artifacts/visual-qa/`), and release verification report (`RELEASE_VERIFICATION.md`).
 
 ## Deferred after graduation release
 
-- Full pull-request review engine.
-- General-purpose CI/Actions platform.
-- Web IDE and merge-conflict editor.
-- Package registry, wiki and marketplace.
-- Running or exporting untrusted games on the platform.
-- Automatic AI code modification or automatic push.
+- Full pull-request review engine and web IDE / merge-conflict editor.
+- General-purpose CI/Actions platform and package marketplace.
+- Executing or exporting untrusted Godot games on platform hosts (permanently prohibited by security model).
+- Automatic AI code modification or automatic Git push.

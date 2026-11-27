@@ -16,20 +16,29 @@ export async function startProvider() {
   process.env.GODFORGE_M2_INSTANCE_SECRET = secret();
   process.env.Forgejo__WebhookSecret = secret();
   process.env.Forgejo__ApiToken = '';
+  process.env.ForgejoIdentityProvisioning__AdminApiToken = '';
   if (compose(['ps', '-aq']).trim()) throw new Error('M2 test project already exists; refusing to take ownership of it.');
   environmentOwned = true;
   compose(['up', '-d', '--wait', 'forgejo-db', 'forgejo'], { stdio: 'inherit' });
   process.env.GODFORGE_TEST_FORGEJO_URL = 'http://localhost:33000';
-  for (const role of ['service', 'developer', 'viewer', 'revoked', 'owner']) {
+  for (const role of ['service', 'provisioner', 'developer', 'viewer', 'revoked', 'owner']) {
     const username = `forgejo-${role}`;
+    const isProvisioner = role === 'provisioner';
     compose(['exec', '-T', 'forgejo', 'forgejo', 'admin', 'user', 'create', '--username', username,
-      '--password', `M2!${secret()}`, '--email', `${username}@example.test`, '--must-change-password=false']);
+      '--password', `M2!${secret()}`, '--email', `${username}@example.test`, '--must-change-password=false',
+      ...(isProvisioner ? ['--admin'] : [])]);
+    const scopes = isProvisioner
+      ? 'write:admin,write:user'
+      : role === 'service'
+        ? 'write:user,write:repository'
+        : 'read:user,write:repository';
     const output = compose(['exec', '-T', 'forgejo', 'forgejo', 'admin', 'user', 'generate-access-token',
-      '--username', username, '--token-name', 'isolated-m2', '--scopes', role === 'service' ? 'write:user,write:repository' : 'read:user,write:repository', '--raw']);
+      '--username', username, '--token-name', 'isolated-m2', '--scopes', scopes, '--raw']);
     const token = output.trim().split(/\s+/).at(-1);
     if (!/^[a-f0-9]{40}$/.test(token)) throw new Error('Bootstrap returned an unexpected token format (redacted).');
     process.env[`GODFORGE_TEST_FORGEJO_${role.toUpperCase()}_TOKEN`] = token;
     if (role === 'service') process.env.Forgejo__ApiToken = token;
+    if (role === 'provisioner') process.env.ForgejoIdentityProvisioning__AdminApiToken = token;
   }
   const version = await fetch('http://localhost:33000/api/v1/version').then(r => r.json());
   if (!version.version.startsWith('15.0.11')) throw new Error('Unexpected provider runtime version.');

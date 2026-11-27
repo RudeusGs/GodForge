@@ -1,41 +1,275 @@
 <script setup lang="ts">
-import { watch } from 'vue';
+import { useWorkspaceContext } from '@/features/workspace/context';
+import { computed, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
-import { projectsApi } from '@/api/workspace/projects.api';
-import { organizationsApi } from '@/api/workspace/organizations.api';
-import { useResource, WorkspaceUnavailable } from '@/features/workspace/workspaceState';
+import { useI18n } from 'vue-i18n';
+import { collaborationApi, type ProjectDashboardData } from '@/api/collaboration.api';
+import { jobsOpsApi } from '@/api/jobs.api';
+import { useResource } from '@/features/workspace/workspaceState';
+import { hasProjectRole } from '@/features/workspace/projectWorkspace';
+import { formatLocaleDate } from '@/i18n';
+import { formatRoleLabel, formatStatusLabel, formatVisibilityLabel } from '@/i18n/labels';
 import ResourceState from '@/components/workspace/ResourceState.vue';
-import ProjectSectionNav from '@/components/workspace/ProjectSectionNav.vue';
+import GfStatCard from '@/components/ui/GfStatCard.vue';
+import GfBadge from '@/components/ui/GfBadge.vue';
+
 const route = useRoute();
-const { data, loading, error, load } = useResource(async () => {
-    const organizationId = String(route.params.organizationId);
-    const project = (await projectsApi.get(String(route.params.projectId))).data;
-    if (project.organizationId !== organizationId) throw new WorkspaceUnavailable();
-    const org = (await organizationsApi.get(organizationId)).data;
-    return { project, org };
+const { t } = useI18n();
+const dashboard = ref<ProjectDashboardData | null>(null);
+const triggering = ref(false);
+const actionNotice = ref('');
+
+let dashboardGen = 0;
+
+const context = useWorkspaceContext();
+const { data, loading, error, load } = useResource(() => context.resolve(String(route.params.organizationId), String(route.params.projectId)));
+
+watch(() => route.path, load, { immediate: true });
+
+watch(
+    () => data.value?.project,
+    async (proj) => {
+        const gen = ++dashboardGen;
+        dashboard.value = null;
+        if (!proj || !hasProjectRole(proj.currentUserRole)) return;
+        try {
+            const dashRes = await collaborationApi.getDashboard(proj.id);
+            if (gen === dashboardGen) dashboard.value = dashRes.data ?? null;
+        } catch {
+            if (gen === dashboardGen) dashboard.value = null;
+        }
+    },
+    { immediate: true },
+);
+
+const scoreTone = computed<'success' | 'warning' | 'danger' | 'brand'>(() => {
+    const score = dashboard.value?.latestHealthScore;
+    if (score == null) return 'brand';
+    if (score >= 85) return 'success';
+    if (score >= 65) return 'warning';
+    return 'danger';
 });
-watch(() => route.fullPath, load, { immediate: true });
-const date = (value: string) => new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(value));
+
+const trendCoords = computed(() => {
+    const pts = dashboard.value?.healthTrend ?? [];
+    return pts.map((p, i) => ({
+        ...p,
+        x: pts.length === 1 ? 120 : (i / (pts.length - 1)) * 212 + 14,
+        y: 66 - (Math.max(0, Math.min(100, p.score)) / 100) * 54,
+    }));
+});
+
+const trendPoints = computed(() => trendCoords.value.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' '));
+const trendArea = computed(() => {
+    const coords = trendCoords.value;
+    if (coords.length < 2) return '';
+    const first = coords[0]!;
+    const last = coords[coords.length - 1]!;
+    return `${first.x.toFixed(1)},70 ${trendPoints.value} ${last.x.toFixed(1)},70`;
+});
+const trendDelta = computed(() => {
+    const pts = dashboard.value?.healthTrend ?? [];
+    if (pts.length < 2) return null;
+    return pts[pts.length - 1]!.score - pts[0]!.score;
+});
+
+async function triggerAnalysis() {
+    if (!data.value || triggering.value) return;
+    triggering.value = true;
+    actionNotice.value = '';
+    try {
+        await jobsOpsApi.triggerAnalysis(data.value.project.id, { includeAi: false });
+        actionNotice.value = t('workspace.project.analysisQueued');
+    } catch {
+        actionNotice.value = t('workspace.project.analysisFailed');
+    } finally {
+        triggering.value = false;
+    }
+}
 </script>
+
 <template>
     <ResourceState :loading="loading" :error="error" @retry="load">
         <template v-if="data">
-            <nav aria-label="Breadcrumb" class="mb-6 text-sm text-slate-400"><router-link class="text-cyan-300 hover:underline" :to="{ name: 'organizationProjects', params: { organizationId: data.org.id } }">{{ data.org.name }} / Projects</router-link><span> / {{ data.project.name }}</span></nav>
-            <h1 class="text-3xl font-semibold">{{ data.project.name }}</h1>
-            <p class="mt-3 break-all text-slate-400">{{ data.org.slug }} / {{ data.project.slug }}</p>
-            <ProjectSectionNav :project="data.project" />
-            <section class="workspace-panel mt-8"><h2 class="text-lg font-semibold">Project overview</h2>
-                <p v-if="data.project.description" class="mt-4 whitespace-pre-wrap break-words text-slate-300">{{ data.project.description }}</p>
-                <p v-else class="mt-4 text-slate-400">No description provided.</p>
-                <dl class="mt-6 grid gap-6 sm:grid-cols-2">
-                    <div><dt class="text-sm text-slate-400">Your project role</dt><dd class="mt-1">{{ data.project.currentUserRole }}</dd></div>
-                    <div><dt class="text-sm text-slate-400">Status</dt><dd class="mt-1">{{ data.project.status }}</dd></div>
-                    <div><dt class="text-sm text-slate-400">Visibility</dt><dd class="mt-1">{{ data.project.visibility }}</dd></div>
-                    <div><dt class="text-sm text-slate-400">Created</dt><dd class="mt-1">{{ date(data.project.createdAt) }}</dd></div>
-                    <div><dt class="text-sm text-slate-400">Updated</dt><dd class="mt-1">{{ date(data.project.updatedAt) }}</dd></div>
-                    <div><dt class="text-sm text-slate-400">Metadata version</dt><dd class="mt-1">{{ data.project.version }}</dd></div>
+            <nav :aria-label="$t('ui.breadcrumb')" class="mb-3 text-xs text-[var(--gf-text-secondary)]">
+                <router-link class="text-[var(--gf-brand)] hover:underline" :to="{ name: 'organizationProjects', params: { organizationId: data.org.id } }">{{ data.org.name }} / {{ t('common.nav.projects') }}</router-link>
+                <span> / {{ data.project.name }}</span>
+            </nav>
+
+            <div class="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <h1 class="text-2xl font-bold tracking-tight sm:text-3xl">{{ data.project.name }}</h1>
+                        <GfBadge :tone="data.project.status === 'active' ? 'success' : 'warning'" dot>{{ formatStatusLabel(data.project.status) }}</GfBadge>
+                        <GfBadge tone="neutral">{{ formatVisibilityLabel(data.project.visibility) }}</GfBadge>
+                        <GfBadge tone="neutral"><span class="inline-block first-letter:uppercase">{{ $i18n.locale === 'vi-VN' ? formatRoleLabel(data.project.currentUserRole) : data.project.currentUserRole }}</span></GfBadge>
+                        <GfBadge v-if="dashboard?.godotVersion && dashboard.godotVersion !== 'unknown'" tone="brand">Godot {{ dashboard.godotVersion }}</GfBadge>
+                    </div>
+                    <p class="mt-1 text-sm text-[var(--gf-text-secondary)]">{{ data.project.description }}</p>
+                </div>
+                <div v-if="hasProjectRole(data.project.currentUserRole)" class="flex flex-wrap items-center gap-2">
+                    <router-link class="gf-btn-primary" :to="`/organizations/${data.org.id}/projects/${data.project.id}/graph`">
+                        <i class="bi bi-diagram-3" aria-hidden="true" />
+                        <span>{{ t('workspace.project.openCanvas') }}</span>
+                    </router-link>
+                    <button type="button" v-if="data.project.status === 'active' && data.org.status === 'active' && ['projectOwner','maintainer','developer'].includes(data.project.currentUserRole)" class="workspace-button" :disabled="triggering" @click="triggerAnalysis">
+                        <i class="bi bi-play-fill" aria-hidden="true" />
+                        <span>{{ triggering ? t('workspace.project.queueing') : t('workspace.project.runAnalysis') }}</span>
+                    </button>
+                    <router-link class="workspace-button" :to="`/organizations/${data.org.id}/projects/${data.project.id}/reports`">
+                        <i class="bi bi-file-earmark-pdf" aria-hidden="true" /> {{ t('workspace.project.exportReport') }}
+                    </router-link>
+                </div>
+            </div>
+
+            <p v-if="actionNotice" role="status" class="mt-3 rounded-md border border-[var(--gf-brand)]/40 bg-[var(--gf-brand-soft)] px-3.5 py-2 text-xs text-[var(--gf-text)]">{{ actionNotice }}</p>
+
+
+            <!-- Project Intelligence Summary -->
+            <template v-if="dashboard">
+                <section :aria-label="$t('ui.projectIntelligenceSummary')" class="mt-5 grid gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+                    <GfStatCard
+                        :label="t('workspace.project.healthScore')"
+                        :value="dashboard.latestHealthScore != null ? `${dashboard.latestHealthScore} / 100` : '—'"
+                        :hint="dashboard.latestCommitSha ? t('workspace.project.revisionLabel', { sha: dashboard.latestCommitSha.slice(0, 8) }) : t('workspace.project.noRevisionYet')"
+                        :tone="scoreTone"
+                    />
+                    <GfStatCard
+                        :label="t('workspace.project.openFindings')"
+                        :value="dashboard.openFindings"
+                        :hint="t('workspace.project.findingsBreakdown', { critical: dashboard.criticalFindings, warning: dashboard.warningFindings, resolved: dashboard.resolvedFindings })"
+                        :tone="dashboard.criticalFindings > 0 ? 'danger' : dashboard.warningFindings > 0 ? 'warning' : 'success'"
+                    />
+                    <GfStatCard
+                        :label="t('workspace.project.godotStructure')"
+                        :value="t('workspace.dashboard.scenesCount', { count: dashboard.sceneCount })"
+                        :hint="t('workspace.project.structureSummary', { scripts: dashboard.scriptCount, assets: dashboard.assetCount, cycles: dashboard.cycleCount })"
+                        tone="brand"
+                    />
+                    <GfStatCard
+                        :label="t('workspace.project.assetVault')"
+                        :value="t('workspace.project.protectedCount', { count: dashboard.vaultAssetCount })"
+                        :hint="dashboard.repositoryStatus ? t('workspace.dashboard.repoStatus', { status: formatStatusLabel(dashboard.repositoryStatus) }) : '—'"
+                    />
+                </section>
+
+
+                <div class="mt-5 grid gap-5 lg:grid-cols-3">
+                    <section class="workspace-panel lg:col-span-2">
+                        <div class="flex items-center justify-between">
+                            <h2 class="text-base font-semibold">{{ t('workspace.project.healthBreakdown') }}</h2>
+                            <router-link class="text-xs font-medium text-[var(--gf-brand)] hover:underline" :to="`/organizations/${data.org.id}/projects/${data.project.id}/health`">
+                                {{ t('workspace.project.inspectAllFindings') }}
+                            </router-link>
+                        </div>
+                        <div class="mt-4 grid gap-3 sm:grid-cols-2">
+                            <div v-for="cat in [
+                                { name: t('workspace.project.catStructure'), score: dashboard.structureScore },
+                                { name: t('workspace.project.catDependency'), score: dashboard.dependencyScore },
+                                { name: t('workspace.project.catAssetHygiene'), score: dashboard.assetScore },
+                                { name: t('workspace.project.catSecurity'), score: dashboard.securityScore },
+                                { name: t('workspace.project.catMaintainability'), score: dashboard.maintainabilityScore },
+                            ]" :key="cat.name" class="gf-card-elevated p-3">
+                                <div class="flex items-center justify-between text-xs">
+                                    <span class="font-medium text-[var(--gf-text-secondary)]">{{ cat.name }}</span>
+                                    <span class="font-mono font-semibold">{{ cat.score }}/100</span>
+                                </div>
+                                <div class="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--gf-border)]">
+                                    <div class="h-full rounded-full transition-all" :style="{ width: `${cat.score}%`, backgroundColor: cat.score >= 85 ? 'var(--gf-success)' : cat.score >= 65 ? 'var(--gf-warning)' : 'var(--gf-danger)' }" />
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+
+                    <section class="workspace-panel flex flex-col justify-between">
+                        <div class="flex items-start justify-between gap-2">
+                            <div>
+                                <h2 class="text-base font-semibold">{{ t('workspace.project.healthTrend') }}</h2>
+                                <p class="mt-1 text-xs text-[var(--gf-text-secondary)]">{{ t('workspace.project.trendSubtitle', { count: dashboard.healthTrend?.length ?? 0 }) }}</p>
+                            </div>
+                            <GfBadge v-if="trendDelta !== null" :tone="trendDelta > 0 ? 'success' : trendDelta < 0 ? 'danger' : 'neutral'">
+                                {{ trendDelta >= 0 ? `+${trendDelta}` : trendDelta }} {{ $t('ui.pts') }}
+                            </GfBadge>
+                        </div>
+                        <div v-if="(dashboard.healthTrend?.length ?? 0) > 0" class="mt-4">
+                            <svg viewBox="0 0 240 82" class="h-24 w-full" role="img" :aria-label="$t('ui.healthScoreTrendChart')">
+                                <defs>
+                                    <linearGradient id="gfTrendFill" x1="0" y1="0" x2="0" y2="1">
+                                        <stop offset="0%" stop-color="var(--gf-brand)" stop-opacity="0.24" />
+                                        <stop offset="100%" stop-color="var(--gf-brand)" stop-opacity="0.02" />
+                                    </linearGradient>
+                                </defs>
+                                <line x1="10" y1="16" x2="230" y2="16" stroke="var(--gf-border)" stroke-dasharray="3 3" stroke-width="0.75" />
+                                <line x1="10" y1="43" x2="230" y2="43" stroke="var(--gf-border)" stroke-dasharray="3 3" stroke-width="0.75" />
+                                <line x1="10" y1="70" x2="230" y2="70" stroke="var(--gf-border)" stroke-width="0.75" />
+                                <polygon v-if="trendArea" :points="trendArea" fill="url(#gfTrendFill)" />
+                                <polyline fill="none" stroke="var(--gf-brand)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" :points="trendPoints" />
+                                <circle v-for="(pt, idx) in trendCoords" :key="idx" :cx="pt.x" :cy="pt.y" r="3" fill="var(--gf-surface)" stroke="var(--gf-brand)" stroke-width="1.8">
+                                    <title>{{ pt.shortSha }}: {{ pt.score }}/100</title>
+                                </circle>
+                            </svg>
+                            <div class="mt-1 flex justify-between font-mono text-[10px] text-[var(--gf-text-muted)]">
+                                <span>{{ dashboard.healthTrend?.[0]?.shortSha }} ({{ dashboard.healthTrend?.[0]?.score }})</span>
+                                <span>{{ dashboard.healthTrend?.[dashboard.healthTrend.length - 1]?.shortSha }} ({{ dashboard.healthTrend?.[dashboard.healthTrend.length - 1]?.score }})</span>
+                            </div>
+                        </div>
+                        <p v-else class="mt-4 text-xs text-[var(--gf-text-muted)]">{{ t('workspace.project.trendEmpty') }}</p>
+                    </section>
+                </div>
+
+                <!-- Recent Jobs & Activity -->
+                <div class="mt-5 grid gap-5 lg:grid-cols-[3fr_2fr]">
+                    <section class="workspace-panel">
+                        <div class="flex items-center justify-between">
+                            <h2 class="text-base font-semibold">{{ t('workspace.project.recentJobs') }}</h2>
+                            <router-link class="text-xs font-medium text-[var(--gf-brand)] hover:underline" :to="`/organizations/${data.org.id}/projects/${data.project.id}/jobs`">{{ t('common.actions.viewAll') }} →</router-link>
+                        </div>
+                        <ul v-if="(dashboard.recentJobs?.length ?? 0) > 0" class="mt-3 divide-y divide-[var(--gf-border)] text-xs">
+                            <li v-for="j in (dashboard.recentJobs ?? []).slice(0, 5)" :key="j.id" class="flex items-center justify-between gap-2 py-2.5">
+                                <span class="font-mono font-medium">{{ j.type }}</span>
+                                <div class="flex items-center gap-2">
+                                    <GfBadge :tone="j.status === 'Completed' ? 'success' : j.status === 'Failed' || j.status === 'DeadLettered' ? 'danger' : 'brand'">{{ formatStatusLabel(j.status) }}</GfBadge>
+                                    <span class="font-mono text-[11px] text-[var(--gf-text-muted)]">{{ j.progress }}%</span>
+                                </div>
+                            </li>
+                        </ul>
+                        <p v-else class="mt-3 text-xs text-[var(--gf-text-muted)]">{{ t('workspace.project.noJobsYet') }}</p>
+                    </section>
+
+                    <section class="workspace-panel">
+                        <h2 class="text-base font-semibold">{{ t('workspace.project.recentActivity') }}</h2>
+                        <ul v-if="(dashboard.recentActivity?.length ?? 0) > 0" class="mt-3 divide-y divide-[var(--gf-border)] text-xs">
+                            <li v-for="a in (dashboard.recentActivity ?? []).slice(0, 5)" :key="a.id" class="flex items-center justify-between gap-2 py-2.5">
+                                <span class="truncate font-mono text-[var(--gf-text)]">{{ a.action }}</span>
+                                <span class="shrink-0 text-[11px] text-[var(--gf-text-muted)]">{{ formatLocaleDate(a.createdAt, true) }}</span>
+                            </li>
+                        </ul>
+                        <p v-else class="mt-3 text-xs text-[var(--gf-text-muted)]">{{ t('workspace.project.noActivityYet') }}</p>
+                    </section>
+                </div>
+            </template>
+
+            <!-- Project Metadata Footer Card -->
+            <details class="work-disclosure mt-6">
+                <summary>
+                    <i class="bi bi-info-circle" aria-hidden="true" />
+                    <span>{{ t('workspace.project.overviewTitle') }}</span>
+                </summary>
+                <dl class="grid gap-4 text-xs sm:grid-cols-3">
+                    <div>
+                        <dt class="text-[var(--gf-text-muted)]">{{ $t('ui.createdLabel') }}</dt>
+                        <dd class="mt-0.5 font-mono">{{ formatLocaleDate(data.project.createdAt) }}</dd>
+                    </div>
+                    <div>
+                        <dt class="text-[var(--gf-text-muted)]">{{ $t('ui.metadataVersion') }}</dt>
+                        <dd class="mt-0.5 font-mono">v{{ data.project.version }}</dd>
+                    </div>
+                    <div>
+                        <dt class="text-[var(--gf-text-muted)]">{{ $t('ui.role') }}</dt>
+                        <dd class="mt-0.5 font-medium">{{ formatRoleLabel(data.project.currentUserRole) }}</dd>
+                    </div>
                 </dl>
-            </section>
+            </details>
         </template>
     </ResourceState>
 </template>

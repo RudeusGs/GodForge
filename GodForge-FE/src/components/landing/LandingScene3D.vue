@@ -61,11 +61,11 @@ onUnmounted(() => {
                 <div class="scene-card__top">
                     <span><i></i><i></i><i></i></span>
                     <b>emberfall / world.tscn</b>
-                    <em>LIVE</em>
+                    <em>{{ $t('ui.live') }}</em>
                 </div>
                 <div class="scene-card__body">
                     <aside>
-                        <span>SCENE TREE</span>
+                        <span>{{ $t('ui.sceneTreeLabel') }}</span>
                         <b>◇ World</b><small>⌞ Player</small><small>⌞ Environment</small><small>⌞ HUD</small>
                     </aside>
                     <div class="scene-map">
@@ -79,13 +79,13 @@ onUnmounted(() => {
                         <i class="scene-dot scene-dot--one"></i><i class="scene-dot scene-dot--two"></i><i class="scene-dot scene-dot--three"></i><i class="scene-dot scene-dot--four"></i>
                     </div>
                 </div>
-                <div class="scene-card__status"><span><i></i> Analysis complete</span><b>92 / 100</b></div>
+                <div class="scene-card__status"><span><i></i> {{ $t('ui.analysisComplete') }}</span><b>92 / 100</b></div>
             </div>
 
-            <div class="scene-float scene-float--health"><small>PROJECT HEALTH</small><strong>92</strong><span>Excellent</span><div><i></i></div></div>
-            <div class="scene-float scene-float--commit"><small>LATEST REVISION</small><strong>8e4a2d1</strong><span>deterministic · verified</span></div>
-            <div class="scene-badge scene-badge--one">24 scenes</div>
-            <div class="scene-badge scene-badge--two">0 critical</div>
+            <div class="scene-float scene-float--health"><small>{{ $t('ui.projectHealth') }}</small><strong>92</strong><span>{{ $t('ui.excellentLabel') }}</span><div><i></i></div></div>
+            <div class="scene-float scene-float--commit"><small>{{ $t('ui.latestRevision') }}</small><strong>8e4a2d1</strong><span>{{ $t('ui.deterministicVerified') }}</span></div>
+            <div class="scene-badge scene-badge--one">{{ $t('ui.24Scenes') }}</div>
+            <div class="scene-badge scene-badge--two">{{ $t('ui.0Critical') }}</div>
         </div>
     </div>
 </template>

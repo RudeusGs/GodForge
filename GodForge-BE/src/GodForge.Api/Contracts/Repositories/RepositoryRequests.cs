@@ -13,4 +13,5 @@ public sealed record LinkRepositoryRequest(
 public sealed record TriggerRepositoryAnalysisRequest(
     string? Branch,
     string AnalysisProfile = "health_overview",
-    bool IncludeAi = false);
+    bool IncludeAi = false,
+    string? OutputLocale = null);

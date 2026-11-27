@@ -82,7 +82,8 @@ Health Mode loads the deterministic health report for the current revision throu
 `intelligenceApi.getHealth` endpoint and colours nodes by the worst severity among their findings
 (`low`, `medium`, `high`, `critical`). Findings that could not be loaded resolve to an empty set
 rather than a fabricated "no issues" state, and the navigator exposes a findings chip so the count is
-always visible.
+always visible. Findings are matched to nodes on the normalized repository path, because the health
+report scopes findings by a plain path while nodes are keyed by a `res://` key.
 
 ### Viewport culling
 
@@ -95,8 +96,11 @@ reveals the nodes without a refetch.
 
 - `EnhancedDependencyNode.vue` dispatches to a type-specific body (`scene`, `script`, `asset`,
   `resource`, `shader`, `missing`) and renders a health badge when Health Mode is active.
-- `EdgeLabel.vue` renders localized relation names for the seven canonical parser relations —
-  `instances`, `attaches`, `uses`, `references`, `extends`, `preload`, `load`.
+- `GraphRelationEdge.vue` renders the edge path and the localized relation name for the seven
+  canonical parser relations — `instances`, `attaches`, `uses`, `references`, `extends`, `preload`,
+  `load`. Vue Flow resolves edge slots as `edge-${type}`, so the label is produced by a dedicated
+  edge component registered on the `VueFlow` instance rather than by a generic slot. The component
+  is marked raw so Vue does not wrap it in a reactive proxy.
 - Resource classification resolves `.gdshader`/`.shader` **before** `.tres`/`.res`, and `.res` is
   recognized as a resource type.
 - Node metadata (public method count, signal count, exported property count, scene node/connection
@@ -164,11 +168,12 @@ metadata labels are defined in `GodForge-FE/src/i18n/locales/en/intelligence.ts`
 
 - Test suite: `TC-GRAPH-*`, including canonical output, cycles, missing edges, impact and bounds.
 - Frontend unit suites: `graphLayout.spec.ts` (module determinism, 100+ node layout, cycle safety,
-  viewport culling), `nodeVisuals.spec.ts` (classification and detail mapping),
-  `relationLabels.spec.ts` (7-relation coverage and i18n key existence), `zoomHysteresis.spec.ts`
-  (boundaries, oscillation, hysteresis), `modulePaths.spec.ts` (derivation and collapse projection),
-  `graphModes.spec.ts` (mode definitions and bilingual coverage), `useGraphSource.spec.ts`
-  (detail caching, page size, missing-node suppression), `ProjectDependencyGraphView.spec.ts`
-  (mode switching, zoom tier, health data, module collapse).
+  viewport culling), `nodeVisuals.spec.ts` (classification and detail mapping), `relationLabels.spec.ts`
+  (7-relation coverage and i18n key existence), `zoomHysteresis.spec.ts` (boundaries, oscillation,
+  hysteresis), `modulePaths.spec.ts` (derivation and collapse projection), `graphModes.spec.ts`
+  (mode definitions and bilingual coverage), `useGraphSource.spec.ts` (detail caching, page size,
+  missing-node suppression), `graphI18nParity.spec.ts` (EN/VI key parity), `GraphRelationEdge.spec.ts`
+  (localized relation rendering), `ProjectDependencyGraphView.spec.ts` (mode switching, zoom tier,
+  health data, module collapse).
 - Metrics: node/edge count, graph build/query latency, truncation and impact-analysis fallback.
 - Large-graph tests enforce depth/node limits.

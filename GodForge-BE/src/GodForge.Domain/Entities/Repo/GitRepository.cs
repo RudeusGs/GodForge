@@ -23,6 +23,7 @@ public sealed class GitRepository : BaseAuditableEntity, ISoftDeletable
     public long? WebhookId { get; private set; }
     public DateTimeOffset? WebhookConfirmedAt { get; private set; }
     public long SyncGeneration { get; private set; }
+    public long ProvisionGeneration { get; private set; } = 1;
     public void BeginMetadataSync() { SyncGeneration = checked(SyncGeneration + 1); }
     public string? WorkspaceKey { get; private set; }
     public GitRepositoryStatus GitRepositoryStatus { get; private set; }
@@ -57,6 +58,7 @@ public sealed class GitRepository : BaseAuditableEntity, ISoftDeletable
             ProvisionIdentity = Guid.NewGuid().ToString("N"),
             DefaultBranch = defaultBranch,
             AutoAnalyzeEnabled = autoAnalyzeEnabled,
+            ProvisionGeneration = 1,
             GitRepositoryStatus = GitRepositoryStatus.ProvisioningPending,
             CreatedAt = now,
             UpdatedAt = now
@@ -76,7 +78,7 @@ public sealed class GitRepository : BaseAuditableEntity, ISoftDeletable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
         ArgumentException.ThrowIfNullOrWhiteSpace(cloneUrl);
-        if (GitRepositoryStatus != GitRepositoryStatus.Provisioning)
+        if (GitRepositoryStatus is not (GitRepositoryStatus.Provisioning or GitRepositoryStatus.RecoveryRequired))
             throw new InvalidOperationException("Repository is not provisioning.");
         HostedRepositoryId = providerId;
         RemoteUrl = cloneUrl;
@@ -93,6 +95,57 @@ public sealed class GitRepository : BaseAuditableEntity, ISoftDeletable
             throw new InvalidOperationException("Repository cannot fail provisioning.");
         GitRepositoryStatus = GitRepositoryStatus.ProvisioningFailed;
         LastErrorCode = errorCode;
+        UpdatedAt = now;
+    }
+
+    public void MarkRecoveryRequired(string errorCode, DateTimeOffset now)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(errorCode);
+        if (Mode != RepositoryMode.InternalHosted || HostedRepositoryId is not null || DeletedAt is not null)
+            throw new InvalidOperationException("Repository cannot enter recovery state.");
+        GitRepositoryStatus = GitRepositoryStatus.RecoveryRequired;
+        LastErrorCode = errorCode.Trim();
+        UpdatedAt = now;
+    }
+
+    public void ReconfigureFailedHostedProvisioning(string name, string defaultBranch, bool autoAnalyzeEnabled, DateTimeOffset now)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(defaultBranch);
+        if (Mode != RepositoryMode.InternalHosted || HostedRepositoryId is not null || DeletedAt is not null ||
+            GitRepositoryStatus is not (GitRepositoryStatus.ProvisioningFailed or GitRepositoryStatus.RecoveryRequired))
+            throw new InvalidOperationException("Only a failed or recovery-required hosted setup can be reconfigured.");
+
+        HostedName = name.Trim();
+        DefaultBranch = defaultBranch.Trim();
+        AutoAnalyzeEnabled = autoAnalyzeEnabled;
+        ProvisionGeneration = checked(ProvisionGeneration + 1);
+        GitRepositoryStatus = GitRepositoryStatus.ProvisioningPending;
+        LastErrorCode = null;
+        UpdatedAt = now;
+    }
+
+    public void PrepareHostedRecovery(DateTimeOffset now)
+    {
+        if (Mode != RepositoryMode.InternalHosted || HostedRepositoryId is not null || DeletedAt is not null ||
+            GitRepositoryStatus is not (GitRepositoryStatus.ProvisioningFailed or GitRepositoryStatus.RecoveryRequired))
+            throw new InvalidOperationException("Only a failed or recovery-required hosted setup can be recovered.");
+
+        ProvisionGeneration = checked(ProvisionGeneration + 1);
+        GitRepositoryStatus = GitRepositoryStatus.ProvisioningPending;
+        LastErrorCode = null;
+        UpdatedAt = now;
+    }
+
+    public void AbandonFailedHostedSetup(DateTimeOffset now)
+    {
+        if (Mode != RepositoryMode.InternalHosted || HostedRepositoryId is not null || DeletedAt is not null ||
+            GitRepositoryStatus is not (GitRepositoryStatus.ProvisioningFailed or GitRepositoryStatus.RecoveryRequired))
+            throw new InvalidOperationException("Only an unprovisioned failed hosted setup can be abandoned.");
+
+        ProvisionGeneration = checked(ProvisionGeneration + 1);
+        DeletedAt = now;
+        GitRepositoryStatus = GitRepositoryStatus.Disabled;
         UpdatedAt = now;
     }
 
@@ -180,6 +233,17 @@ public sealed class GitRepository : BaseAuditableEntity, ISoftDeletable
         LastSyncedAt = now;
         LastErrorCode = null;
         GitRepositoryStatus = GitRepositoryStatus.Ready;
+        UpdatedAt = now;
+    }
+
+    public void RecoverReadyAfterSync(DateTimeOffset now)
+    {
+        if (GitRepositoryStatus == GitRepositoryStatus.Error)
+        {
+            GitRepositoryStatus = GitRepositoryStatus.Ready;
+            LastErrorCode = null;
+        }
+        LastSyncedAt = now;
         UpdatedAt = now;
     }
 

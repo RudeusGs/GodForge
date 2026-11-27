@@ -92,7 +92,7 @@ PostgreSQL is the durable source of GodForge business state. This document defin
 | `dependency_graph_snapshots` | metadata/analysis run, graph version, checksum | run unique |
 | `dependency_graph_nodes` | snapshot, stable node key, type, label/ref | snapshot+key unique |
 | `dependency_graph_edges` | snapshot, source, target, type | snapshot+source+target+type unique |
-| `ai_analysis_runs` | deterministic analysis, provider/model/prompt/input hash, status, usage | AI identity unique |
+| `ai_analysis_runs` | deterministic analysis, provider/model/prompt/**`output_locale`** (nullable for legacy runs)/input hash, status, usage | `ix_ai_analysis_runs_cache` (includes `output_locale`), `ix_ai_analysis_runs_project_commit_locale` |
 | `ai_findings` | AI run, category, summary, evidence refs, confidence | AI run/category |
 
 ### `storage`
@@ -108,7 +108,7 @@ PostgreSQL is the durable source of GodForge business state. This document defin
 | `asset_manifests` | repository/snapshot or project manifest version, path, asset/version, checksum | manifest+path unique |
 | `asset_download_audits` | asset/version, actor, result, time | asset/time, actor/time |
 | `asset_licenses` | asset/version, SPDX/custom metadata | asset/version |
-| `report_exports` | project, revisions, format, job, artifact, status | project+time, idempotency key |
+| `report_exports` | project, revisions, format, **`output_locale`**, **`include_ai_advisory`**, job, artifact, status | project+time, idempotency key |
 | `scene_diffs` | base/head revisions, versions, artifact/summary | diff identity unique |
 
 ### `collab`

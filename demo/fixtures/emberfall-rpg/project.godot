@@ -1,0 +1,14 @@
+config_version=5
+
+[application]
+
+config/name="Emberfall RPG"
+config/description="Action RPG sample workspace for GodForge deterministic analysis."
+run/main_scene="res://scenes/world/overworld.tscn"
+config/features=PackedStringArray("4.3", "Forward Plus")
+config/icon="res://assets/textures/ember_icon.png"
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720

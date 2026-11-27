@@ -7,5 +7,14 @@ services:
       Frontend__BaseUrl: http://127.0.0.1:25173
       Frontend__AllowedOrigins__0: http://127.0.0.1:25173
       Frontend__AllowedOrigins__1: http://127.0.0.1:25173
+      Gemini__Enabled: "false"
+      Gemini__ApiKey: ""
+  worker:
+    environment:
+      Gemini__Enabled: "false"
+      Gemini__ApiKey: ""
   mailpit:
     ports: !override ["127.0.0.1:28025:8025"]
+
+  minio:
+    ports: !override []

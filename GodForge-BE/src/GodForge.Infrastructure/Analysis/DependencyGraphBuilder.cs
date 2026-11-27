@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using GodForge.Application.Common.Interfaces;
 using GodForge.Domain.Entities.Analysis;
@@ -16,7 +17,7 @@ public sealed class DependencyGraphBuilder : IDependencyGraphBuilder
     };
 
     private static readonly Regex ExtResourceRegex = new(
-        @"\[ext_resource\s+type=""(?<type>[^""]+)""[^\]]*\bpath=""(?<path>res://[^""]+)""[^\]]*\]",
+        @"\[ext_resource\s+[^\]]*\bpath=""(?<path>res://[^""]+)""[^\]]*\]",
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
         TimeSpan.FromSeconds(1));
 
@@ -44,9 +45,7 @@ public sealed class DependencyGraphBuilder : IDependencyGraphBuilder
     {
         var root = Path.GetFullPath(workspacePath);
         if (!Directory.Exists(root))
-        {
             throw new DirectoryNotFoundException("Repository workspace does not exist.");
-        }
 
         var options = new EnumerationOptions
         {
@@ -57,13 +56,17 @@ public sealed class DependencyGraphBuilder : IDependencyGraphBuilder
 
         var files = Directory.EnumerateFiles(root, "*", options)
             .Where(path => !IsIgnored(root, path) && IsTrackedFile(path))
-            .Take(_settings.MaxFiles + 1) // Just to prevent unbounded iteration, but analyzer already checks limits
+            .OrderBy(path => Path.GetRelativePath(root, path), StringComparer.Ordinal)
+            .Take(_settings.MaxFiles + 1)
             .ToList();
 
+        var existingPaths = new HashSet<string>(
+            files.Select(f => $"res://{Path.GetRelativePath(root, f).Replace('\\', '/')}"),
+            StringComparer.OrdinalIgnoreCase);
+
         var graphSnapshotId = Guid.NewGuid();
-        var nodes = new Dictionary<string, DependencyGraphNode>(StringComparer.OrdinalIgnoreCase);
-        var edges = new List<DependencyGraphEdge>();
-        var cycleCount = 0;
+        var nodes = new Dictionary<string, (string Type, string RelativePath, string Label, bool IsMissing)>(StringComparer.OrdinalIgnoreCase);
+        var rawEdges = new List<(string Source, string Target, string Relation)>();
 
         foreach (var file in files)
         {
@@ -73,49 +76,20 @@ public sealed class DependencyGraphBuilder : IDependencyGraphBuilder
             var nodeType = GetNodeType(file);
 
             if (!nodes.ContainsKey(nodeKey))
-            {
-                nodes[nodeKey] = DependencyGraphNode.Create(
-                    graphSnapshotId,
-                    nodeKey,
-                    nodeType,
-                    relativePath,
-                    Path.GetFileName(file),
-                    null);
-            }
+                nodes[nodeKey] = (nodeType, relativePath, Path.GetFileName(file), false);
 
-            if (new FileInfo(file).Length > _settings.MaxTextFileBytes)
-            {
-                continue;
-            }
+            if (new FileInfo(file).Length > _settings.MaxTextFileBytes) continue;
 
             try
             {
                 var content = await File.ReadAllTextAsync(file, cancellationToken);
-
-                if (nodeType == "scene" || nodeType == "resource")
+                if (nodeType is "scene" or "resource")
                 {
                     foreach (Match match in ExtResourceRegex.Matches(content))
                     {
                         var targetPath = match.Groups["path"].Value;
-                        if (!nodes.ContainsKey(targetPath))
-                        {
-                            var targetRelative = targetPath["res://".Length..];
-                            nodes[targetPath] = DependencyGraphNode.Create(
-                                graphSnapshotId,
-                                targetPath,
-                                GetNodeType(targetRelative),
-                                targetRelative,
-                                Path.GetFileName(targetRelative),
-                                null);
-                        }
-
-                        var relation = GetRelation(nodeType, nodes[targetPath].NodeType);
-                        edges.Add(DependencyGraphEdge.Create(
-                            graphSnapshotId,
-                            nodeKey,
-                            targetPath,
-                            relation,
-                            1.0m));
+                        EnsureTargetNode(nodes, targetPath, existingPaths);
+                        rawEdges.Add((nodeKey, targetPath, GetRelation(nodeType, nodes[targetPath].Type)));
                     }
                 }
                 else if (nodeType == "script")
@@ -123,25 +97,8 @@ public sealed class DependencyGraphBuilder : IDependencyGraphBuilder
                     foreach (Match match in ScriptDependenciesRegex.Matches(content))
                     {
                         var targetPath = match.Groups["path"].Value;
-                        if (!nodes.ContainsKey(targetPath))
-                        {
-                            var targetRelative = targetPath["res://".Length..];
-                            nodes[targetPath] = DependencyGraphNode.Create(
-                                graphSnapshotId,
-                                targetPath,
-                                GetNodeType(targetRelative),
-                                targetRelative,
-                                Path.GetFileName(targetRelative),
-                                null);
-                        }
-
-                        var relation = NormalizeScriptRelation(match.Groups["operation"].Value);
-                        edges.Add(DependencyGraphEdge.Create(
-                            graphSnapshotId,
-                            nodeKey,
-                            targetPath,
-                            relation,
-                            1.0m));
+                        EnsureTargetNode(nodes, targetPath, existingPaths);
+                        rawEdges.Add((nodeKey, targetPath, NormalizeScriptRelation(match.Groups["operation"].Value)));
                     }
                 }
             }
@@ -151,22 +108,49 @@ public sealed class DependencyGraphBuilder : IDependencyGraphBuilder
             }
         }
 
-        // Deduplicate edges
         var uniqueEdges = new List<DependencyGraphEdge>();
         var edgeKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var edge in edges)
+        var adjacency = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        var inDegree = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var outDegree = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (src, tgt, rel) in rawEdges.OrderBy(e => e.Source, StringComparer.Ordinal).ThenBy(e => e.Target, StringComparer.Ordinal).ThenBy(e => e.Relation, StringComparer.Ordinal))
         {
-            var key = $"{edge.SourceNodeKey}|{edge.TargetNodeKey}|{edge.Relation}";
-            if (edgeKeys.Add(key))
-            {
-                uniqueEdges.Add(edge);
-            }
+            var key = $"{src}|{tgt}|{rel}";
+            if (!edgeKeys.Add(key)) continue;
+            uniqueEdges.Add(DependencyGraphEdge.Create(graphSnapshotId, src, tgt, rel, 1.0m));
+            if (!adjacency.TryGetValue(src, out var list)) adjacency[src] = list = new List<string>();
+            list.Add(tgt);
+            outDegree[src] = outDegree.GetValueOrDefault(src) + 1;
+            inDegree[tgt] = inDegree.GetValueOrDefault(tgt) + 1;
         }
 
-        // Simple cycle detection could go here if needed, setting cycleCount.
-        // For MVP, we defer full cycle detection to the client or a background job.
+        // Tarjan's Strongly Connected Components algorithm for deterministic cycle detection
+        var cycles = DetectCycles(nodes.Keys.OrderBy(k => k, StringComparer.Ordinal).ToList(), adjacency);
+        var cyclicNodes = new HashSet<string>(cycles.SelectMany(c => c), StringComparer.OrdinalIgnoreCase);
 
-        var graphHashBytes = SHA256.HashData(Encoding.UTF8.GetBytes(string.Join(",", edgeKeys.OrderBy(k => k))));
+        var finalNodes = nodes
+            .OrderBy(kv => kv.Key, StringComparer.Ordinal)
+            .Select(kv =>
+            {
+                var metrics = JsonSerializer.Serialize(new
+                {
+                    inDegree = inDegree.GetValueOrDefault(kv.Key),
+                    outDegree = outDegree.GetValueOrDefault(kv.Key),
+                    isMissing = kv.Value.IsMissing,
+                    inCycle = cyclicNodes.Contains(kv.Key)
+                });
+                return DependencyGraphNode.Create(
+                    graphSnapshotId,
+                    kv.Key,
+                    kv.Value.Type,
+                    kv.Value.RelativePath,
+                    kv.Value.Label,
+                    metrics);
+            })
+            .ToList();
+
+        var graphHashBytes = SHA256.HashData(Encoding.UTF8.GetBytes(string.Join(",", edgeKeys.OrderBy(k => k, StringComparer.Ordinal))));
         var graphHash = Convert.ToHexString(graphHashBytes).ToLowerInvariant();
 
         var snapshot = DependencyGraphSnapshot.Create(
@@ -175,13 +159,90 @@ public sealed class DependencyGraphBuilder : IDependencyGraphBuilder
             snapshotId,
             analysisRunId,
             graphHash,
-            nodes.Count,
+            finalNodes.Count,
             uniqueEdges.Count,
-            cycleCount,
+            cycles.Count,
             _clock.UtcNow,
             graphSnapshotId);
 
-        return (snapshot, nodes.Values.ToList(), uniqueEdges);
+        return (snapshot, finalNodes, uniqueEdges);
+    }
+
+    public static IReadOnlyList<IReadOnlyList<string>> DetectCycles(
+        IReadOnlyList<string> allNodes,
+        IReadOnlyDictionary<string, List<string>> adjacency)
+    {
+        var index = 0;
+        var indices = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var lowLink = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var onStack = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var stack = new Stack<string>();
+        var cycles = new List<IReadOnlyList<string>>();
+
+        void StrongConnect(string v)
+        {
+            indices[v] = index;
+            lowLink[v] = index;
+            index++;
+            stack.Push(v);
+            onStack.Add(v);
+
+            if (adjacency.TryGetValue(v, out var neighbors))
+            {
+                foreach (var w in neighbors)
+                {
+                    if (!indices.ContainsKey(w))
+                    {
+                        StrongConnect(w);
+                        lowLink[v] = Math.Min(lowLink[v], lowLink[w]);
+                    }
+                    else if (onStack.Contains(w))
+                    {
+                        lowLink[v] = Math.Min(lowLink[v], indices[w]);
+                    }
+                }
+            }
+
+            if (lowLink[v] == indices[v])
+            {
+                var scc = new List<string>();
+                while (true)
+                {
+                    var w = stack.Pop();
+                    onStack.Remove(w);
+                    scc.Add(w);
+                    if (string.Equals(w, v, StringComparison.OrdinalIgnoreCase)) break;
+                }
+
+                if (scc.Count > 1)
+                {
+                    scc.Sort(StringComparer.Ordinal);
+                    cycles.Add(scc);
+                }
+                else if (scc.Count == 1 && adjacency.TryGetValue(v, out var selfEdges) && selfEdges.Any(e => string.Equals(e, v, StringComparison.OrdinalIgnoreCase)))
+                {
+                    cycles.Add(scc);
+                }
+            }
+        }
+
+        foreach (var node in allNodes)
+        {
+            if (!indices.ContainsKey(node))
+                StrongConnect(node);
+        }
+
+        return cycles;
+    }
+
+    private static void EnsureTargetNode(
+        Dictionary<string, (string Type, string RelativePath, string Label, bool IsMissing)> nodes,
+        string targetPath,
+        HashSet<string> existingPaths)
+    {
+        if (nodes.ContainsKey(targetPath)) return;
+        var targetRelative = targetPath.StartsWith("res://", StringComparison.Ordinal) ? targetPath["res://".Length..] : targetPath;
+        nodes[targetPath] = (GetNodeType(targetRelative), targetRelative, Path.GetFileName(targetRelative), !existingPaths.Contains(targetPath));
     }
 
     private static bool IsIgnored(string root, string path)
@@ -194,7 +255,7 @@ public sealed class DependencyGraphBuilder : IDependencyGraphBuilder
     private static bool IsTrackedFile(string path)
     {
         var ext = Path.GetExtension(path).ToLowerInvariant();
-        return ext is ".tscn" or ".gd" or ".cs" or ".tres" or ".png" or ".jpg" or ".wav" or ".ogg" or ".json";
+        return ext is ".tscn" or ".gd" or ".cs" or ".tres" or ".png" or ".jpg" or ".jpeg" or ".webp" or ".svg" or ".wav" or ".ogg" or ".mp3" or ".glb" or ".gltf" or ".gdshader" or ".json";
     }
 
     private static string GetNodeType(string path)
@@ -204,7 +265,7 @@ public sealed class DependencyGraphBuilder : IDependencyGraphBuilder
         {
             ".tscn" => "scene",
             ".gd" or ".cs" => "script",
-            ".tres" => "resource",
+            ".tres" or ".gdshader" => "resource",
             _ => "asset"
         };
     }
@@ -215,7 +276,6 @@ public sealed class DependencyGraphBuilder : IDependencyGraphBuilder
         if (sourceType == "scene" && targetType == "script") return "attaches";
         if (sourceType == "scene" && targetType == "resource") return "uses";
         if (sourceType == "scene" && targetType == "asset") return "references";
-        if (sourceType == "resource") return "references";
         return "references";
     }
 

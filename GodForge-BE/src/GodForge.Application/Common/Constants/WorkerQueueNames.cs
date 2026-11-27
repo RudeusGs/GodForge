@@ -11,5 +11,7 @@ public static class WorkerQueueNames
     public const string RepositoryContext = "repository.context";
     public const string RepositoryAiAnalysis = "repository.ai-analysis";
     public const string RepositoryFinalize = "repository.finalize";
+    public const string ReportExport = "reports.export";
+    public const string ForgejoIdentityProvision = "identity.forgejo.provision";
     public const string DeadLetter = "godforge.dead-letter";
 }

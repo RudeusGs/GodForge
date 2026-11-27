@@ -38,7 +38,14 @@ public sealed class RepositorySyncHandler(M2JobExecution execution, IGitReposito
                     { throw new HostedGitException("REPOSITORY_SYNC_FAILED"); }
                 }
                 try { var commits = await provider.CommitsAsync(input.ProviderId!, message.Branch, 1, 1, token); return new(commits.FirstOrDefault(), false); }
-                catch (HostedGitException e) when (message.IsDeletion && e.Code == "REPOSITORY_PROVIDER_NOT_FOUND") { return new(null, true); }
+                catch (HostedGitException e) when (e.Code == "REPOSITORY_PROVIDER_NOT_FOUND")
+                {
+                    if (message.IsDeletion) return new(null, true);
+                    // A short-lived branch may be deleted before a delayed push webhook sync runs.
+                    // Verify the repository still exists before treating the missing ref as deleted.
+                    await provider.BranchesAsync(input.ProviderId!, 1, 1, token);
+                    return new(null, true);
+                }
             },
             async (job, input, result, token) =>
             {
@@ -56,6 +63,7 @@ public sealed class RepositorySyncHandler(M2JobExecution execution, IGitReposito
                     }
                     if (result.Workspace is not null) repository.MarkSynchronized(result.Commit.Sha, result.Workspace.RepositorySizeBytes, clock.UtcNow);
                 }
+                repository.RecoverReadyAfterSync(clock.UtcNow);
             },
             async (code, token) =>
             {

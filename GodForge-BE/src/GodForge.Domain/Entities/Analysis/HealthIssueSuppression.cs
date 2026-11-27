@@ -34,4 +34,9 @@ public sealed class HealthIssueSuppression : BaseEntity
             CreatedAt = now
         };
     }
+
+    public void Revoke(DateTimeOffset now)
+    {
+        RevokedAt ??= now;
+    }
 }

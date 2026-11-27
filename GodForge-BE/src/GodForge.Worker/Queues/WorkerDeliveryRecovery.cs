@@ -10,6 +10,27 @@ public sealed class WorkerDeliveryRecovery(IJobRepository jobs, IUnitOfWork unit
 {
     public async Task<JobExecutionResult> ScheduleAsync(string queue, WorkerMessage message, CancellationToken token)
     {
+        if (message is ForgejoIdentityProvisionJobMessage identityMessage)
+        {
+            if (identityMessage.AttemptCount >= 8)
+                return JobExecutionResult.DeadLetter();
+            await unitOfWork.BeginTransactionAsync(token);
+            try
+            {
+                var nowIdentity = clock.UtcNow;
+                var nextIdentity = nowIdentity.AddSeconds(Math.Min(300, 5 * Math.Pow(2, Math.Min(identityMessage.AttemptCount + 1, 6))));
+                await outbox.EnqueueScheduledAsync(
+                    queue,
+                    identityMessage with { MessageId = Guid.NewGuid(), AttemptCount = identityMessage.AttemptCount + 1 },
+                    nextIdentity,
+                    token);
+                await unitOfWork.SaveChangesAsync(token);
+                await unitOfWork.CommitTransactionAsync(token);
+                return JobExecutionResult.Completed();
+            }
+            finally { await unitOfWork.RollbackTransactionAsync(CancellationToken.None); }
+        }
+
         await unitOfWork.BeginTransactionAsync(token);
         try
         {

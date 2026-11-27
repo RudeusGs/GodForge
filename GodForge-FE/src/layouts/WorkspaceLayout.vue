@@ -1,61 +1,178 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onScopeDispose, provide, ref, shallowRef, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { useI18n } from 'vue-i18n';
 import { useAuthStore } from '@/stores/auth.store';
-import GodForgeMark from '@/components/auth/GodForgeMark.vue';
+import type { Organization, Project } from '@/api/workspace/workspace.models';
+import { createWorkspaceContext, workspaceContextKey } from '@/features/workspace/context';
+import { destinations, permitted } from '@/features/workspace/navigation';
+import { workspaceError, workspaceRevision } from '@/features/workspace/workspaceState';
 import OrganizationSwitcher from '@/features/workspace/OrganizationSwitcher.vue';
+import MyProjectList from '@/components/workspace/MyProjectList.vue';
+import GfCommandPalette from '@/components/ui/GfCommandPalette.vue';
+import GfNotificationsMenu from '@/components/ui/GfNotificationsMenu.vue';
+import StudioLanguageSwitcher from '@/components/studio/StudioLanguageSwitcher.vue';
+import GfThemeToggle from '@/components/ui/GfThemeToggle.vue';
+import GodForgeMark from '@/components/auth/GodForgeMark.vue';
+
 const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
-const navigationOpen = ref(false);
+const { t } = useI18n();
+const context = createWorkspaceContext();
+provide(workspaceContextKey, context);
+const org = shallowRef<Organization>();
+const project = shallowRef<Project>();
+const orgId = computed(() => String(route.params.organizationId ?? ''));
+const projectId = computed(() => String(route.params.projectId ?? ''));
+const identity = computed(() => orgId.value + '/' + projectId.value);
+const scope = computed(() => String(route.meta.scope ?? 'global'));
+const current = computed(() => destinations.find(item => item.name === route.name));
+const links = computed(() => destinations.filter(item => item.scope === scope.value && permitted(item, org.value, project.value)));
+const groups = computed(() => [...new Set(links.value.map(item => item.group))]);
+const denied = computed(() => current.value && !permitted(current.value, org.value, project.value));
+const failure = ref('');
+const pending = ref(false);
+let generation = 0;
+async function resolveScope() {
+    const gen = ++generation;
+    pending.value = !!orgId.value && !org.value;
+    failure.value = '';
+    if (!orgId.value) return;
+    try {
+        const value = projectId.value ? await context.resolve(orgId.value, projectId.value)
+            : { org: (await context.organization.get(orgId.value)).data, project: undefined };
+        if (gen === generation) { org.value = value.org; project.value = value.project; }
+    } catch (cause) {
+        if (gen === generation) { org.value = undefined; project.value = undefined; failure.value = workspaceError(cause); }
+    } finally { if (gen === generation) pending.value = false; }
+}
+watch([orgId, projectId], ([id], [previous]) => {
+    org.value = undefined;
+    project.value = undefined;
+    if (id !== previous) context.clear(); else context.clearProject();
+    void resolveScope();
+}, { immediate: true, flush: 'sync' });
+watch(workspaceRevision, () => { context.clear(); void resolveScope(); }, { flush: 'sync' });
+const focus = ref(false);
+provide('studioFocusMode', focus);
+const drawer = ref(false);
+const switcher = ref(false);
+const picker = ref<'organizations' | 'projects'>('organizations');
+const account = ref<HTMLDetailsElement>();
 const main = ref<HTMLElement>();
-onMounted(() => main.value?.focus());
-const selectedOrganization = computed(() => typeof route.params.organizationId === 'string' ? route.params.organizationId : '');
-watch(() => route.fullPath, async () => { navigationOpen.value = false; await nextTick(); main.value?.focus(); });
+const lastWorkspace = ref('/dashboard');
+const collapseKey = 'godforge:rail:' + auth.user?.id;
+const preference = ref<boolean>();
+try { const saved = localStorage.getItem(collapseKey); if (saved !== null) preference.value = saved === '1'; } catch { /* optional */ }
+const collapsed = computed(() => preference.value ?? ['canvas','editor'].includes(String(route.meta.layout)));
+function toggleRail() {
+    if (focus.value) { focus.value = false; return; }
+    preference.value = !collapsed.value;
+    try { localStorage.setItem(collapseKey, preference.value ? '1' : '0'); } catch { /* optional */ }
+}
+const positions = new Map<string, number>();
+let observer: ResizeObserver | undefined;
+watch(() => route.path, async (path, previous) => {
+    observer?.disconnect();
+    if (previous && main.value) {
+        if (positions.size >= 80) positions.delete(positions.keys().next().value!);
+        positions.set(previous, main.value.scrollTop);
+    }
+    if (scope.value !== 'account') lastWorkspace.value = path;
+    drawer.value = false; switcher.value = false; focus.value = false;
+    if (account.value) account.value.open = false;
+    await nextTick();
+    const container = main.value;
+    if (!container || route.path !== path) return;
+    const top = positions.get(path) ?? 0;
+    container.scrollTop = top;
+    container.focus({ preventScroll: true });
+    if (top && container.firstElementChild) {
+        observer = new ResizeObserver(() => {
+            container.scrollTop = top;
+            if (container.scrollTop >= top) observer?.disconnect();
+        });
+        observer.observe(container.firstElementChild);
+    }
+}, { immediate: true, flush: 'pre' });
+onScopeDispose(() => { generation++; context.clear(); observer?.disconnect(); });
 async function logout() {
-    try { await auth.logout(); } catch { /* Sign-in explains incomplete server revocation. */ }
+    try { await auth.logout(); } catch { /* Sign-in shows revocation status. */ }
     await router.replace({ name: 'login', query: { authReason: auth.lastAuthClearReason ?? 'logout' } });
 }
-function closeUserMenu(event: KeyboardEvent) {
-    const menu = event.currentTarget as HTMLDetailsElement;
-    menu.open = false;
-    menu.querySelector('summary')?.focus();
+function escape() {
+    drawer.value = false; switcher.value = false; focus.value = false;
+    if (account.value?.open) { account.value.open = false; account.value.querySelector('summary')?.focus(); }
 }
 </script>
 <template>
-    <div class="godforge-bg min-h-screen text-slate-100">
-        <a href="#workspace-main" class="sr-only focus:not-sr-only focus:fixed focus:z-50 focus:bg-slate-900 focus:p-4">Skip to workspace</a>
-        <header class="flex min-h-20 flex-wrap items-center justify-between gap-4 border-b border-slate-800 px-4 py-4 sm:px-8">
-            <router-link to="/dashboard" class="flex items-center gap-3 font-semibold tracking-wide"><GodForgeMark compact />GodForge</router-link>
-            <button class="workspace-button md:hidden" :aria-expanded="navigationOpen" aria-controls="workspace-navigation" @click="navigationOpen = !navigationOpen">Navigation</button>
-            <details class="relative" @keydown.esc="closeUserMenu">
-                <summary class="workspace-button max-w-64 cursor-pointer break-words">{{ auth.user?.displayName || 'Account' }}</summary>
-                <div class="absolute right-0 z-30 mt-2 w-64 rounded-xl border border-slate-700 bg-slate-900 p-4 shadow-xl">
-                    <p class="mb-3 break-all text-sm text-slate-400">{{ auth.user?.email }}</p>
-                    <router-link class="block rounded p-2 hover:bg-slate-800" :to="{ name: 'accountSessions' }">Security sessions</router-link>
-                    <router-link class="block rounded p-2 hover:bg-slate-800" :to="{ name: 'accountPreferences' }">Preferences</router-link>
-                    <button class="mt-2 w-full rounded p-2 text-left text-rose-300 hover:bg-slate-800" @click="logout">Logout</button>
-                </div>
-            </details>
+    <div class="app-shell" :class="{ 'rail-small': collapsed, 'rail-hidden': focus, 'drawer-open': drawer }" @keydown.esc="escape">
+        <a href="#workspace-main" class="skip-link">{{ t('common.nav.skipToWorkspace') }}</a>
+        <header class="workspace-topbar">
+            <button class="gf-icon-btn desktop-rail" :aria-label="t(collapsed || focus ? 'common.nav.expandSidebar' : 'common.nav.collapseSidebar')" @click="toggleRail"><i class="bi bi-layout-sidebar" /></button>
+            <button class="gf-icon-btn mobile-rail" :aria-expanded="drawer" aria-controls="workspace-navigation" :aria-label="t('common.nav.navigation')" @click="drawer = !drawer"><i class="bi bi-list" /></button>
+            <router-link class="brand-link" to="/dashboard" aria-label="GodForge"><GodForgeMark studio /></router-link>
+            <div class="context-selector">
+                <button class="context-trigger" :aria-label="t('common.shell.switchWorkspace')" :aria-expanded="switcher" @click="switcher = !switcher; picker = project ? 'projects' : 'organizations'">
+                    <i class="bi" :class="project ? 'bi-folder2' : 'bi-buildings'" /><span>{{ project?.name || org?.name || t('common.nav.workspace') }}</span><i class="bi bi-chevron-expand" />
+                </button>
+                <template v-if="switcher">
+                    <button tabindex="-1" class="popover-backdrop" :aria-label="t('common.actions.close')" @click="switcher = false" />
+                    <div class="context-popover">
+                        <div class="local-tabs"><button :aria-pressed="picker === 'organizations'" @click="picker = 'organizations'">{{ t('common.nav.organizations') }}</button><button :aria-pressed="picker === 'projects'" @click="picker = 'projects'">{{ t('common.nav.myProjects') }}</button></div>
+                        <OrganizationSwitcher v-if="picker === 'organizations'" :selected="orgId" /><MyProjectList v-else />
+                    </div>
+                </template>
+            </div>
+            <span v-if="current" class="view-crumb">{{ t(current.label) }}</span>
+            <div class="global-tools">
+                <GfCommandPalette :links="links" /><GfNotificationsMenu />
+                <div class="wide-tools"><StudioLanguageSwitcher compact /><GfThemeToggle /></div>
+                <details ref="account" class="relative">
+                    <summary class="account-trigger" :aria-label="t('common.nav.account')">{{ (auth.user?.displayName || 'A').slice(0,1) }}</summary>
+                    <div class="account-popover">
+                        <div class="account-popover-header">
+                            <strong>{{ auth.user?.displayName }}</strong>
+                            <small>{{ auth.user?.email }}</small>
+                        </div>
+                        <div class="compact-tools mb-2 px-1"><StudioLanguageSwitcher compact /><GfThemeToggle /></div>
+                        <router-link v-for="item in destinations.filter(d => d.scope === 'account')" :key="item.name" :to="{ name: item.name }"><i class="bi" :class="item.icon" aria-hidden="true" />{{ t(item.label) }}</router-link>
+                        <button type="button" class="account-signout" @click="logout"><i class="bi bi-box-arrow-right" aria-hidden="true" />{{ t('common.actions.signOut') }}</button>
+                    </div>
+                </details>
+            </div>
         </header>
-        <div class="mx-auto flex max-w-screen-2xl flex-col md:flex-row">
-            <aside id="workspace-navigation" :class="navigationOpen ? 'block' : 'hidden'" class="w-full shrink-0 border-b border-slate-800 p-5 md:block md:min-h-[calc(100vh-5rem)] md:w-72 md:border-r md:border-b-0">
-                <OrganizationSwitcher :selected="selectedOrganization" />
-                <nav aria-label="Workspace" class="mt-8 space-y-2">
-                    <router-link class="block rounded-lg px-3 py-3 hover:bg-slate-800" active-class="" exact-active-class="bg-slate-800 text-cyan-300" :to="{ name: 'dashboard' }">Organizations</router-link>
-                    <template v-if="selectedOrganization">
-                        <router-link class="block rounded-lg px-3 py-2.5 text-sm hover:bg-slate-800" active-class="" exact-active-class="bg-slate-800 text-cyan-300" :to="{ name: 'organizationOverview', params: { organizationId: selectedOrganization } }">Overview</router-link>
-                        <router-link class="block rounded-lg px-3 py-2.5 text-sm hover:bg-slate-800" :class="route.name === 'organizationProjects' || route.name === 'projectDetail' ? 'bg-slate-800 text-cyan-300' : ''" :to="{ name: 'organizationProjects', params: { organizationId: selectedOrganization } }">Projects</router-link>
-                        <router-link class="block rounded-lg px-3 py-2.5 text-sm hover:bg-slate-800" active-class="" exact-active-class="bg-slate-800 text-cyan-300" :to="{ name: 'organizationMembers', params: { organizationId: selectedOrganization } }">Members</router-link>
-                        <router-link class="block rounded-lg px-3 py-2.5 text-sm hover:bg-slate-800" active-class="" exact-active-class="bg-slate-800 text-cyan-300" :to="{ name: 'organizationInvitations', params: { organizationId: selectedOrganization } }">Invitations</router-link>
-                        <router-link class="block rounded-lg px-3 py-2.5 text-sm hover:bg-slate-800" active-class="" exact-active-class="bg-slate-800 text-cyan-300" :to="{ name: 'organizationSettings', params: { organizationId: selectedOrganization } }">Settings</router-link>
-                    </template>
-                    <router-link class="block rounded-lg px-3 py-3 hover:bg-slate-800" :to="{ name: 'accountSessions' }">Account security</router-link>
-                    <router-link class="block rounded-lg px-3 py-3 hover:bg-slate-800" :to="{ name: 'accountPreferences' }">Account preferences</router-link>
-                </nav>
-                <p class="mt-10 px-3 text-xs leading-5 text-slate-500">Workspace foundation<br />Organization and project access</p>
-            </aside>
-            <main id="workspace-main" ref="main" tabindex="-1" class="min-w-0 flex-1 px-4 py-8 outline-none sm:px-8"><router-view /></main>
+        <div class="workspace-body">
+            <button v-if="drawer" tabindex="-1" class="drawer-backdrop" :aria-label="t('common.actions.close')" @click="drawer = false" />
+            <nav id="workspace-navigation" :aria-label="t('common.nav.navigation')" class="primary-rail">
+                <router-link v-if="scope !== 'global'" class="scope-back" :title="t(scope === 'project' ? 'common.nav.projects' : 'common.nav.workspace')" :to="scope === 'project' ? {name:'organizationProjects',params:{organizationId:orgId}} : scope === 'account' ? lastWorkspace : '/dashboard'"><i class="bi bi-arrow-left" /><span>{{ scope === 'project' ? org?.name || t('common.nav.projects') : t('common.nav.workspace') }}</span></router-link>
+                <section v-for="group in groups" :key="group" class="rail-group">
+                    <h2>{{ t('common.nav.' + group) }}</h2>
+                    <router-link v-for="item in links.filter(link => link.group === group)" :key="item.name" :to="{ name: item.name }" :title="t(item.label)" :aria-label="t(item.label)" class="rail-link" exact-active-class="selected"><i class="bi" :class="item.icon" /><span>{{ t(item.label) }}</span></router-link>
+                </section>
+            </nav>
+            <main id="workspace-main" ref="main" tabindex="-1" :data-layout="route.meta.layout || 'management'" @wheel.passive="observer?.disconnect()" @touchstart.passive="observer?.disconnect()">
+                <div class="route-content">
+                    <div v-if="pending" role="status" class="shell-state-card">
+                        <span class="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-[var(--gf-brand)] border-t-transparent" aria-hidden="true" />
+                        <p class="text-sm text-[var(--gf-text-secondary)]">{{ t('common.shell.loading') }}</p>
+                    </div>
+                    <div v-else-if="failure" role="alert" class="shell-state-card shell-state-card--danger">
+                        <i class="bi bi-exclamation-octagon mt-0.5 text-base" aria-hidden="true" />
+                        <div class="space-y-3">
+                            <p class="text-sm font-medium">{{ failure }}</p>
+                            <button type="button" class="workspace-button text-xs" @click="resolveScope">{{ t('common.actions.retry') }}</button>
+                        </div>
+                    </div>
+                    <div v-else-if="denied" role="alert" class="shell-state-card shell-state-card--warning">
+                        <i class="bi bi-shield-exclamation mt-0.5 text-base" aria-hidden="true" />
+                        <p class="text-sm font-medium">{{ t('common.errors.forbidden') }}</p>
+                    </div>
+                    <router-view v-else v-slot="{ Component }"><component :is="Component" :key="identity + ':' + String(route.name)" /></router-view>
+                </div>
+            </main>
         </div>
     </div>
 </template>
+<style src="../styles/shell.css"></style>

@@ -17,5 +17,7 @@ public enum JobType
     DiffScene,
     GeneratePreview,
     NotificationDispatch,
-    ReconcileHostedRepository
+    ReconcileHostedRepository,
+    GenerateReport,
+    ProvisionForgejoIdentity
 }

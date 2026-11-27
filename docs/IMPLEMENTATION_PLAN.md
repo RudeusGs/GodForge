@@ -1,70 +1,56 @@
 # Implementation Plan and Roadmap
 
-This document outlines the ordered implementation roadmap for GodForge, maintaining the milestone dependencies defined in [MILESTONES.md](MILESTONES.md) and [Scope Specification](SRS/01-scope.md).
+This document tracks the ordered delivery roadmap for GodForge across milestones [M0 through M10](MILESTONES.md) in alignment with the [Scope Specification](SRS/01-scope.md).
 
 ---
 
 ## 1. Milestone Dependency Order
 
 ```text
-[M0: Foundation & Runtime] (Completed)
+[M0: Foundation & Runtime] (Completed & Verified)
          |
          v
-[M1: Internal Identity, Tenancy & Settings] (Completed - Internal foundation verified)
+[M1: Identity, Tenancy & Settings] (Completed & Verified)
          |
          v
-[M2: Hosted Git & Repository Foundation] (Partial implementation; real provider acceptance open)
+[M2: Hosted Git & Repository Foundation] (Completed & Verified — Real Forgejo 15 Acceptance Passed)
          |
          v
-[M3: Durable Worker & Pipeline Infrastructure]
+[M3: Durable Worker & Jobs] (Completed & Verified — Retry/Cancel/Lease/DLQ Hardened)
          |
          v
-[M4–M6: Godot Validation, Parser, AST & Health Engine]
+[M4–M6: Godot Validation, Parser, Graph, Health, Real Incremental & MinIO Diff] (Completed & Verified)
          |
          v
-[M7–M8: AI Advisory & Asset Vault]
+[M7–M8: Gemini AI Advisory (Live & Degraded-Safe) & Live MinIO Asset Vault] (Completed & Verified)
          |
          v
-[M9: Finding Collaboration & Technical Reports]
+[M9: Finding Collaboration, Notifications, Dashboard & Async Worker Reports] (Completed & Verified)
          |
          v
-[M10: Production Release, Operations & Hardening]
+[M10: Observability, Retention, Live Demo Stack & Release Candidate Verification] (Completed for Local Release)
 ```
 
 ---
 
-## 2. Milestone Execution Roadmap
+## 2. Milestone Execution Summary
 
-| Milestone | Target Scope | Current Status | Required Exit Evidence |
+| Milestone | Scope | Current Status | Verified Evidence |
 |---|---|---|---|
-| **M0: Foundation & Runtime** | Clean Architecture solution, .NET 10 LTS target, Docker Compose, locked dependency restores, CI quality gates, container vulnerability scanning. | **Completed** | Full build, format, test passes in CI; reproducible clean-checkout execution. |
-| **M1: Identity, Tenancy & Settings** | Authentication (`FR-01.*`), organization management (`FR-27`), project lifecycle (`FR-03`), membership hierarchy (`FR-27.1`, `FR-27.2`), settings & policies (`FR-17`). | **Completed (Internal Foundation)** | Internal tenancy, memberships, settings, and authorization verified across unit, integration, and E2E suites. External Forgejo reconciliation (`FR-27.2` / `AC-FR-27.2-02`) scheduled as an M2 acceptance requirement. |
-| **M2: Hosted Git & Repositories** | Forgejo hosted Git provisioning, external linked Git adapters over HTTPS, branch/commit/tree navigation, signed webhooks, provider permission synchronization (`FR-27.2`). | **Partial implementation** | Real team creation, clone, push and browse; verified asynchronous external revocation; actual signed provider delivery and protection enforcement. |
-| **M3: Durable Worker Pipeline** | Distributed job processing, transactional outbox/inbox, job retry with exponential backoff, dead-letter queues (DLQ), lock management, and cancellation tokens. | **Planned** | Reliable job dispatch under broker restarts; verified cleanup of temporary workspaces; idempotent message processing. |
-| **M4–M6: Godot Intelligence & Health** | Godot validation gateway (`project.godot`), deterministic AST parser (`.tscn`, `.tres`, `.gd`), scene dependency graph, incremental analysis, and versioned health rules. | **Planned** | Deterministic and canonical parser outputs across Godot versions; verified equivalence between incremental and full analysis runs; hostile file rejection. |
-| **M7–M8: AI Advisory & Asset Vault** | Gemini advisory integration with prompt redacting and schema validation; MinIO binary storage with access policies, manifests, and signed download URLs. | **Planned** | Advisory suggestions validated against deterministic rules; advisory failure degrades gracefully; private asset downloads restricted by scope and audited. |
-| **M9: Collaboration & Reports** | Finding collaboration workflows, activity feeds, audit querying, and technical export in PDF, JSON, and CSV formats. | **Planned** | End-to-end finding resolution across revisions; authorized technical report downloads with verifiable provenance. |
-| **M10: Production Release & Operations** | Observability dashboards, metrics/traces export, encrypted backup and restore drill, production secret management, and graduation defense demonstration. | **Planned** | Verified encrypted backup and restore drill; zero critical/high security findings; operational monitoring active. |
+| **M0** | Clean Architecture, `.NET 10 LTS`, Docker Compose, locked restores, CI gates. | **Completed & Verified** | `npm.cmd run verify` (0 warnings, 0 errors, 0 High/Critical CVEs) |
+| **M1** | Auth/sessions (`FR-01.*`), organizations (`FR-27`), projects (`FR-03`), RBAC, settings (`FR-17`). | **Completed & Verified** | 333 unit tests, 171 integration tests, 22 controlled E2E, 10 live E2E + 41 smoke assertions |
+| **M2** | Forgejo 15 hosted Git, linked HTTPS Git, browsing, signed webhooks, external reconciliation (`FR-27.2`). | **Completed & Verified** | `npm.cmd run test:m2:acceptance` (`RealForgejoTests`, 169 HTTP/Git/SSH assertions + 3/3 live Chromium) |
+| **M3** | Durable jobs, attempts/events timeline, cancel/retry (incl. reports), heartbeats, DLQ admin ops, SignalR hub. | **Completed & Verified** | `JobOperationsTests`, `ReportExportWorkerHandlerTests`, `M4ToM9IntegrationTests`, live Worker |
+| **M4–M6** | Godot validation gateway, deterministic parser, Tarjan graph, 5-category health engine, real Git-diff incremental Worker execution, MinIO-backed revision comparison, global search. | **Completed & Verified** | `GodotParserAndHealthEngineTests`, `IncrementalParserTests`, `M4ToM9IntegrationTests`, live `godforge-demo` (`mode=incremental, parsed=5, reused=11`), `test:demo:e2e` |
+| **M7** | Server-side Gemini advisory (`gemini-3.8-flash` default, transient 503 retry, evidence-path allow-list), secret redaction, policy gating, live & degraded-safe UI. | **Completed & Verified** | `GeminiAnalysisProviderTests`, `QueuedAiPolicyTests`, `test:workspace:live` (disabled baseline), live `godforge-demo` + `test:demo:e2e` |
+| **M8** | Live MinIO Asset Vault (`MinioObjectStorageService` SigV4), visibility scopes, role-filtered manifest validation, quarantine, authorized image preview, download audit. | **Completed & Verified** | `AssetVaultTests`, `M4ToM9IntegrationTests`, live MinIO persistence & `test:demo:e2e` PNG upload/preview/download |
+| **M9** | Finding collaboration workflow, notifications, intelligence dashboard with SVG trend chart, async Worker-rendered PDF 1.4 / JSON / CSV reports with dual-point permission revalidation. | **Completed & Verified** | `CollaborationAndReportsTests`, `ReportExportWorkerHandlerTests`, `M4ToM9IntegrationTests`, live `test:demo:e2e` PDF/JSON/CSV byte checks |
+| **M10** | `.NET Meter` metrics, `RetentionMaintenanceService` (`LegalHold`), Godot 4.3 fixtures, `godforge-demo` lifecycle & persistence verification, executive demo guide, visual QA. | **Completed (Local Release)** | `RELEASE_VERIFICATION.md`, `DEMO_GUIDE.md`, `artifacts/visual-qa/` |
 
 ---
 
-## 3. Next Milestone Focus: M2 Hosted Git & External Reconciliation
+## 3. Post-Graduation / Future Operational Work
 
-1. **Forgejo Repository Provisioning & Adapter Integration (`FR-04`–`FR-07`):**
-   - Verify the implemented provisioning, browser and branch-protection adapters against real Forgejo.
-   - Resolve provider registry access; test the isolated rootless candidate before upgrading retained data.
-
-2. **Forgejo Reconciliation Outbox Consumer (`FR-27.2` / `AC-FR-27.2-02`):**
-   - Verify the implemented desired-state consumer with real non-admin Git users, including member removal/suspension and stale delivery ordering.
-   - Complete automatic webhook setup, linked-mode synchronization/browsing and the full M2 live journey.
-
-3. **Analysis Profile Propagation (`AC-FR-17.4-01`):**
-   - Propagate versioned analysis profiles into worker execution identities once the Godot parser engine (M4–M6) is initialized.
-
----
-
-## 4. Implementation Rules
-
-- Every new feature must satisfy the [Definition of Ready](DEFINITION_OF_READY.md) before code is written.
-- Unit, integration, and E2E verification must pass before claiming completion (see [Testing Guide](TESTING.md)).
-- Documentation must be updated synchronously with code changes.
+1. Production cloud deployment (Kubernetes/managed PostgreSQL, managed S3/MinIO cluster with KMS, TLS termination, external secrets manager, managed Prometheus/Grafana).
+2. Optional MFA (`FR-01.6`) and external OAuth/SSO providers.
+3. Full pull-request review engine and multi-browser SignalR toast fan-out (explicitly deferred out of graduation scope).

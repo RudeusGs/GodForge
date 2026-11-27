@@ -19,11 +19,15 @@ public static class DependencyInjection
         services.AddScoped<RepositoryAiAnalysisStage>();
         services.AddScoped<RepositoryAnalysisPipelineHandler>();
         services.AddScoped<HostedRepositoryProvisionHandler>();
+        services.AddScoped<ForgejoIdentityProvisionHandler>();
         services.AddScoped<M2JobExecution>();
         services.AddScoped<WorkerDeliveryRecovery>();
         services.AddScoped<HostedRepositoryReconcileHandler>();
         services.AddScoped<RepositorySyncHandler>();
+        services.AddScoped<ReportExportWorkerHandler>();
         services.AddHostedService<GodForge.Infrastructure.HostedGit.HostedPermissionDriftService>();
+        services.AddHostedService<WorkerHeartbeatService>();
+        services.AddHostedService<RetentionMaintenanceService>();
         services.AddHostedService<RabbitMqWorkerService>();
 
         return services;

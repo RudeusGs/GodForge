@@ -27,8 +27,15 @@ public sealed class BindForgejoIdentityCommandHandler(IHostedGitService provider
             var identity = await provider.VerifyIdentityAsync(request.PersonalToken, cancellationToken);
             var existing = await store.GetIdentityAsync(request.ActorId, cancellationToken);
             if (existing is not null)
-                return existing.ProviderUserId == identity.Id ? identity : ApplicationError.Conflict("FORGEJO_IDENTITY_CONFLICT", "An identity is already bound.");
-            await store.AddIdentityAsync(ForgejoIdentity.Bind(request.ActorId, identity.Id, identity.Login, clock.UtcNow), cancellationToken);
+            {
+                if (existing.IsReady)
+                    return existing.ProviderUserId == identity.Id ? identity : ApplicationError.Conflict("FORGEJO_IDENTITY_CONFLICT", "An identity is already bound.");
+                existing.MarkManualLegacyBinding(identity.Id, identity.Login, clock.UtcNow);
+            }
+            else
+            {
+                await store.AddIdentityAsync(ForgejoIdentity.Bind(request.ActorId, identity.Id, identity.Login, clock.UtcNow), cancellationToken);
+            }
             await audit.WriteAuditAsync(request.ActorId, null, "forgejo.identity.bound", "user", request.ActorId, "success",
                 new { providerUserId = identity.Id }, cancellationToken);
             await unitOfWork.SaveChangesAsync(cancellationToken);

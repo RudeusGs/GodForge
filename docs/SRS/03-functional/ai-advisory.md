@@ -17,14 +17,25 @@ Authorized project member, Worker, Organization policy owner.
 | FR-22.3 | Schema-validated output with evidence references | Must |
 | FR-22.4 | Provider/model/prompt/input usage audit | Must |
 | FR-22.5 | Degraded mode when provider fails | Must |
+| FR-22.6 | Language-aware AI advisory generation, coexistence & retrieval (`vi-VN`, `en-US`) | Must |
+
+## Supported output locales & language policy
+
+- **Supported output locales**: `vi-VN` (Vietnamese) and `en-US` (English), validated centrally via `GodForge.Domain.Common.OutputLocales`.
+- **Default locale**: `en-US` when `outputLocale` is omitted by legacy clients or automated triggers without an explicit locale preference.
+- **Validation**: Unsupported non-empty `outputLocale` or `?locale=` values are rejected with `400 Bad Request` (`UNSUPPORTED_OUTPUT_LOCALE`).
+- **Trusted system policy**: `GeminiAnalysisProvider` maps validated `OutputLocales` constants strictly to server-defined language instructions inside Gemini's top-level `systemInstruction` field. Arbitrary client strings are never interpolated into system prompts, and untrusted repository content stays strictly inside user message `contents`.
+- **Language-aware persistence & caching**: `OutputLocale` is part of the AI generation/cache identity (`analysis.ai_analysis_runs.output_locale`, `PromptVersion = health-overview-v2`). A `vi-VN` advisory and an `en-US` advisory coexist independently for the same revision SHA without overwriting each other or altering deterministic analysis identity. Historical rows with `output_locale = NULL` are surfaced explicitly as legacy results (`isLegacyLocale: true`).
+- **Output validation & bounded retry**: After schema and evidence-path validation, `AiOutputLanguageValidator` checks that natural-language prose matches the requested locale (ignoring technical paths, rule codes, SHAs, and code spans). A mismatch triggers 1 bounded corrective retry before returning an honest degraded failure (`AI_RESPONSE_LOCALE_MISMATCH`).
+- **Zero-waste switching**: Switching UI language looks up existing compatible advisories (`GET .../ai-advisory?locale=...`) and never auto-triggers Gemini. When only an alternate-language or legacy advisory exists, the UI presents an explicit missing-language notice with a dedicated generation action and an optional clearly labeled alternate-language viewer.
 
 ## Main flow
 
-1. Authorized trigger selects revision/profile.
+1. Authorized trigger selects revision/profile and validated `outputLocale` (`vi-VN` or `en-US`), captured durably in `job.Payload` and `RepositoryAnalysisJobMessage` (preserved across retries and DLQ requeues).
 2. Context builder uses deterministic metadata/findings and approved source excerpts.
 3. Redactor removes secrets and excluded paths.
-4. Worker calls Gemini with fixed system policy and JSON schema.
-5. Output is validated, stored as advisory and displayed with AI label.
+4. Worker checks locale-scoped cache (`GetCompletedAsync(..., outputLocale, inputHash)`), then calls Gemini with trusted `systemInstruction` (including server-defined language instructions) and JSON schema.
+5. Output is schema-, evidence-, and language-validated, stored with `output_locale` metadata, and displayed with explicit AI and output-language labels.
 
 ## Error and edge cases
 

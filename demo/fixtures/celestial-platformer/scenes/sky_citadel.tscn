@@ -1,0 +1,10 @@
+[gd_scene load_steps=2 format=3 uid="uid://celestial_sky_citadel"]
+
+[ext_resource type="Script" path="res://scripts/runner_controller.gd" id="1_runner"]
+
+[node name="SkyCitadel" type="Node2D"]
+
+[node name="Runner" type="CharacterBody2D" parent="." groups=["player"]]
+script = ExtResource("1_runner")
+
+[node name="Checkpoint" type="Area2D" parent="." groups=["checkpoint"]]

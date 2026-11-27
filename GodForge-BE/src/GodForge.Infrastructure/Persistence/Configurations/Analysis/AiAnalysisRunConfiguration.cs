@@ -19,6 +19,7 @@ public sealed class AiAnalysisRunConfiguration : IEntityTypeConfiguration<AiAnal
         builder.Property(x => x.Provider).HasColumnName("provider").HasMaxLength(50).IsRequired();
         builder.Property(x => x.Model).HasColumnName("model").HasMaxLength(120).IsRequired();
         builder.Property(x => x.PromptVersion).HasColumnName("prompt_version").HasMaxLength(80).IsRequired();
+        builder.Property(x => x.OutputLocale).HasColumnName("output_locale").HasMaxLength(16);
         builder.Property(x => x.InputHash).HasColumnName("input_hash").HasMaxLength(128).IsRequired();
         builder.Property(x => x.Status).HasColumnName("status").HasCamelCaseEnumConversion().HasMaxLength(30).IsRequired();
         builder.Property(x => x.Summary).HasColumnName("summary").HasColumnType("text");
@@ -40,10 +41,14 @@ public sealed class AiAnalysisRunConfiguration : IEntityTypeConfiguration<AiAnal
             x.Provider,
             x.Model,
             x.PromptVersion,
+            x.OutputLocale,
             x.InputHash,
             x.Status
         })
             .HasDatabaseName("ix_ai_analysis_runs_cache");
+
+        builder.HasIndex(x => new { x.ProjectId, x.CommitSha, x.OutputLocale, x.Status })
+            .HasDatabaseName("ix_ai_analysis_runs_project_commit_locale");
 
         builder.HasIndex(x => new { x.ProjectId, x.StartedAt })
             .HasDatabaseName("ix_ai_analysis_runs_project_started");

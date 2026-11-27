@@ -44,28 +44,25 @@ Browser Client (Vue 3 + TypeScript + Vite + Tailwind CSS)
 
 ## Current Implemented Functionality
 
-### Implemented & Verified Today
+### Implemented & Verified
 - **Identity & Authentication (M1):** Email registration with one-time verification challenge (OTP), secure login with memory-only access tokens and `HttpOnly` `SameSite=Strict` refresh cookies, multi-device session management, remote revocation, and password recovery.
-- **Organization Management & Tenancy (M1):** Creation, slug normalization, member directory with server-side pagination (`pageSize = 20`) and search/filtering, role hierarchy (`OrganizationOwner`, `OrganizationAdmin`, `OrganizationMember`), invitations with memory-only token handling and automatic URL scrubbing, atomic ownership transfers, and deletion requests.
-- **Project Lifecycle & Workspace (M1):** Project creation, slug uniqueness within organization, assigned project navigation, separation of administrative catalog from project content, project member role management, ownership transfers, and project archive/restore.
-- **Settings & Policy Management (M1):** Versioned own-user preferences, organization-wide AI advisory restrictions, and hierarchical policy precedence resolution (Platform > Organization > Project).
-- **Automated Verification Pipeline (M0):** Local Docker Compose verification harnesses, real-PostgreSQL integration testing, Playwright browser E2E suites, and container vulnerability scanning.
-
-### Planned Roadmap Features (Not Yet Implemented)
-- **Hosted Git Integration (M2, partial):** Provisioning, permission reconciliation, signed webhook, browsing and repository UI code exists; real Forgejo acceptance and linked-mode completion remain open. See [provider setup](docs/ENVIRONMENT.md).
-- **Durable Worker Pipelines (M3):** Dead-letter queues (DLQ), distributed job cancellation, and background analysis orchestration.
-- **Godot Scene & Script Parser (M4–M6):** Deterministic AST parser for `.tscn`, `.tres`, and `.gd` files, dependency graph visualization, and health score engine.
-- **AI Advisory Services (M7):** Optional Gemini analysis from redacted, structured context summaries.
-- **Asset Vault (M8):** MinIO binary asset storage with independent visibility boundaries (public, project, organization, owner-only).
+- **Organization Management, Projects & Policies (M1):** Multi-tenant organizations, server-paginated member directories (>100 members), invitations with URL token scrubbing, atomic ownership transfers, project archive/restore/deletion requests, user preferences, and hierarchical AI policy resolution (`Platform > Organization > Project`).
+- **Hosted & Linked Git Integration (M2):** Real Forgejo repository provisioning, HTTPS/SSH clone & push, branch protection, tree/blob/commit browsing, signed webhooks with replay protection, outage recovery, and asynchronous external permission revocation reconciliation (`FR-27.2` / `AC-FR-27.2-02`).
+- **Durable Worker & Jobs (M3):** Transactional outbox/inbox, RabbitMQ retries & DLQ admin operations, worker heartbeats, PostgreSQL advisory locks, job stage timelines, cancel/retry APIs, and SignalR `/hubs/workspace`.
+- **Godot Validation, Parser, Graph, Health & Comparison (M4–M6):** Non-executing deterministic parser for `project.godot`, `.tscn`, `.tres`, `.gd`, `.cs`, `.gdshader`, `.import`; Tarjan SCC cycle detection & bounded reverse Impact Analysis graph; 5-category deterministic Health Engine with suppression; real Git-diff incremental Worker execution with canonical output equivalence; MinIO-backed revision comparison diffs; and tenant-authorized `Ctrl+K` global search.
+- **Optional AI Advisory (M7):** Server-side Gemini integration (`gemini-3.8-flash` default with bounded transient retry, evidence-path allow-list, secret redaction, policy gating) verified in both live enabled and degraded/disabled modes (never alters deterministic health scores).
+- **Asset Vault (M8):** Private binary asset storage via live MinIO AWS SigV4 adapter (with local fallback), executable/magic-byte quarantine checks, 5 visibility scopes (`public`, `project`, `organization`, `selected`, `owner`), short-lived signed downloads & authorized previews, download auditing, and role-filtered SHA-256 manifest validation.
+- **Collaboration, Dashboard & Technical Reports (M9):** Finding assignment, versioned workflow transitions, comment threads, in-app notifications, Project Intelligence Dashboard with SVG trend chart, and async Worker-rendered PDF 1.4 / JSON / CSV technical reports with dual-point permission revalidation and provenance.
+- **Observability, Retention & Live Demo (M10):** OpenTelemetry-compatible `.NET Meter` metrics, `LegalHold`-aware retention worker, Godot 4.3 demo fixtures (`demo/fixtures/`), isolated `godforge-demo` lifecycle (`npm run demo:start`, `demo:seed`, `demo:verify`, `demo:stop`), and zero-mock live E2E acceptance (`npm run test:demo:e2e`).
 
 ---
 
 ## Technology Stack
 
-- **Backend:** .NET 10 LTS, ASP.NET Core Web API, MediatR (CQRS), FluentValidation, Entity Framework Core 10.
-- **Frontend:** Vue 3 Composition API, TypeScript (strict mode), Vite, Pinia, Vue Router, Tailwind CSS.
-- **Data & Infrastructure:** PostgreSQL 16 (relational data & outbox), Redis 7 (locks & abuse limits), RabbitMQ 3.13 (message broker), Mailpit (local SMTP capture), Docker & Docker Compose.
-- **Testing & QA:** xUnit, ASP.NET Core `WebApplicationFactory` (real PostgreSQL/Redis integration), Vitest & Vue Test Utils, Playwright (Chromium E2E), Gitleaks (secret detection), Trivy (container scanning).
+- **Backend:** .NET 10 LTS, ASP.NET Core Web API, SignalR, MediatR (CQRS), FluentValidation, Entity Framework Core 10.
+- **Frontend:** Vue 3 Composition API, TypeScript (strict mode), Vite, Pinia, Vue Router, Tailwind CSS (dark-first + light-theme Developer Workspace).
+- **Data & Infrastructure:** PostgreSQL 16 (relational data & outbox), Redis 7 (locks & abuse limits), RabbitMQ 3.13 (message broker), Forgejo 15 (hosted Git), MinIO / S3 SigV4 (Asset Vault), Mailpit (local SMTP capture), Docker & Docker Compose.
+- **Testing & QA:** xUnit, ASP.NET Core `WebApplicationFactory` (real PostgreSQL/Redis integration), Vitest & Vue Test Utils, Playwright (Chromium E2E), dependency vulnerability audits.
 
 ---
 
@@ -73,16 +70,17 @@ Browser Client (Vue 3 + TypeScript + Vite + Tailwind CSS)
 
 | Area | Status | Verified Evidence |
 |---|---|---|
-| **Foundation & Runtime (M0)** | Complete | .NET 10 LTS target, Docker Compose, clean CI pipeline |
-| **Authentication & Sessions (M1)** | Complete | Real PostgreSQL HTTP tests, multi-session revocation |
-| **Organization Management (M1)** | Complete | Server-paginated directories, RBAC matrix, live E2E |
-| **Project Workspace (M1)** | Complete | Project CRUD, archive/restore, member assignment |
-| **Settings & Policy (M1)** | Complete | User preferences, AI policy precedence, schema upgrades |
-| **Hosted Git (M2)** | Partial | Local code/persistence regressions; real provider clone/push, webhook and external revocation acceptance remain open |
-| **Godot Parser & Graph (M4–M6)** | Planned | Formal grammar and AST design phase |
-| **Asset Vault (M8)** | Planned | Storage abstraction designed |
+| **Foundation & Runtime (M0)** | Verified | `.NET 10 LTS`, locked restores, Docker Compose, `npm.cmd run verify` (0 warnings/errors) |
+| **Identity, Tenancy, Projects & Settings (M1)** | Verified | 333 unit + 171 PostgreSQL/Redis integration tests, 22 controlled E2E, 10 live E2E + 41 smoke |
+| **Hosted & Linked Git (M2)** | Verified | `npm.cmd run test:m2:acceptance` (Real Forgejo 15, 169 HTTP/Git/SSH assertions, 3/3 Chromium M2) |
+| **Durable Worker & Jobs (M3)** | Verified | `JobOperationsTests`, `ReportExportWorkerHandlerTests`, `M4ToM9IntegrationTests`, live Worker |
+| **Godot Parser, Graph, Health & Diff (M4–M6)** | Verified | `GodotParserAndHealthEngineTests`, `IncrementalParserTests`, live `godforge-demo` (`mode=incremental, parsed=5, reused=11`), `test:demo:e2e` |
+| **AI Advisory (M7)** | Verified (Live & Degraded-Safe) | `GeminiAnalysisProviderTests`, `QueuedAiPolicyTests`, `test:workspace:live` (disabled), live `godforge-demo` + `test:demo:e2e` |
+| **Asset Vault (M8)** | Verified | `AssetVaultTests`, `M4ToM9IntegrationTests`, live MinIO persistence & `test:demo:e2e` PNG upload/preview/download |
+| **Collaboration, Dashboard & Reports (M9)** | Verified | `CollaborationAndReportsTests`, `ReportExportWorkerHandlerTests`, `M4ToM9IntegrationTests`, live `test:demo:e2e` PDF/JSON/CSV |
+| **Observability, Retention & Demo (M10)** | Verified (Local Release) | `GodForgeMetrics`, `RetentionMaintenanceService`, `DEMO_GUIDE.md`, `RELEASE_VERIFICATION.md`, `artifacts/visual-qa/` |
 
-For the full detailed status matrix, see [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md).
+For the full detailed status matrix, see [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md), [docs/DEMO_GUIDE.md](docs/DEMO_GUIDE.md), and [docs/RELEASE_VERIFICATION.md](docs/RELEASE_VERIFICATION.md).
 
 ---
 

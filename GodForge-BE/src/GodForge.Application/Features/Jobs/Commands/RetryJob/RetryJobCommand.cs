@@ -1,0 +1,201 @@
+using System.Text.Json;
+using GodForge.Application.Common.Constants;
+using GodForge.Application.Common.Interfaces;
+using GodForge.Application.Common.Interfaces.Repositories;
+using GodForge.Application.Common.Models;
+using GodForge.Application.Common.Models.Messages;
+using GodForge.Application.Common.Security;
+using GodForge.Application.Features.Collaboration;
+using GodForge.Application.Features.Jobs.DTOs;
+using GodForge.Domain.Common;
+using GodForge.Domain.Entities.Ops;
+using GodForge.Domain.Enums;
+using MediatR;
+
+namespace GodForge.Application.Features.Jobs.Commands.RetryJob;
+
+public sealed record RetryJobCommand(Guid ProjectId, Guid JobId, Guid ActorId, string CorrelationId) : IRequest<Result<JobDto>>;
+
+public sealed class RetryJobCommandHandler(
+    IJobRepository jobs,
+    IJobOperationsStore operations,
+    IProjectRepository projects,
+    ICollaborationStore collaborationStore,
+    IAuthorizationService authorization,
+    IOutboxWriter outbox,
+    IAuditWriter auditWriter,
+    IActivityWriter activityWriter,
+    IUnitOfWork unitOfWork,
+    IClock clock) : IRequestHandler<RetryJobCommand, Result<JobDto>>
+{
+    public async Task<Result<JobDto>> Handle(RetryJobCommand request, CancellationToken cancellationToken)
+    {
+        if (!await authorization.HasPermissionAsync(request.ActorId, request.ProjectId, Permissions.JobsRead, cancellationToken))
+            return ApplicationError.NotFound("JOB_NOT_FOUND", "Job was not found.");
+
+        var job = await jobs.GetByIdAsync(request.JobId, cancellationToken);
+        if (job is null || job.ProjectId != request.ProjectId)
+            return ApplicationError.NotFound("JOB_NOT_FOUND", "Job was not found.");
+
+        if (!await authorization.HasPermissionAsync(request.ActorId, request.ProjectId, Permissions.AnalysisTrigger, cancellationToken))
+            return ApplicationError.Forbidden("SECURITY_FORBIDDEN", "You do not have permission to retry jobs in this project.");
+
+        if (job.Status is not (JobStatus.Failed or JobStatus.Timeout or JobStatus.DeadLettered or JobStatus.Cancelled))
+            return ApplicationError.Conflict("JOB_NOT_RETRYABLE", "Only failed, timed-out, dead-lettered, or cancelled jobs can be retried.");
+
+        var project = await projects.GetByIdAsync(request.ProjectId, cancellationToken);
+        if (project is null || project.Status != ProjectStatus.Active)
+            return ApplicationError.Conflict("PROJECT_NOT_ACTIVE", "Project must be active to retry jobs.");
+
+        var now = clock.UtcNow;
+        var reportExport = job.Type == JobType.GenerateReport
+            ? await collaborationStore.GetReportExportByJobIdAsync(job.Id, cancellationToken)
+            : null;
+        WorkerMessage? message = BuildMessage(job, project.OrganizationId, request.CorrelationId, now, reportExport?.Id);
+        if (message is null)
+            return ApplicationError.Conflict("JOB_NOT_RETRYABLE", "This job type cannot be retried manually.");
+
+        reportExport?.ResetForRetry();
+        job.Retry(now, request.ActorId);
+        await operations.AddEventAsync(JobEvent.Create(job.Id, "retry_requested", 0, "Job re-queued by user.", null, now), cancellationToken);
+        await outbox.EnqueueAsync(job.QueueName, message, cancellationToken);
+        await auditWriter.WriteAuditAsync(
+            request.ActorId, request.ProjectId, "job.retried", "job", job.Id, "succeeded",
+            new { job.Type, job.QueueName }, cancellationToken);
+        await activityWriter.WriteAsync(
+            request.ProjectId, request.ActorId, "job.retried", "job", job.Id.ToString(),
+            ActivityStatus.Succeeded, request.CorrelationId, null, cancellationToken);
+
+        await unitOfWork.SaveChangesAsync(cancellationToken);
+        return JobDto.From(job);
+    }
+
+    private static WorkerMessage? BuildMessage(Job job, Guid organizationId, string correlationId, DateTimeOffset now, Guid? resolvedReportExportId = null)
+    {
+        if (job.Type == JobType.AnalyzeProject)
+        {
+            var branch = "main";
+            var profile = "health_overview";
+            var includeAi = false;
+            var outputLocale = OutputLocales.Default;
+            if (!string.IsNullOrWhiteSpace(job.Payload))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(job.Payload);
+                    if (doc.RootElement.TryGetProperty("branch", out var b) && b.ValueKind == JsonValueKind.String) branch = b.GetString() ?? "main";
+                    if (doc.RootElement.TryGetProperty("analysisProfile", out var p) && p.ValueKind == JsonValueKind.String) profile = p.GetString() ?? "health_overview";
+                    if (doc.RootElement.TryGetProperty("includeAi", out var ai) && ai.ValueKind is JsonValueKind.True or JsonValueKind.False) includeAi = ai.GetBoolean();
+                    if (doc.RootElement.TryGetProperty("outputLocale", out var loc) && loc.ValueKind == JsonValueKind.String) outputLocale = OutputLocales.NormalizeOrDefault(loc.GetString());
+                }
+                catch (JsonException) { }
+            }
+
+            return new RepositoryAnalysisJobMessage
+            {
+                JobId = job.Id,
+                OrganizationId = organizationId,
+                ProjectId = job.ProjectId,
+                RepositoryId = job.RepositoryId,
+                CorrelationId = correlationId,
+                InputHash = job.IdempotencyKey ?? $"retry:{job.Id:N}",
+                Branch = branch,
+                AnalysisProfile = profile,
+                IncludeAi = includeAi,
+                OutputLocale = outputLocale,
+                CreatedAt = now
+            };
+        }
+
+        if (job.Type == JobType.FetchRepository)
+        {
+            var branch = "main";
+            var isDeletion = false;
+            if (!string.IsNullOrWhiteSpace(job.Payload))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(job.Payload);
+                    if (doc.RootElement.TryGetProperty("branch", out var b) && b.ValueKind == JsonValueKind.String) branch = b.GetString() ?? "main";
+                    if (doc.RootElement.TryGetProperty("isDeletion", out var d) && d.ValueKind is JsonValueKind.True or JsonValueKind.False) isDeletion = d.GetBoolean();
+                }
+                catch (JsonException) { }
+            }
+
+            return new RepositorySyncJobMessage
+            {
+                JobId = job.Id,
+                OrganizationId = organizationId,
+                ProjectId = job.ProjectId,
+                RepositoryId = job.RepositoryId,
+                CorrelationId = correlationId,
+                InputHash = job.IdempotencyKey,
+                Branch = branch,
+                IsDeletion = isDeletion,
+                CreatedAt = now
+            };
+        }
+
+        if (job.Type == JobType.ReconcileHostedRepository)
+        {
+            return new HostedRepositoryReconcileJobMessage
+            {
+                JobId = job.Id,
+                OrganizationId = organizationId,
+                ProjectId = job.ProjectId,
+                RepositoryId = job.RepositoryId,
+                CorrelationId = correlationId,
+                InputHash = job.IdempotencyKey ?? $"access:{job.RepositoryId:N}",
+                CreatedAt = now
+            };
+        }
+
+        if (job.Type == JobType.GenerateReport)
+        {
+            var reportExportId = resolvedReportExportId;
+            var format = "pdf";
+            string? baseSha = null;
+            string? headSha = null;
+            var outputLocale = OutputLocales.Default;
+            var includeAiAdvisory = true;
+            if (!string.IsNullOrWhiteSpace(job.Payload))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(job.Payload);
+                    var root = doc.RootElement;
+                    if (!reportExportId.HasValue && root.TryGetProperty("reportExportId", out var repEl) && repEl.TryGetGuid(out var parsedId))
+                        reportExportId = parsedId;
+                    if (root.TryGetProperty("format", out var fmtEl) && fmtEl.ValueKind == JsonValueKind.String) format = fmtEl.GetString() ?? "pdf";
+                    if (root.TryGetProperty("baseCommitSha", out var bEl) && bEl.ValueKind == JsonValueKind.String) baseSha = bEl.GetString();
+                    if (root.TryGetProperty("headCommitSha", out var hEl) && hEl.ValueKind == JsonValueKind.String) headSha = hEl.GetString();
+                    if (root.TryGetProperty("outputLocale", out var locEl) && locEl.ValueKind == JsonValueKind.String) outputLocale = OutputLocales.NormalizeOrDefault(locEl.GetString());
+                    if (root.TryGetProperty("includeAiAdvisory", out var incEl) && incEl.ValueKind is JsonValueKind.True or JsonValueKind.False) includeAiAdvisory = incEl.GetBoolean();
+                }
+                catch (JsonException) { }
+            }
+
+            if (reportExportId.HasValue && reportExportId.Value != Guid.Empty)
+            {
+                return new ReportExportJobMessage
+                {
+                    JobId = job.Id,
+                    OrganizationId = organizationId,
+                    ProjectId = job.ProjectId,
+                    ReportExportId = reportExportId.Value,
+                    RequestedByUserId = job.TriggeredBy ?? Guid.Empty,
+                    Format = format,
+                    BaseCommitSha = baseSha,
+                    HeadCommitSha = headSha,
+                    OutputLocale = outputLocale,
+                    IncludeAiAdvisory = includeAiAdvisory,
+                    CorrelationId = correlationId,
+                    InputHash = job.IdempotencyKey ?? $"report:{reportExportId.Value:N}",
+                    CreatedAt = now
+                };
+            }
+        }
+
+        return null;
+    }
+}

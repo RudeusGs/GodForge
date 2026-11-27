@@ -15,7 +15,7 @@ test('M2 real provider: owner browses branches, commits, directories and Godot t
   await signIn(page, process.env.GODFORGE_M2_OWNER_EMAIL!);
   await page.goto(process.env.GODFORGE_M2_PROJECT_PATH!);
   await expect(page.getByText('Ready', { exact: true })).toBeVisible();
-  await expect(page.getByRole('combobox')).toHaveValue('main');
+  await expect(page.getByRole('combobox', { name: 'Branch' })).toHaveValue('main');
   await page.getByRole('button', { name: /project.godot/ }).click();
   await expect(page.locator('pre')).toContainText('config_version=5');
   await page.getByRole('button', { name: /addons/ }).click();
@@ -41,6 +41,7 @@ test('M2 real provider: hosted creation polls durable status and handles an empt
   expect((await accepted).status()).toBe(202);
   await expect(page.getByText('Ready', { exact: true })).toBeVisible({ timeout: 60_000 });
   await expect(page.getByText(/No branches yet/)).toBeVisible();
+  await page.getByText('Repository details', { exact:true }).click();
   await expect(page.getByRole('button', { name: 'Copy clone URL' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Open in Forgejo' })).toHaveAttribute('href', /localhost:33000\/forgejo-service\//);
 });

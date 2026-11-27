@@ -66,7 +66,7 @@ function git(directory, role, args, expected = 0) {
 async function confirmed(projectId, actor) {
   return eventually('current provider permission generation confirmed', async () => {
     const repo = await http('GET', `/projects/${projectId}/repository`, 200, undefined, actor);
-    return !repo.accessErrorCode && repo.accessGeneration > 0 && repo.accessConfirmedGeneration === repo.accessGeneration ? repo : undefined;
+    return repo.status === 'Ready' && !repo.accessErrorCode && repo.accessGeneration > 0 && repo.accessConfirmedGeneration === repo.accessGeneration ? repo : undefined;
   });
 }
 async function operation(projectId, jobId, actor) {

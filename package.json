@@ -14,7 +14,13 @@
     "test:workspace:live": "node scripts/workspace-live.mjs",
     "test:m2:provider": "node scripts/m2-provider.mjs",
     "test:m2:acceptance": "node scripts/m2-acceptance.mjs",
+    "test:onboarding:live": "node scripts/onboarding-recovery-live.mjs",
     "dev:frontend:docker": "npm run dev:docker --prefix GodForge-FE",
+    "demo:start": "node scripts/demo-env.mjs start",
+    "demo:seed": "node scripts/seed-demo.mjs",
+    "demo:verify": "node scripts/demo-env.mjs verify",
+    "demo:stop": "node scripts/demo-env.mjs stop",
+    "test:demo:e2e": "npx --prefix GodForge-E2E playwright test -c GodForge-E2E/playwright.demo.config.ts",
     "docs:check": "node scripts/check-doc-links.mjs",
     "prepare": "husky"
   },

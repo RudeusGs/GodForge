@@ -39,7 +39,7 @@
                 <div class="flex items-center space-x-4 text-xs font-sans">
                     <span class="flex items-center text-emerald-400 bg-emerald-500/10 px-2.5 py-0.5 rounded-md border border-emerald-500/20 text-[11px] font-medium tracking-wide">
                         <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse mr-2"></span>
-                        SYNCED
+                        {{ $t('ui.synced') }}
                     </span>
                     <span class="text-zinc-500 text-[11px]">v4.3.stable</span>
                 </div>
@@ -51,7 +51,7 @@
                 <!-- Left Sidebar: Scene Tree Explorer (1/4 width) -->
                 <div class="w-[220px] border-r border-white/5 bg-[#0c0c0e]/40 p-4 flex flex-col justify-between text-xs">
                     <div>
-                        <div class="text-[10px] text-zinc-500 uppercase tracking-widest font-bold mb-4">Scene Tree</div>
+                        <div class="text-[10px] text-zinc-500 uppercase tracking-widest font-bold mb-4">{{ $t('ui.sceneTree') }}</div>
                         <div class="space-y-1">
                             <div class="flex items-center space-x-2 py-1.5 px-2 bg-white/5 rounded-md border border-white/5 text-zinc-100 font-medium">
                                 <i class="bi bi-box text-cyan-400"></i>
@@ -91,7 +91,7 @@
                     <!-- Git Status -->
                     <div class="border-t border-white/5 pt-4 text-[11px]">
                         <div class="flex items-center justify-between mb-1.5">
-                            <span class="text-zinc-500">Branch</span>
+                            <span class="text-zinc-500">{{ $t('ui.branch') }}</span>
                             <span class="text-zinc-300 font-medium">main</span>
                         </div>
                         <div class="flex items-center space-x-2 text-zinc-400">
@@ -104,10 +104,10 @@
                 <!-- Center Area: Dependency Graph Visualizer -->
                 <div class="flex-1 bg-[#09090b]/30 p-5 flex flex-col relative overflow-hidden">
                     <div class="flex justify-between items-center mb-4">
-                        <div class="text-[10px] text-zinc-500 uppercase tracking-widest font-bold">Dependency Graph</div>
+                        <div class="text-[10px] text-zinc-500 uppercase tracking-widest font-bold">{{ $t('ui.dependencyGraph') }}</div>
                         <div class="flex bg-white/5 p-0.5 rounded-md border border-white/5">
-                            <button class="px-2.5 py-0.5 bg-zinc-800 text-zinc-200 rounded-md text-[10px] font-medium shadow-sm">Graph</button>
-                            <button class="px-2.5 py-0.5 text-zinc-500 hover:text-zinc-300 rounded text-[10px] font-medium">Table</button>
+                            <button class="px-2.5 py-0.5 bg-zinc-800 text-zinc-200 rounded-md text-[10px] font-medium shadow-sm">{{ $t('ui.graph') }}</button>
+                            <button class="px-2.5 py-0.5 text-zinc-500 hover:text-zinc-300 rounded text-[10px] font-medium">{{ $t('ui.table') }}</button>
                         </div>
                     </div>
 
@@ -165,38 +165,38 @@
                 <!-- Right Sidebar: Inspector Panel (1/4 width) -->
                 <div class="w-[220px] border-l border-white/5 bg-[#0c0c0e]/40 p-4 flex flex-col justify-between text-xs">
                     <div>
-                        <div class="text-[10px] text-zinc-500 uppercase tracking-widest font-bold mb-4">Node Inspector</div>
+                        <div class="text-[10px] text-zinc-500 uppercase tracking-widest font-bold mb-4">{{ $t('ui.nodeInspector') }}</div>
 
                         <!-- Properties -->
                         <div class="space-y-4">
                             <div class="bg-white/5 border border-white/5 p-2.5 rounded-md">
-                                <span class="text-zinc-500 text-[10px] block mb-0.5">RESOURCE</span>
+                                <span class="text-zinc-500 text-[10px] block mb-0.5">{{ $t('ui.resourceLabel') }}</span>
                                 <span class="text-zinc-200 font-semibold block truncate">Player.gd</span>
                             </div>
 
                             <div class="space-y-2 text-[11px]">
                                 <div class="flex justify-between border-b border-white/5 py-1.5">
-                                    <span class="text-zinc-500">Type</span>
+                                    <span class="text-zinc-500">{{ $t('ui.type') }}</span>
                                     <span class="text-zinc-300">GDScript</span>
                                 </div>
                                 <div class="flex justify-between border-b border-white/5 py-1.5">
-                                    <span class="text-zinc-500">Size</span>
+                                    <span class="text-zinc-500">{{ $t('ui.size') }}</span>
                                     <span class="text-zinc-300">12.4 KB</span>
                                 </div>
                                 <div class="flex justify-between border-b border-white/5 py-1.5">
-                                    <span class="text-zinc-500">Lines</span>
-                                    <span class="text-zinc-300">342 lines</span>
+                                    <span class="text-zinc-500">{{ $t('ui.lines') }}</span>
+                                    <span class="text-zinc-300">{{ $t('ui.342Lines') }}</span>
                                 </div>
                                 <div class="flex justify-between py-1.5">
-                                    <span class="text-zinc-500">Modified</span>
-                                    <span class="text-zinc-300">2 min ago</span>
+                                    <span class="text-zinc-500">{{ $t('ui.modified') }}</span>
+                                    <span class="text-zinc-300">{{ $t('ui.2MinAgo') }}</span>
                                 </div>
                             </div>
                         </div>
 
                         <!-- Sparkline Chart -->
                         <div class="mt-6 border-t border-white/5 pt-4">
-                            <span class="text-[10px] text-zinc-500 uppercase tracking-widest font-bold block mb-3">Build Health</span>
+                            <span class="text-[10px] text-zinc-500 uppercase tracking-widest font-bold block mb-3">{{ $t('ui.buildHealth') }}</span>
                             <div class="h-14 bg-white/5 border border-white/5 rounded-md p-1.5 flex items-end">
                                 <svg class="w-full h-full stroke-cyan-500/80" viewBox="0 0 100 30" fill="none">
                                     <path d="M0 25 L10 20 L20 28 L30 15 L40 22 L50 8 L60 14 L70 5 L80 12 L90 2 L100 2" stroke-width="1.2" />
@@ -215,7 +215,7 @@
                     <!-- Footer Action Status -->
                     <div class="border-t border-white/5 pt-4">
                         <div class="flex items-center justify-between text-zinc-500 text-[11px]">
-                            <span>Parse Time</span>
+                            <span>{{ $t('ui.parseTime') }}</span>
                             <span class="text-zinc-300 font-medium">12ms</span>
                         </div>
                     </div>
@@ -226,11 +226,11 @@
             <!-- Mock UI Status Bar -->
             <div class="border-t border-white/5 px-5 py-2.5 bg-[#0c0c0e] flex justify-between items-center text-[10px] text-zinc-500 font-sans">
                 <div class="flex space-x-5">
-                    <span class="flex items-center"><span class="w-1.5 h-1.5 bg-emerald-500 rounded-full mr-2"></span>Parser: Active</span>
-                    <span class="flex items-center"><span class="w-1.5 h-1.5 bg-emerald-500 rounded-full mr-2"></span>Watcher: Idle</span>
+                    <span class="flex items-center"><span class="w-1.5 h-1.5 bg-emerald-500 rounded-full mr-2"></span>{{ $t('ui.parserActive') }}</span>
+                    <span class="flex items-center"><span class="w-1.5 h-1.5 bg-emerald-500 rounded-full mr-2"></span>{{ $t('ui.watcherIdle') }}</span>
                 </div>
                 <div>
-                    <span>Workspace Observer v1.0.0</span>
+                    <span>{{ $t('ui.workspaceObserverV100') }}</span>
                 </div>
             </div>
 

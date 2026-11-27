@@ -12,6 +12,7 @@ import {
     workspaceError,
 } from '@/features/workspace/workspaceState';
 import { useAuthStore } from '@/stores/auth.store';
+import { formatRoleLabel, formatStatusLabel } from '@/i18n/labels';
 
 const route = useRoute();
 const router = useRouter();
@@ -64,35 +65,35 @@ async function handleAccept() {
 
 <template>
     <div class="mx-auto max-w-2xl">
-        <p class="text-sm text-cyan-400">Organization collaboration</p>
-        <h1 class="mt-2 text-3xl font-semibold">Organization invitation</h1>
-        <p class="mt-3 text-slate-400">
-            Accept an invitation to join a GodForge organization with your verified account.
+        <p class="font-mono text-xs uppercase tracking-wider text-[var(--gf-brand)]">{{ $t('ui.organizationCollaboration') }}</p>
+        <h1 class="mt-1.5 text-2xl font-semibold tracking-tight">{{ $t('ui.organizationInvitation') }}</h1>
+        <p class="mt-2 text-sm text-[var(--gf-text-secondary)]">
+            {{ $t('ui.acceptAnInvitationToJoinAGodforge') }}
         </p>
 
         <section
             v-if="accepted"
             role="status"
-            aria-label="Invitation accepted"
-            class="workspace-panel mt-6 border-emerald-500/40 bg-emerald-950/20"
+            :aria-label="$t('ui.invitationAccepted')"
+            class="workspace-panel mt-6 border-[var(--gf-success)]/40 bg-[var(--gf-success-soft)]"
         >
-            <h2 class="text-xl font-semibold text-emerald-200">
-                Joined {{ accepted.organization.name }}
+            <h2 class="text-lg font-semibold text-[var(--gf-success)]">
+                {{ $t('ui.joined') }} {{ accepted.organization.name }}
             </h2>
-            <p class="mt-2 text-sm text-slate-300">
-                Your membership in <strong>{{ accepted.organization.name }}</strong> ({{ accepted.organization.slug }}) is now
-                <strong>{{ accepted.membership.status }}</strong> with role
-                <strong>{{ accepted.membership.role }}</strong>.
+            <p class="mt-2 text-sm text-[var(--gf-text-secondary)]">
+                {{ $t('ui.yourMembershipIn') }} <strong>{{ accepted.organization.name }}</strong> ({{ accepted.organization.slug }}{{ $t('ui.isNow') }}
+                <strong>{{ $i18n.locale === 'vi-VN' ? formatStatusLabel(accepted.membership.status) : accepted.membership.status }}</strong> {{ $t('ui.withRole') }}
+                <strong>{{ $i18n.locale === 'vi-VN' ? formatRoleLabel(accepted.membership.role) : accepted.membership.role }}</strong>.
             </p>
             <div class="mt-6 flex flex-wrap gap-3">
                 <router-link
-                    class="workspace-button text-cyan-300"
+                    class="gf-btn-primary"
                     :to="{
                         name: 'organizationProjects',
                         params: { organizationId: accepted.organization.id },
                     }"
                 >
-                    Open organization projects
+                    {{ $t('ui.openOrganizationProjects') }}
                 </router-link>
                 <router-link
                     class="workspace-button"
@@ -101,51 +102,51 @@ async function handleAccept() {
                         params: { organizationId: accepted.organization.id },
                     }"
                 >
-                    Organization overview
+                    {{ $t('ui.organizationOverview') }}
                 </router-link>
             </div>
         </section>
 
         <section v-else class="workspace-panel mt-6">
-            <div class="mb-4 text-sm text-slate-300">
-                Signed in as <strong>{{ auth.user?.displayName || 'User' }}</strong>
-                <span v-if="auth.user?.email" class="text-slate-400">({{ auth.user.email }})</span>
+            <div class="mb-4 text-sm text-[var(--gf-text-secondary)]">
+                {{ $t('ui.signedInAs') }} <strong>{{ auth.user?.displayName || $t('common.nav.account') }}</strong>
+                <span v-if="auth.user?.email" class="ml-1 font-mono text-xs text-[var(--gf-text-muted)]">({{ auth.user.email }})</span>
             </div>
 
             <div
                 v-if="errorMsg"
                 role="alert"
-                class="mb-4 rounded-xl border border-rose-500/40 bg-rose-950/30 p-4 text-sm text-rose-200"
+                class="mb-4 rounded-xl border border-[var(--gf-danger)]/40 bg-[var(--gf-danger-soft)] p-4 text-sm text-[var(--gf-danger)]"
             >
                 <p>{{ errorMsg }}</p>
             </div>
 
             <template v-if="hasToken">
-                <p class="text-sm text-slate-300">
-                    Confirm below to accept this organization invitation. The invitation email must match your verified account email.
+                <p class="text-sm text-[var(--gf-text-secondary)]">
+                    {{ $t('ui.confirmBelowToAcceptThisOrganizationInvitation') }}
                 </p>
                 <div class="mt-6 flex flex-wrap gap-3">
                     <button
                         type="button"
-                        class="workspace-button text-cyan-300"
+                        class="gf-btn-primary"
                         :disabled="accepting"
                         @click="handleAccept"
                     >
-                        {{ accepting ? 'Accepting invitation…' : 'Accept invitation' }}
+                        {{ accepting ? $t('feedback.acceptingInvitation') : $t('feedback.acceptInvitation') }}
                     </button>
                     <router-link class="workspace-button" :to="{ name: 'dashboard' }">
-                        Return to dashboard
+                        {{ $t('ui.returnToDashboard') }}
                     </router-link>
                 </div>
             </template>
 
             <template v-else>
-                <p v-if="!terminalTokenError" role="alert" class="text-sm text-amber-200">
-                    This invitation link is missing its token or has already been processed. Open the invitation link from your email to try again.
+                <p v-if="!terminalTokenError" role="alert" class="text-sm text-[var(--gf-warning)]">
+                    {{ $t('ui.thisInvitationLinkIsMissingItsToken') }}
                 </p>
                 <div class="mt-6">
                     <router-link class="workspace-button inline-block" :to="{ name: 'dashboard' }">
-                        Return to dashboard
+                        {{ $t('ui.returnToDashboard') }}
                     </router-link>
                 </div>
             </template>

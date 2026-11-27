@@ -123,7 +123,7 @@ public sealed class ForgejoHostedGitService(HttpClient httpClient, IOptions<Forg
                     description = marker,
                     @private = true,
                     default_branch = request.DefaultBranch,
-                    auto_init = false
+                    auto_init = true
                 }, cancellationToken);
             }
             catch (HostedGitException exception) when (exception.Code == "REPOSITORY_ALREADY_CONNECTED")
@@ -142,6 +142,64 @@ public sealed class ForgejoHostedGitService(HttpClient httpClient, IOptions<Forg
             var web = new Uri(new Uri(_settings.PublicUrl.TrimEnd('/') + "/"), $"{E(owner)}/{E(request.Name)}").AbsoluteUri;
             return new(id.ToString(CultureInfo.InvariantCulture), web + ".git", web, request.DefaultBranch);
         }
+    }
+
+    public async Task<HostedRepositoryProvisionResult?> FindOwnedRepositoryAsync(string provisionIdentity, CancellationToken cancellationToken = default)
+    {
+        if (!IsConfigured || provisionIdentity is not { Length: 32 })
+            return null;
+
+        using var user = await SendAsync(HttpMethod.Get, "api/v1/user", null, cancellationToken);
+        if (user.RootElement.GetProperty("is_admin").GetBoolean())
+            throw new HostedGitException("FORGEJO_SERVICE_ACCOUNT_INVALID");
+
+        var ownerId = user.RootElement.GetProperty("id").GetInt64();
+        var owner = user.RootElement.GetProperty("login").GetString()!;
+        var marker = $"GodForge managed repository: {provisionIdentity}";
+
+        for (var page = 1; page <= 20; page++)
+        {
+            using var doc = await SendAsync(HttpMethod.Get, $"api/v1/user/repos?page={page}&limit=100", null, cancellationToken);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+                return null;
+
+            foreach (var repo in doc.RootElement.EnumerateArray())
+            {
+                var description = repo.TryGetProperty("description", out var descProp) ? descProp.GetString() : null;
+                var isPrivate = repo.TryGetProperty("private", out var privProp) && privProp.GetBoolean();
+                var repoOwnerId = repo.TryGetProperty("owner", out var ownerProp) && ownerProp.TryGetProperty("id", out var ownerIdProp)
+                    ? ownerIdProp.GetInt64()
+                    : 0;
+                if (!isPrivate || repoOwnerId != ownerId || !string.Equals(description, marker, StringComparison.Ordinal))
+                    continue;
+
+                var id = repo.GetProperty("id").GetInt64();
+                var repoName = repo.GetProperty("name").GetString()!;
+                var defaultBranch = repo.TryGetProperty("default_branch", out var br) && !string.IsNullOrWhiteSpace(br.GetString())
+                    ? br.GetString()!
+                    : "main";
+                var web = new Uri(new Uri(_settings.PublicUrl.TrimEnd('/') + "/"), $"{E(owner)}/{E(repoName)}").AbsoluteUri;
+                return new HostedRepositoryProvisionResult(id.ToString(CultureInfo.InvariantCulture), web + ".git", web, defaultBranch);
+            }
+
+            if (doc.RootElement.GetArrayLength() < 100)
+                return null;
+        }
+
+        return null;
+    }
+
+    public string? BuildSshCloneUrl(string cloneUrl)
+    {
+        if (_settings.SshPort <= 0 || !Uri.TryCreate(cloneUrl, UriKind.Absolute, out var uri))
+            return null;
+
+        var host = !string.IsNullOrWhiteSpace(_settings.SshHost) ? _settings.SshHost.Trim() : uri.Host;
+        var path = uri.AbsolutePath.TrimStart('/');
+        if (string.IsNullOrWhiteSpace(path))
+            return null;
+
+        return $"ssh://git@{host}:{_settings.SshPort}/{path}";
     }
 
     public async Task<IReadOnlyList<RepositoryBranchDto>> BranchesAsync(string providerId, int page, int pageSize, CancellationToken cancellationToken)

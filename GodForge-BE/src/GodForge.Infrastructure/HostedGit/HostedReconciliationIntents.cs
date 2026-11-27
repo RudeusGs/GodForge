@@ -20,7 +20,7 @@ public static class HostedReconciliationIntents
         var changed = context.ChangeTracker.Entries().Where(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted).ToArray();
         var projectIds = changed.Where(e => e.Entity is Project or ProjectMember).Select(e => e.Entity is Project p ? p.Id : ((ProjectMember)e.Entity).ProjectId).Distinct().ToArray();
         var organizationIds = changed.Where(e => e.Entity is Organization or OrganizationMember).Select(e => e.Entity is Organization o ? o.Id : ((OrganizationMember)e.Entity).OrganizationId).Distinct().ToArray();
-        var userIds = changed.Where(e => e.Entity is ForgejoIdentity || e.Entity is User &&
+        var userIds = changed.Where(e => (e.Entity is ForgejoIdentity id && id.IsReady) || e.Entity is User &&
             (e.Property(nameof(User.Status)).IsModified || e.Property(nameof(User.DeletedAt)).IsModified))
             .Select(e => e.Entity is ForgejoIdentity i ? i.UserId : ((User)e.Entity).Id).Distinct().ToArray();
         var provisioned = changed.Where(e => e.Entity is GitRepository r && r.HostedRepositoryId is not null &&

@@ -20,5 +20,6 @@ public enum GitRepositoryStatus
     Disabled,
     ProvisioningPending,
     Provisioning,
-    ProvisioningFailed
+    ProvisioningFailed,
+    RecoveryRequired
 }

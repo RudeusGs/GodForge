@@ -69,10 +69,14 @@ This directory contains the authoritative architecture, functional requirements,
 
 ---
 
-## 6. Implementation Status & Roadmap
+## 6. Implementation Status, Design & Demonstration
 
 | Document | Purpose |
 |---|---|
-| [Implementation Status](IMPLEMENTATION_STATUS.md) | Feature matrix reflecting verified implementation state. |
-| [Implementation Plan](IMPLEMENTATION_PLAN.md) | Actionable upcoming work and milestone dependencies. |
+| [Implementation Status](IMPLEMENTATION_STATUS.md) | Feature matrix reflecting verified implementation state across M0–M10. |
+| [Implementation Plan](IMPLEMENTATION_PLAN.md) | Ordered delivery roadmap and milestone dependencies. |
 | [Milestones](MILESTONES.md) | Ordered delivery milestones from M0 to M10. |
+| [Design System](DESIGN_SYSTEM.md) | Developer Workspace dark/light tokens, typography, and Vue UI primitives. |
+| [Live Demo Guide](DEMO_GUIDE.md) | Step-by-step runbook for presenting GodForge live. |
+| [Demo Dataset Specification](DEMO_DATASET.md) | Godot 4.3 demo fixtures and idempotent `seed-demo.mjs` specification. |
+| [Release Verification Report](RELEASE_VERIFICATION.md) | Latest executed verification commands, test counts, and audit evidence. |

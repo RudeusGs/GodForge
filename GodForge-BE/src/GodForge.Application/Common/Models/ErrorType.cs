@@ -8,5 +8,6 @@ public enum ErrorType
     Unauthorized,
     Forbidden,
     TooManyRequests,
+    ServiceUnavailable,
     Internal
 }

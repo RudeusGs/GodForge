@@ -1,10 +1,14 @@
+using GodForge.Domain.Common;
+
 namespace GodForge.Application.Common.Models.Analysis;
 
 public sealed record WorkspaceSyncResult(
     string WorkspacePath,
     string CommitSha,
     string Branch,
-    long RepositorySizeBytes);
+    long RepositorySizeBytes,
+    string? PreviousCommitSha = null,
+    IReadOnlyList<string>? ChangedRelativePaths = null);
 
 public sealed record RepositoryContextArtifact(
     string Content,
@@ -38,7 +42,8 @@ public sealed record AiAnalysisRequest(
     string AnalysisProfile,
     string PromptVersion,
     RepositoryContextArtifact Context,
-    DeterministicProjectSummary DeterministicSummary);
+    DeterministicProjectSummary DeterministicSummary,
+    string OutputLocale = OutputLocales.Default);
 
 public sealed record AiAnalysisResult(
     bool IsEnabled,
@@ -47,7 +52,8 @@ public sealed record AiAnalysisResult(
     IReadOnlyList<AiFindingResult> Findings,
     int? InputTokenCount,
     int? OutputTokenCount,
-    string? ErrorCode);
+    string? ErrorCode,
+    string OutputLocale = OutputLocales.Default);
 
 public sealed record AiFindingResult(
     string Category,

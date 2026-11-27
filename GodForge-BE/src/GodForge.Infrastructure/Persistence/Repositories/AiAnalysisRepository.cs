@@ -21,6 +21,7 @@ public sealed class AiAnalysisRepository : IAiAnalysisRepository
         string provider,
         string model,
         string promptVersion,
+        string outputLocale,
         string inputHash,
         CancellationToken cancellationToken = default)
         => _context.AiAnalysisRuns
@@ -34,6 +35,7 @@ public sealed class AiAnalysisRepository : IAiAnalysisRepository
                        run.Provider == provider &&
                        run.Model == model &&
                        run.PromptVersion == promptVersion &&
+                       run.OutputLocale == outputLocale &&
                        run.InputHash == inputHash,
                 cancellationToken);
 
@@ -42,6 +44,42 @@ public sealed class AiAnalysisRepository : IAiAnalysisRepository
             .AsNoTracking()
             .Where(r => r.ProjectId == projectId && r.Status == RunStatus.Completed)
             .OrderByDescending(r => r.CompletedAt)
+            .FirstOrDefaultAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<AiAnalysisRun>> GetCompletedByProjectAsync(
+        Guid projectId,
+        string? commitSha,
+        CancellationToken cancellationToken = default)
+    {
+        var query = _context.AiAnalysisRuns
+            .AsNoTracking()
+            .Where(r => r.ProjectId == projectId && r.Status == RunStatus.Completed);
+
+        if (!string.IsNullOrWhiteSpace(commitSha))
+        {
+            query = query.Where(r => r.CommitSha == commitSha);
+        }
+
+        return await query
+            .OrderByDescending(r => r.CompletedAt)
+            .ThenByDescending(r => r.StartedAt)
+            .Take(20)
+            .ToListAsync(cancellationToken);
+    }
+
+    public Task<AiAnalysisRun?> GetLatestCompletedByCommitAndLocaleAsync(
+        Guid projectId,
+        string commitSha,
+        string outputLocale,
+        CancellationToken cancellationToken = default)
+        => _context.AiAnalysisRuns
+            .AsNoTracking()
+            .Where(r => r.ProjectId == projectId &&
+                        r.CommitSha == commitSha &&
+                        r.OutputLocale == outputLocale &&
+                        r.Status == RunStatus.Completed)
+            .OrderByDescending(r => r.CompletedAt)
+            .ThenByDescending(r => r.StartedAt)
             .FirstOrDefaultAsync(cancellationToken);
 
     public async Task<IReadOnlyList<AiFinding>> GetFindingsByRunAsync(Guid runId, CancellationToken cancellationToken = default)

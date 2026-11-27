@@ -20,9 +20,12 @@ public sealed record RepositoryDto(
     string? AccessErrorCode = null,
     long AccessGeneration = 0,
     long AccessConfirmedGeneration = 0,
-    DateTimeOffset? WebhookConfirmedAt = null)
+    DateTimeOffset? WebhookConfirmedAt = null,
+    string? HostedName = null,
+    long ProvisionGeneration = 1,
+    string? SshCloneUrl = null)
 {
-    public static RepositoryDto From(GitRepository repository)
+    public static RepositoryDto From(GitRepository repository, string? sshCloneUrl = null)
         => new(
             repository.Id,
             repository.ProjectId,
@@ -41,5 +44,8 @@ public sealed record RepositoryDto(
             repository.AccessErrorCode,
             repository.AccessGeneration,
             repository.AccessConfirmedGeneration,
-            repository.WebhookConfirmedAt);
+            repository.WebhookConfirmedAt,
+            repository.HostedName,
+            repository.ProvisionGeneration,
+            sshCloneUrl);
 }

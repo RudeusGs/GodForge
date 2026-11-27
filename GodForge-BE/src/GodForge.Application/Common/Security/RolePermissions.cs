@@ -14,16 +14,28 @@ public static class RolePermissions
             Permissions.RevisionsRead,
             Permissions.AnalysisRead,
             Permissions.JobsRead,
-            Permissions.ActivityRead
+            Permissions.ActivityRead,
+            Permissions.AssetsReadPublic
         };
 
         switch (role)
         {
             case ProjectRole.Viewer:
+                return commonRead;
             case ProjectRole.Reviewer:
+                commonRead.UnionWith(new[]
+                {
+                    Permissions.FindingsComment, Permissions.FindingsAssign, Permissions.FindingsResolve,
+                    Permissions.ReportsExport
+                });
                 return commonRead;
             case ProjectRole.Developer:
-                commonRead.UnionWith(new[] { Permissions.RepositoryPush, Permissions.RepositorySync, Permissions.AnalysisTrigger, Permissions.JobsCancel });
+                commonRead.UnionWith(new[]
+                {
+                    Permissions.RepositoryPush, Permissions.RepositorySync, Permissions.AnalysisTrigger,
+                    Permissions.JobsCancel, Permissions.FindingsComment, Permissions.FindingsAssign,
+                    Permissions.FindingsResolve, Permissions.AssetsUpload, Permissions.ReportsExport
+                });
                 return commonRead;
             case ProjectRole.Maintainer:
                 commonRead.UnionWith(new[]
@@ -31,7 +43,10 @@ public static class RolePermissions
                     Permissions.ProjectsUpdate, Permissions.ProjectsArchive, Permissions.ProjectsRestore,
                     Permissions.ProjectMembersAdd, Permissions.ProjectMembersUpdateRole, Permissions.ProjectMembersRemove,
                     Permissions.RepositoryManage, Permissions.RepositoryPush, Permissions.RepositorySync,
-                    Permissions.AnalysisTrigger, Permissions.AnalysisManage, Permissions.JobsCancel, Permissions.SettingsUpdate
+                    Permissions.AnalysisTrigger, Permissions.AnalysisManage, Permissions.JobsCancel,
+                    Permissions.SettingsUpdate, Permissions.FindingsComment, Permissions.FindingsAssign,
+                    Permissions.FindingsResolve, Permissions.FindingsSuppress, Permissions.AssetsUpload,
+                    Permissions.AssetsManagePolicy, Permissions.ReportsExport, Permissions.ProjectAuditRead
                 });
                 return commonRead;
             case ProjectRole.ProjectOwner:
@@ -41,7 +56,10 @@ public static class RolePermissions
                     Permissions.ProjectMembersAdd, Permissions.ProjectMembersUpdateRole, Permissions.ProjectMembersRemove,
                     Permissions.ProjectMembersTransferOwnership, Permissions.RepositoryManage, Permissions.RepositoryPush,
                     Permissions.RepositorySync, Permissions.AnalysisTrigger, Permissions.AnalysisManage,
-                    Permissions.JobsCancel, Permissions.SettingsUpdate
+                    Permissions.JobsCancel, Permissions.SettingsUpdate, Permissions.FindingsComment,
+                    Permissions.FindingsAssign, Permissions.FindingsResolve, Permissions.FindingsSuppress,
+                    Permissions.AssetsUpload, Permissions.AssetsManagePolicy, Permissions.ReportsExport,
+                    Permissions.ProjectAuditRead
                 });
                 return commonRead;
             default:

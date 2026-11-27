@@ -36,4 +36,10 @@ public sealed class ForgejoSettings
 
     [MaxLength(1000)]
     public string WebhookSecret { get; set; } = string.Empty;
+
+    [MaxLength(255)]
+    public string? SshHost { get; set; }
+
+    [Range(0, 65535)]
+    public int SshPort { get; set; }
 }

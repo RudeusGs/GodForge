@@ -106,11 +106,13 @@ GET  /projects/{projectId}/revisions/{sha}/scenes/{sceneId}
 GET  /projects/{projectId}/revisions/{sha}/assets
 GET  /projects/{projectId}/revisions/{sha}/graph
 GET  /projects/{projectId}/revisions/{sha}/health
-GET  /projects/{projectId}/revisions/{sha}/ai-advisory
-POST /projects/{projectId}/revisions/{sha}/ai-advisory
+GET  /projects/{projectId}/revisions/{sha}/ai-advisory?locale=vi-VN|en-US
+POST /projects/{projectId}/revisions/{sha}/ai-advisory   # body: { branch?, analysisProfile?, outputLocale? }
 POST /projects/{projectId}/revisions/compare
 GET  /projects/{projectId}/comparisons/{comparisonId}
 ```
+
+`GET .../ai-advisory?locale=` returns `200` with `matchedRequestedLocale: true` when a completed advisory exists for that commit and locale, `200` with `matchedRequestedLocale: false`, `advisory: null`, and labeled `alternateAdvisory`/`alternateFindings` when only another language or legacy run exists, `400 UNSUPPORTED_OUTPUT_LOCALE` for unsupported locales, and `404 ADVISORY_NOT_FOUND` when no advisory exists for the project/revision. `POST /projects/{projectId}/reports` accepts `{ format, baseCommitSha?, headCommitSha?, outputLocale?, includeAiAdvisory? }` and rejects unsupported locales with `400 UNSUPPORTED_OUTPUT_LOCALE`.
 
 ## 5.7 Findings and collaboration
 

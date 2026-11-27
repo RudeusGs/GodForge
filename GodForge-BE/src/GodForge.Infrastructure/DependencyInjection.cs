@@ -55,6 +55,10 @@ public static class DependencyInjection
         services.AddScoped<IDependencyGraphSnapshotRepository, DependencyGraphSnapshotRepository>();
         services.AddScoped<IAnalysisRunRepository, AnalysisRunRepository>();
         services.AddScoped<IJobRepository, JobRepository>();
+        services.AddScoped<IJobOperationsStore, JobOperationsStore>();
+        services.AddScoped<GodForge.Application.Features.AssetVault.IVaultAssetStore, VaultAssetStore>();
+        services.AddScoped<GodForge.Application.Features.Collaboration.ICollaborationStore, CollaborationStore>();
+        services.AddSingleton<GodForge.Application.Features.Collaboration.IReportDocumentBuilder, GodForge.Infrastructure.Reports.SimplePdfReportBuilder>();
         services.AddScoped<IActivityRepository, ActivityRepository>();
         services.AddScoped<INotificationRepository, NotificationRepository>();
 
@@ -161,6 +165,22 @@ public static class DependencyInjection
             .Validate(settings => !settings.Enabled || settings.WebhookSecret.Length >= 32, "Enabled Forgejo requires a webhook secret of at least 32 characters.")
             .Validate(settings => !settings.Enabled || settings.HasSafeWebhook, "Enabled Forgejo requires a trusted webhook callback URL.")
             .ValidateOnStart();
+        services.AddOptions<ForgejoIdentityProvisioningSettings>()
+            .Bind(configuration.GetSection(ForgejoIdentityProvisioningSettings.SectionName))
+            .ValidateDataAnnotations()
+            .Validate(
+                settings => Uri.TryCreate(settings.BaseUrl, UriKind.Absolute, out _),
+                "ForgejoIdentityProvisioning BaseUrl must be an absolute URL.")
+            .Validate(
+                settings => !settings.Enabled ||
+                            (settings.HasSafeEndpoints && !string.IsNullOrWhiteSpace(settings.AdminApiToken)),
+                "Enabled ForgejoIdentityProvisioning requires a dedicated AdminApiToken and safe internal/public URLs.")
+            .Validate(
+                settings => !settings.Enabled ||
+                            string.IsNullOrWhiteSpace(configuration["Forgejo:ApiToken"]) ||
+                            !string.Equals(settings.AdminApiToken, configuration["Forgejo:ApiToken"], StringComparison.Ordinal),
+                "ForgejoIdentityProvisioning AdminApiToken must be isolated from the non-admin Forgejo:ApiToken hosting credential.")
+            .ValidateOnStart();
         services.AddOptions<M1QuotaSettings>()
             .Bind(configuration.GetSection(M1QuotaSettings.SectionName))
             .ValidateDataAnnotations()
@@ -169,6 +189,14 @@ public static class DependencyInjection
             .Bind(configuration.GetSection("Frontend"))
             .ValidateDataAnnotations()
             .ValidateOnStart();
+        services.AddOptions<MinioSettings>()
+            .Bind(configuration.GetSection(MinioSettings.SectionName))
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
+        services.AddHttpClient<IObjectStorageService, GodForge.Infrastructure.Storage.MinioObjectStorageService>(client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(60);
+        });
 
         var redisConfiguration = configuration.GetConnectionString("Redis");
         if (!string.IsNullOrWhiteSpace(redisConfiguration))
@@ -197,6 +225,9 @@ public static class DependencyInjection
         services.AddSingleton<ISecretRedactor, SecretRedactor>();
         services.AddScoped<IRepositoryContextBuilder, RepositoryContextBuilder>();
         services.AddScoped<IDeterministicProjectAnalyzer, DeterministicProjectAnalyzer>();
+        services.AddScoped<IGodotParserEngine, GodotParserEngine>();
+        services.AddSingleton<IDeterministicHealthEngine, DeterministicHealthEngine>();
+        services.AddScoped<IProjectIntelligenceStore, ProjectIntelligenceStore>();
         services.AddScoped<IDependencyGraphBuilder, DependencyGraphBuilder>();
         services.AddSingleton<IRepositoryLockProvider, PostgresRepositoryLockProvider>();
         services.AddScoped<IRepositoryWorkspaceService, GitWorkspaceService>();
@@ -212,6 +243,13 @@ public static class DependencyInjection
         services.AddHttpClient<IHostedGitService, ForgejoHostedGitService>((serviceProvider, client) =>
         {
             var settings = serviceProvider.GetRequiredService<IOptions<ForgejoSettings>>().Value;
+            client.BaseAddress = new Uri(settings.BaseUrl.TrimEnd('/') + "/", UriKind.Absolute);
+            client.Timeout = Timeout.InfiniteTimeSpan;
+        }).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+
+        services.AddHttpClient<IForgejoIdentityProvisioner, ForgejoIdentityProvisioner>((serviceProvider, client) =>
+        {
+            var settings = serviceProvider.GetRequiredService<IOptions<ForgejoIdentityProvisioningSettings>>().Value;
             client.BaseAddress = new Uri(settings.BaseUrl.TrimEnd('/') + "/", UriKind.Absolute);
             client.Timeout = Timeout.InfiniteTimeSpan;
         }).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });

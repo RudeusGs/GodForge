@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import axios from 'axios';
+import { i18n as messageCatalog } from '@/i18n';
 import { onScopeDispose, ref, watch } from 'vue';
 import { settingsApi, type OrganizationPolicy } from '@/api/settings.api';
 import { extractErrorCode, extractStatus, workspaceError } from '@/features/workspace/workspaceState';
@@ -27,7 +27,7 @@ async function reconcile(id: string, request: number, message: string, submitted
         forbidden.value = false; // This read also requires current organization administration permission.
         if (submittedVersion !== undefined && result.version > submittedVersion && result.aiAdvisoryAllowed === allowed.value) {
             error.value = '';
-            success.value = 'The current policy matches your requested values. No retry is needed.';
+            success.value = messageCatalog.global.t('feedback.theCurrentPolicyMatchesYourRequestedValues');
         } else {
             error.value = `${message} Latest policy version ${result.version} loaded; your edits are retained. Review and save deliberately to resubmit.`;
         }
@@ -42,7 +42,7 @@ async function load() {
     loading.value = true; error.value = ''; success.value = '';
     try {
         if (needsReconciliation.value) {
-            await reconcile(id, request, 'The previous save outcome is unknown.');
+            await reconcile(id, request, messageCatalog.global.t('feedback.thePreviousSaveOutcomeIsUnknown'));
         } else {
             const result = (await settingsApi.getPolicy(id)).data;
             if (current(request)) { policy.value = result; allowed.value = result.aiAdvisoryAllowed; forbidden.value = false; }
@@ -58,22 +58,20 @@ async function save() {
     busy.value = true; error.value = ''; success.value = '';
     try {
         const result = (await settingsApi.updatePolicy(id, input)).data;
-        if (current(request)) { policy.value = result; allowed.value = result.aiAdvisoryAllowed; success.value = 'Organization policy saved.'; }
+        if (current(request)) { policy.value = result; allowed.value = result.aiAdvisoryAllowed; success.value = messageCatalog.global.t('feedback.organizationPolicySaved'); }
     } catch (cause) {
         if (!current(request)) return;
         const code = extractErrorCode(cause);
         const status = extractStatus(cause);
         if (code === 'CONCURRENCY_CONFLICT') {
-            await reconcile(id, request, 'The policy changed by another administrator.');
+            await reconcile(id, request, messageCatalog.global.t('feedback.thePolicyChangedByAnotherAdministrator'));
         } else if (code === 'SECURITY_FORBIDDEN' || status === 403 || status === 401 || status === 404) {
             forbidden.value = true;
             error.value = workspaceError(cause);
         } else if (status !== undefined && status >= 400 && status < 500 && status !== 408) {
-            // API errors are safe contract messages; Vue renders them as text.
-            error.value = axios.isAxiosError<{ error?: { message?: string } }>(cause)
-                ? cause.response?.data?.error?.message || workspaceError(cause) : workspaceError(cause);
+            error.value = workspaceError(cause);
         } else {
-            await reconcile(id, request, 'The save outcome is unknown because the request failed.', input.version);
+            await reconcile(id, request, messageCatalog.global.t('feedback.theSaveOutcomeIsUnknownBecauseThe'), input.version);
         }
     } finally { if (current(request)) busy.value = false; }
 }
@@ -84,16 +82,18 @@ watch(() => props.organizationId, () => {
 }, { immediate: true });
 </script>
 <template>
-    <section class="workspace-panel my-5" aria-label="Capability policy">
-        <h2 class="text-lg font-semibold">Capability policy</h2>
-        <p class="my-3 text-slate-400">Restrictions apply to every project and never grant project permissions. AI execution is not certified by this preference.</p>
-        <p v-if="loading" role="status">Loading capability policy…</p><p v-if="error" role="alert" class="text-rose-300">{{ error }}</p><p v-if="success" role="status" class="text-cyan-300">{{ success }}</p>
-        <form v-if="policy" class="space-y-4" @submit.prevent="save"><fieldset :disabled="busy || loading || !mutable" class="space-y-4">
-            <label class="flex items-center gap-3"><input v-model="allowed" type="checkbox" /> Allow project AI advisory preference</label>
-            <p>Platform AI capability: {{ policy.platformAiAdvisoryAllowed ? 'available' : 'disabled' }} · Policy version {{ policy.version }}</p>
-            <p v-if="!policy.platformAiAdvisoryAllowed" class="text-slate-400">Platform restriction always wins, including when organization allowance is saved.</p>
-            <button class="workspace-button" :disabled="needsReconciliation || forbidden || allowed === policy.aiAdvisoryAllowed">Save capability policy</button>
+    <section class="workspace-panel my-5" :aria-label="$t('ui.capabilityPolicy')">
+        <h2 class="text-base font-semibold text-[var(--gf-text)]">{{ $t('ui.capabilityPolicy') }}</h2>
+        <p class="my-2.5 text-xs text-[var(--gf-text-secondary)]">{{ $t('ui.restrictionsApplyToEveryProjectAndNever') }}</p>
+        <p v-if="loading" role="status" class="text-xs text-[var(--gf-text-muted)]">{{ $t('ui.loadingCapabilityPolicy') }}</p>
+        <p v-if="error" role="alert" class="my-2 rounded-lg border border-[var(--gf-danger)]/40 bg-[var(--gf-danger-soft)] px-3 py-2 text-xs text-[var(--gf-danger)]">{{ error }}</p>
+        <p v-if="success" role="status" class="my-2 rounded-lg border border-[var(--gf-success)]/40 bg-[var(--gf-success-soft)] px-3 py-2 text-xs text-[var(--gf-success)]">{{ success }}</p>
+        <form v-if="policy" class="space-y-4" @submit.prevent="save"><fieldset :disabled="busy || loading || !mutable" class="space-y-3.5 text-sm">
+            <label class="flex items-center gap-3"><input v-model="allowed" type="checkbox" /> {{ $t('ui.allowProjectAiAdvisoryPreference') }}</label>
+            <p class="text-xs text-[var(--gf-text-secondary)]">{{ $t('ui.platformAiCapability') }} <strong class="font-mono text-[var(--gf-text)]">{{ policy.platformAiAdvisoryAllowed ? 'available' : 'disabled' }}</strong> {{ $t('ui.policyVersion') }} {{ policy.version }}</p>
+            <p v-if="!policy.platformAiAdvisoryAllowed" class="text-xs text-[var(--gf-text-muted)]">{{ $t('ui.platformRestrictionAlwaysWinsIncludingWhenOrganization') }}</p>
+            <button class="gf-btn-primary text-xs" :disabled="needsReconciliation || forbidden || allowed === policy.aiAdvisoryAllowed">{{ $t('ui.saveCapabilityPolicy') }}</button>
         </fieldset></form>
-        <button class="workspace-button mt-3" :disabled="busy || loading" @click="load">Load current capability policy</button>
+        <button class="workspace-button mt-3 text-xs" :disabled="busy || loading" @click="load">{{ $t('ui.loadCurrentCapabilityPolicy') }}</button>
     </section>
 </template>

@@ -1,4 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router';
+import { destinations } from '@/features/workspace/navigation';
+import { revisionQuery } from '@/features/workspace/context';
 import { captureInvitationToken } from '../features/workspace/workspaceState';
 import { useAuthStore } from '../stores/auth.store';
 
@@ -15,11 +17,25 @@ const router = createRouter({
             component: () => import('../layouts/WorkspaceLayout.vue'),
             meta: { requiresAuth: true },
             children: [
+                { path: '/my-projects', name: 'myProjects', component: () => import('../views/MyProjectsView.vue') },
+                { path: '/organizations', name: 'organizations', component: () => import('../views/DashboardView.vue') },
+                { path: '/account/preferences', name: 'accountPreferences', component: () => import('../views/AccountPreferencesView.vue') },
+                { path: '/account/sessions', name: 'accountSessions', component: () => import('../views/AccountSessionsView.vue') },
                 { path: '', name: 'dashboard', component: () => import('../views/DashboardView.vue') },
                 { path: '/organizations/:organizationId', name: 'organizationOverview', component: () => import('../views/OrganizationOverviewView.vue') },
                 { path: '/organizations/:organizationId/projects', name: 'organizationProjects', component: () => import('../views/OrganizationProjectsView.vue') },
                 { path: '/organizations/:organizationId/projects/:projectId', name: 'projectDetail', component: () => import('../views/ProjectDetailView.vue') },
                 { path: '/organizations/:organizationId/projects/:projectId/repository', name: 'projectRepository', component: () => import('../views/ProjectRepositoryView.vue') },
+                { path: '/organizations/:organizationId/projects/:projectId/revisions', name: 'projectRevisions', component: () => import('../views/ProjectRevisionsView.vue') },
+                { path: '/organizations/:organizationId/projects/:projectId/health', name: 'projectHealth', component: () => import('../views/ProjectHealthView.vue') },
+                { path: '/organizations/:organizationId/projects/:projectId/graph', name: 'projectDependencyGraph', component: () => import('../views/ProjectDependencyGraphView.vue') },
+                { path: '/organizations/:organizationId/projects/:projectId/scenes', name: 'projectScenes', component: () => import('../views/ProjectSceneExplorerView.vue') },
+                { path: '/organizations/:organizationId/projects/:projectId/assets', name: 'projectAssets', component: () => import('../views/ProjectAssetExplorerView.vue') },
+                { path: '/organizations/:organizationId/projects/:projectId/ai-advisory', name: 'projectAiAdvisory', component: () => import('../views/ProjectAiAdvisoryView.vue') },
+                { path: '/organizations/:organizationId/projects/:projectId/findings', name: 'projectFindings', component: () => import('../views/ProjectFindingsView.vue') },
+                { path: '/organizations/:organizationId/projects/:projectId/vault', name: 'projectAssetVault', component: () => import('../views/ProjectAssetVaultView.vue') },
+                { path: '/organizations/:organizationId/projects/:projectId/jobs', name: 'projectJobs', component: () => import('../views/ProjectJobsView.vue') },
+                { path: '/organizations/:organizationId/projects/:projectId/reports', name: 'projectReports', component: () => import('../views/ProjectReportsView.vue') },
                 { path: '/organizations/:organizationId/projects/:projectId/members', name: 'projectMembers', component: () => import('../views/ProjectMembersView.vue') },
                 { path: '/organizations/:organizationId/projects/:projectId/settings', name: 'projectSettings', component: () => import('../views/ProjectSettingsView.vue') },
                 { path: '/organizations/:organizationId/members', name: 'organizationMembers', component: () => import('../views/OrganizationMembersView.vue') },
@@ -27,16 +43,6 @@ const router = createRouter({
                 { path: '/organizations/:organizationId/settings', name: 'organizationSettings', component: () => import('../views/OrganizationSettingsView.vue') },
                 { path: '/organization-invitations/accept', name: 'organizationInvitationAccept', component: () => import('../views/OrganizationInvitationAcceptView.vue') },
             ]
-        },
-        {
-            path: '/account/sessions',
-            name: 'accountSessions',
-            component: () => import('../views/AccountSessionsView.vue'),
-            meta: { requiresAuth: true }
-        },
-        {
-            path: '/account/preferences', name: 'accountPreferences',
-            component: () => import('../views/AccountPreferencesView.vue'), meta: { requiresAuth: true }
         },
         {
             path: '/login',
@@ -60,11 +66,32 @@ const router = createRouter({
             path: '/reset-password',
             name: 'resetPassword',
             component: () => import('../views/ResetPasswordView.vue')
+        },
+        {
+            path: '/:pathMatch(.*)*',
+            name: 'notFound',
+            component: () => import('../views/NotFoundView.vue')
         }
     ]
 });
 
-// Navigation Guards
+for (const item of destinations) {
+    const record = router.getRoutes().find(record => record.name === item.name);
+    if (record) Object.assign(record.meta, { layout: item.layout, scope: item.scope, revision: item.revision, access: item.access });
+}
+
+// Preserve immutable revision links across tools, including the earlier commitSha spelling.
+router.beforeEach((to, from) => {
+    if (!to.meta.revision) return;
+    const explicit = revisionQuery(to.query);
+    const inherited = from.meta.revision && to.name !== from.name && to.params.projectId === from.params.projectId && to.params.organizationId === from.params.organizationId
+        ? revisionQuery(from.query) : '';
+    if (to.query.commitSha || (!explicit && inherited)) {
+        const query: typeof to.query = { ...to.query, commit: explicit || inherited };
+        delete query.commitSha;
+        return { path: to.path, query, hash: to.hash, replace: true };
+    }
+});
 router.beforeEach(async (to) => {
     if (to.name === 'organizationInvitationAccept' && to.query.token) {
         captureInvitationToken(to.query.token);

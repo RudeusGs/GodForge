@@ -32,11 +32,17 @@ public sealed class RepositoryDeterministicAnalysisStage
         Func<int, CancellationToken, Task> reportProgressAsync,
         CancellationToken cancellationToken)
     {
-        var sync = await _workspaceService.SyncAsync(
-            repository.Id,
-            repository.RemoteUrl,
-            message.Branch,
-            cancellationToken);
+        var sync = repository.Mode == Domain.Enums.RepositoryMode.InternalHosted
+            ? await _workspaceService.SyncHostedAsync(
+                repository.Id,
+                repository.RemoteUrl,
+                message.Branch,
+                cancellationToken)
+            : await _workspaceService.SyncAsync(
+                repository.Id,
+                repository.RemoteUrl,
+                message.Branch,
+                cancellationToken);
         await reportProgressAsync(30, cancellationToken);
 
         var deterministic = await _deterministicAnalyzer.AnalyzeAsync(sync.WorkspacePath, cancellationToken);

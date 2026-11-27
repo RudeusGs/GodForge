@@ -10,6 +10,13 @@ services:
       Forgejo__ApiToken: ${Forgejo__ApiToken:-}
       Forgejo__WebhookSecret: ${Forgejo__WebhookSecret:-}
       Forgejo__WebhookUrl: http://api:8080/api/v1/webhooks/forgejo
+      Forgejo__SshHost: localhost
+      Forgejo__SshPort: "12222"
+      ForgejoIdentityProvisioning__Enabled: ${ForgejoIdentityProvisioning__Enabled:-false}
+      ForgejoIdentityProvisioning__BaseUrl: http://forgejo:3000
+      ForgejoIdentityProvisioning__PublicUrl: http://localhost:13000
+      ForgejoIdentityProvisioning__AllowLocalHttp: "true"
+      ForgejoIdentityProvisioning__AdminApiToken: ${ForgejoIdentityProvisioning__AdminApiToken:-}
   worker:
     environment:
       Forgejo__Enabled: ${Forgejo__Enabled:-false}
@@ -19,6 +26,13 @@ services:
       Forgejo__ApiToken: ${Forgejo__ApiToken:-}
       Forgejo__WebhookSecret: ${Forgejo__WebhookSecret:-}
       Forgejo__WebhookUrl: http://api:8080/api/v1/webhooks/forgejo
+      Forgejo__SshHost: localhost
+      Forgejo__SshPort: "12222"
+      ForgejoIdentityProvisioning__Enabled: ${ForgejoIdentityProvisioning__Enabled:-false}
+      ForgejoIdentityProvisioning__BaseUrl: http://forgejo:3000
+      ForgejoIdentityProvisioning__PublicUrl: http://localhost:13000
+      ForgejoIdentityProvisioning__AllowLocalHttp: "true"
+      ForgejoIdentityProvisioning__AdminApiToken: ${ForgejoIdentityProvisioning__AdminApiToken:-}
   forgejo-db:
     image: postgres:16-alpine
     environment:

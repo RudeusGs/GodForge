@@ -3,6 +3,7 @@ using GodForge.Application.Common.Interfaces;
 using GodForge.Application.Common.Models;
 using GodForge.Application.Features.Repositories.Commands.LinkRepository;
 using GodForge.Application.Features.Repositories.Commands.ProvisionHostedRepository;
+using GodForge.Application.Features.Repositories.Commands.RecoverHostedRepository;
 using GodForge.Application.Features.Repositories.Commands.SetBranchProtection;
 using GodForge.Application.Features.Repositories.Commands.TriggerRepositoryAnalysis;
 using GodForge.Application.Features.Repositories.DTOs;
@@ -97,7 +98,8 @@ public sealed class RepositoriesController : BaseApiController
             request.AnalysisProfile,
             request.IncludeAi,
             ActorId,
-            CorrelationId), cancellationToken);
+            CorrelationId,
+            request.OutputLocale), cancellationToken);
 
         if (!result.IsSuccess)
             return HandleResult(result);
@@ -164,5 +166,48 @@ public sealed class RepositoriesController : BaseApiController
             Data = new { jobId = result.Value },
             Meta = new ApiMeta { CorrelationId = CorrelationId }
         }) : HandleResult(result);
+    }
+
+    /// <summary>
+    /// Updates configuration and retries a failed hosted repository setup.
+    /// </summary>
+    [HttpPut("/api/v1/projects/{projectId:guid}/repository/hosted")]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status202Accepted)]
+    public Task<IActionResult> ReconfigureFailedHosted(Guid projectId, ProvisionHostedRepositoryRequest request, CancellationToken cancellationToken)
+        => ProvisionHosted(projectId, request, cancellationToken);
+
+    /// <summary>
+    /// Safely abandons a failed, unprovisioned hosted repository setup so the project returns to a clean setup state.
+    /// </summary>
+    [HttpDelete("/api/v1/projects/{projectId:guid}/repository/hosted/failed")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public async Task<IActionResult> AbandonFailedHosted(Guid projectId, CancellationToken cancellationToken)
+    {
+        var result = await _mediator.Send(new AbandonFailedHostedRepositoryCommand(projectId, ActorId, CorrelationId), cancellationToken);
+        return result.IsSuccess ? NoContent() : HandleResult(result);
+    }
+
+    /// <summary>
+    /// Verifies provider state and recovers an existing hosted repository created during an interrupted attempt.
+    /// </summary>
+    [HttpPost("/api/v1/projects/{projectId:guid}/repository/hosted/recover")]
+    [ProducesResponseType(typeof(ApiResponse<RecoverHostedRepositoryResult>), StatusCodes.Status202Accepted)]
+    [ProducesResponseType(typeof(ApiResponse<RecoverHostedRepositoryResult>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> RecoverHosted(Guid projectId, CancellationToken cancellationToken)
+    {
+        var result = await _mediator.Send(new RecoverHostedRepositoryCommand(projectId, ActorId, CorrelationId), cancellationToken);
+        if (!result.IsSuccess)
+            return HandleResult(result);
+
+        if (result.Value?.JobId is not null)
+        {
+            return Accepted(new ApiResponse<RecoverHostedRepositoryResult>
+            {
+                Data = result.Value,
+                Meta = new ApiMeta { CorrelationId = CorrelationId }
+            });
+        }
+
+        return HandleResult(result);
     }
 }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { i18n as messageCatalog } from '@/i18n';
 import { computed, onScopeDispose, ref, watch } from 'vue';
 import { organizationsApi } from '@/api/workspace/organizations.api';
 import { projectsApi } from '@/api/workspace/projects.api';
@@ -30,27 +31,27 @@ async function select(member: OrganizationMember) {
     try {
         const existing = await projectsApi.listMembers(capturedProject, { search: member.email, status: 'active', pageSize: 100 });
         if (disposed || capturedProject !== props.projectId) return;
-        if (existing.data.some(row => row.userId === member.userId)) selectionError.value = 'This user is already an active project member.';
+        if (existing.data.some(row => row.userId === member.userId)) selectionError.value = messageCatalog.global.t('feedback.thisUserIsAlreadyAnActiveProject');
         else emit('select', member);
     } catch (cause) { if (!disposed && capturedProject === props.projectId) selectionError.value = workspaceError(cause); }
     finally { if (!disposed) checking.value = false; }
 }
 </script>
 <template>
-    <section aria-label="Member candidates" class="my-4">
+    <section :aria-label="$t('ui.memberCandidates')" class="my-4">
         <form class="flex flex-wrap gap-2" @submit.prevent="page = 1; applied = search.trim()">
-            <label class="grow">Search candidates<input v-model="search" class="workspace-input" type="search" /></label>
-            <button class="workspace-button">Search candidates</button>
+            <label class="grow">{{ $t('ui.searchCandidates') }}<input v-model="search" class="workspace-input" type="search" /></label>
+            <button class="workspace-button">{{ $t('ui.searchCandidates') }}</button>
         </form>
-        <p v-if="selectionError" role="alert" class="mt-3 text-rose-300">{{ selectionError }}</p>
+        <p v-if="selectionError" role="alert" class="mt-3 text-xs text-[var(--gf-danger)]">{{ selectionError }}</p>
         <ResourceState :loading="loading" :error="error" @retry="load">
-            <ul v-if="data" class="my-3 space-y-2" aria-label="Candidates">
-                <li v-for="member in eligibleCandidates" :key="member.userId" class="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800 p-3">
+            <ul v-if="data" class="my-3 space-y-2" :aria-label="$t('ui.candidates')">
+                <li v-for="member in eligibleCandidates" :key="member.userId" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--gf-border)] bg-[var(--gf-canvas)] p-3 text-xs">
                     <span class="break-all">{{ member.displayName }} · {{ member.email }}</span>
-                    <button class="workspace-button" :disabled="checking" @click="select(member)">Select {{ member.displayName }}</button>
+                    <button class="workspace-button text-xs" :disabled="checking" @click="select(member)">{{ $t('ui.select') }} {{ member.displayName }}</button>
                 </li>
             </ul>
-            <p v-if="data && !eligibleCandidates.length" class="my-3 text-slate-400">No eligible candidates on this page.</p>
+            <p v-if="data && !eligibleCandidates.length" class="my-3 text-xs text-[var(--gf-text-muted)]">{{ $t('ui.noEligibleCandidatesOnThisPage') }}</p>
             <PageControls v-if="data" :page="page" :total="data.meta.totalCount" @change="page = $event" />
         </ResourceState>
     </section>

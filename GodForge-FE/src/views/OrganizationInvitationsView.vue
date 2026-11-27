@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { formatLocaleDate, i18n as messageCatalog } from '@/i18n';
+import { formatRoleLabel, formatStatusLabel } from '@/i18n/labels';
 import { computed, onScopeDispose, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { organizationsApi } from '@/api/workspace/organizations.api';
@@ -12,7 +14,6 @@ import {
     useResource,
     workspaceError,
 } from '@/features/workspace/workspaceState';
-import OrganizationSectionNav from '@/components/workspace/OrganizationSectionNav.vue';
 import PageControls from '@/components/workspace/PageControls.vue';
 import ResourceState from '@/components/workspace/ResourceState.vue';
 
@@ -126,11 +127,11 @@ function clearFilters() {
 function validateInvitationForm(): boolean {
     const normalized = inviteEmail.value.trim();
     if (!normalized) {
-        inviteFieldError.value = 'Enter an email address to invite.';
+        inviteFieldError.value = messageCatalog.global.t('feedback.enterAnEmailAddressToInvite');
         return false;
     }
     if (!/^\S+@\S+\.\S+$/.test(normalized)) {
-        inviteFieldError.value = 'Enter a valid email address.';
+        inviteFieldError.value = messageCatalog.global.t('feedback.enterAValidEmailAddress');
         return false;
     }
     inviteFieldError.value = '';
@@ -159,7 +160,7 @@ async function submitInvitation() {
         inviteEmail.value = '';
         inviteRole.value = 'organizationMember';
         idempotencyKey = crypto.randomUUID();
-        submitSuccess.value = `Invitation sent to ${targetEmail} (${targetRole}).`;
+        submitSuccess.value = messageCatalog.global.t('feedback.invitationSentTo', { email: targetEmail, role: formatRoleLabel(targetRole) });
         await load();
     } catch (cause) {
         if (!isCurrentTenant(organizationId, mutationEpoch)) return;
@@ -190,7 +191,7 @@ async function confirmRevokeInvitation() {
         await organizationsApi.revokeInvitation(organizationId, target.id);
         if (!isCurrentTenant(organizationId, mutationEpoch)) return;
         confirmingRevoke.value = null;
-        submitSuccess.value = `Revoked invitation for ${target.email}.`;
+        submitSuccess.value = messageCatalog.global.t('feedback.invitationRevokedFor', { email: target.email });
         await load();
     } catch (cause) {
         if (!isCurrentTenant(organizationId, mutationEpoch)) return;
@@ -204,62 +205,61 @@ async function confirmRevokeInvitation() {
     }
 }
 
-const formatDate = (value: string) =>
-    new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(value));
+const formatDate = (value: string) => formatLocaleDate(value);
 </script>
 
 <template>
     <ResourceState :loading="loading" :error="error" @retry="load">
         <template v-if="data">
             <div class="mb-6">
-                <p class="text-sm text-cyan-400">{{ data.org.name }} / {{ data.org.slug }}</p>
-                <h1 class="mt-2 text-3xl font-semibold">Invitations</h1>
-                <p class="mt-3 text-sm text-slate-400">{{ data.org.currentUserRole }} · {{ data.org.status }}</p>
+                <p class="font-mono text-xs text-[var(--gf-brand)]">{{ data.org.name }} / {{ data.org.slug }}</p>
+                <h1 class="mt-1.5 text-2xl font-semibold tracking-tight">{{ $t('ui.invitations') }}</h1>
+                <p class="mt-1 text-xs text-[var(--gf-text-muted)]">{{ formatRoleLabel(data.org.currentUserRole) }} · {{ formatStatusLabel(data.org.status) }}</p>
             </div>
 
-            <OrganizationSectionNav :organization="data.org" />
 
             <div
                 v-if="data.forbidden"
                 role="alert"
-                class="workspace-panel border-amber-500/40 bg-amber-950/20 text-amber-200"
+                class="workspace-panel border-[var(--gf-warning)]/40 bg-[var(--gf-warning-soft)] text-[var(--gf-warning)]"
             >
-                <h2 class="text-lg font-semibold">Permission required</h2>
-                <p class="mt-2 text-sm text-slate-300">
-                    Only an OrganizationOwner or OrganizationAdmin can view and manage organization invitations.
+                <h2 class="text-base font-semibold">{{ $t('ui.permissionRequired') }}</h2>
+                <p class="mt-2 text-sm text-[var(--gf-text-secondary)]">
+                    {{ $t('ui.onlyAnOrganizationownerOrOrganizationadminCanView') }}
                 </p>
             </div>
 
             <div v-else>
-                <section
-                    v-if="canInviteMembers(data.org.currentUserRole, data.org.status)"
-                    aria-label="Invite organization member"
-                    class="workspace-panel mb-6"
+                <div
+                    v-if="submitError"
+                    role="alert"
+                    class="mb-4 rounded-xl border border-[var(--gf-danger)]/40 bg-[var(--gf-danger-soft)] p-3.5 text-sm text-[var(--gf-danger)]"
                 >
-                    <h2 class="text-lg font-semibold">Send organization invitation</h2>
-                    <p class="mt-2 text-sm text-slate-400">
-                        Invitations expire after 7 days and must be accepted by a verified account with the invited email address.
+                    {{ submitError }}
+                </div>
+
+                <div
+                    v-if="submitSuccess"
+                    role="status"
+                    class="mb-4 rounded-xl border border-[var(--gf-success)]/40 bg-[var(--gf-success-soft)] p-3.5 text-sm text-[var(--gf-success)]"
+                >
+                    {{ submitSuccess }}
+                </div>
+
+                <details
+                    v-if="canInviteMembers(data.org.currentUserRole, data.org.status)"
+                    :aria-label="$t('ui.inviteOrganizationMember')"
+                    class="work-disclosure workspace-panel mb-6"
+                >
+                    <summary>{{ $t('ui.inviteOrganizationMember') }} ＋</summary>
+                    <h2 class="text-base font-semibold">{{ $t('ui.sendOrganizationInvitation') }}</h2>
+                    <p class="mt-1 text-xs text-[var(--gf-text-muted)]">
+                        {{ $t('ui.invitationsExpireAfter7DaysAndMust') }}
                     </p>
-
-                    <div
-                        v-if="submitError"
-                        role="alert"
-                        class="mt-4 rounded-xl border border-rose-500/40 bg-rose-950/30 p-3 text-sm text-rose-200"
-                    >
-                        {{ submitError }}
-                    </div>
-
-                    <div
-                        v-if="submitSuccess"
-                        role="status"
-                        class="mt-4 rounded-xl border border-emerald-500/40 bg-emerald-950/30 p-3 text-sm text-emerald-200"
-                    >
-                        {{ submitSuccess }}
-                    </div>
 
                     <form class="mt-4 grid gap-4 sm:grid-cols-3" novalidate @submit.prevent="submitInvitation">
                         <div class="sm:col-span-2">
-                            <label for="invite-email" class="text-sm text-slate-300">Invitee email</label>
+                            <label for="invite-email" class="text-xs font-medium text-[var(--gf-text-secondary)]">{{ $t('ui.inviteeEmail') }}</label>
                             <input
                                 id="invite-email"
                                 v-model="inviteEmail"
@@ -270,25 +270,25 @@ const formatDate = (value: string) =>
                                 :disabled="submitting"
                                 :aria-invalid="Boolean(inviteFieldError)"
                             />
-                            <p v-if="inviteFieldError" role="alert" class="mt-1 text-xs text-rose-300">
+                            <p v-if="inviteFieldError" role="alert" class="mt-1 text-xs text-[var(--gf-danger)]">
                                 {{ inviteFieldError }}
                             </p>
                         </div>
 
                         <div>
-                            <label for="invite-role" class="text-sm text-slate-300">Organization role</label>
+                            <label for="invite-role" class="text-xs font-medium text-[var(--gf-text-secondary)]">{{ $t('ui.organizationRole') }}</label>
                             <select
                                 id="invite-role"
                                 v-model="inviteRole"
                                 class="workspace-input"
                                 :disabled="submitting"
                             >
-                                <option value="organizationMember">organizationMember</option>
+                                <option value="organizationMember">{{ $t('ui.organizationmember') }}</option>
                                 <option
                                     v-if="canInviteAdmin(data.org.currentUserRole, data.org.status)"
                                     value="organizationAdmin"
                                 >
-                                    organizationAdmin
+                                    {{ $t('ui.organizationadmin') }}
                                 </option>
                             </select>
                         </div>
@@ -296,46 +296,46 @@ const formatDate = (value: string) =>
                         <div class="sm:col-span-3">
                             <button
                                 type="submit"
-                                class="workspace-button text-cyan-300"
+                                class="gf-btn-primary"
                                 :disabled="submitting"
                             >
-                                {{ submitting ? 'Sending invitation…' : 'Send invitation' }}
+                                {{ submitting ? $t('feedback.sendingInvitation') : $t('feedback.sendInvitation') }}
                             </button>
                         </div>
                     </form>
-                </section>
+                </details>
 
-                <p v-else class="workspace-panel mb-6 text-sm text-slate-400">
-                    New invitations cannot be created while the organization status is {{ data.org.status }}.
+                <p v-else class="workspace-panel mb-6 text-sm text-[var(--gf-text-muted)]">
+                    {{ $t('ui.newInvitationsCannotBeCreatedWhileThe') }} {{ formatStatusLabel(data.org.status) }}.
                 </p>
 
                 <div
                     v-if="revokeError"
                     role="alert"
-                    class="workspace-panel mb-6 border-rose-500/40 bg-rose-950/30 text-rose-200"
+                    class="workspace-panel mb-6 border-[var(--gf-danger)]/40 bg-[var(--gf-danger-soft)] text-[var(--gf-danger)]"
                 >
-                    <p>{{ revokeError }}</p>
+                    <p class="text-sm">{{ revokeError }}</p>
                 </div>
 
                 <section
                     v-if="confirmingRevoke"
                     role="dialog"
                     aria-modal="false"
-                    aria-label="Confirm invitation revocation"
-                    class="workspace-panel mb-6 border-rose-500/40 bg-rose-950/20"
+                    :aria-label="$t('ui.confirmInvitationRevocation')"
+                    class="workspace-panel mb-6 border-[var(--gf-danger)]/40 bg-[var(--gf-danger-soft)]"
                 >
-                    <h2 class="text-lg font-semibold text-rose-200">Revoke invitation</h2>
-                    <p class="mt-2 text-sm text-slate-300">
-                        Revoke the pending invitation for <strong>{{ confirmingRevoke.email }}</strong> ({{ confirmingRevoke.role }})? Their invitation link will stop working immediately.
+                    <h2 class="text-base font-semibold text-[var(--gf-danger)]">{{ $t('ui.revokeInvitation') }}</h2>
+                    <p class="mt-2 text-sm text-[var(--gf-text-secondary)]">
+                        {{ $t('ui.revokeThePendingInvitationFor') }} <strong>{{ confirmingRevoke.email }}</strong> ({{ formatRoleLabel(confirmingRevoke.role) }}{{ $t('ui.theirInvitationLinkWillStopWorkingImmediately') }}
                     </p>
                     <div class="mt-4 flex flex-wrap gap-3">
                         <button
                             type="button"
-                            class="workspace-button border-rose-500/50 text-rose-200"
+                            class="workspace-button border-[var(--gf-danger)]/50 text-[var(--gf-danger)]"
                             :disabled="revokingId === confirmingRevoke.id"
                             @click="confirmRevokeInvitation"
                         >
-                            {{ revokingId === confirmingRevoke.id ? 'Revoking…' : 'Confirm revoke' }}
+                            {{ revokingId === confirmingRevoke.id ? $t('feedback.revoking') : $t('feedback.confirmRevoke') }}
                         </button>
                         <button
                             type="button"
@@ -343,88 +343,90 @@ const formatDate = (value: string) =>
                             :disabled="revokingId === confirmingRevoke.id"
                             @click="confirmingRevoke = null"
                         >
-                            Cancel
+                            {{ $t('ui.cancel') }}
                         </button>
                     </div>
                 </section>
 
                 <form
-                    aria-label="Filter invitations"
+                    :aria-label="$t('ui.filterInvitations')"
                     class="workspace-panel mb-6 grid gap-4 sm:grid-cols-3"
                     @submit.prevent="applyEmailFilter"
                 >
                     <div>
-                        <label for="invitation-email-filter" class="text-sm text-slate-300">Filter by email</label>
+                        <label for="invitation-email-filter" class="text-xs font-medium text-[var(--gf-text-secondary)]">{{ $t('ui.filterByEmail') }}</label>
                         <input
                             id="invitation-email-filter"
                             v-model="emailFilterInput"
                             type="search"
                             maxlength="254"
-                            placeholder="Filter email"
+                            :placeholder="$t('ui.filterEmail')"
                             class="workspace-input"
                         />
                     </div>
                     <div>
-                        <label for="invitation-status-filter" class="text-sm text-slate-300">Invitation status</label>
+                        <label for="invitation-status-filter" class="text-xs font-medium text-[var(--gf-text-secondary)]">{{ $t('ui.invitationStatus') }}</label>
                         <select
                             id="invitation-status-filter"
                             v-model="statusFilter"
                             class="workspace-input"
                             @change="page = 1"
                         >
-                            <option value="">All statuses</option>
-                            <option value="pending">pending</option>
-                            <option value="accepted">accepted</option>
-                            <option value="revoked">revoked</option>
-                            <option value="expired">expired</option>
+                            <option value="">{{ $t('ui.allStatuses') }}</option>
+                            <option value="pending">{{ $t('ui.pending') }}</option>
+                            <option value="accepted">{{ $t('ui.accepted') }}</option>
+                            <option value="revoked">{{ $t('ui.revokedLabel') }}</option>
+                            <option value="expired">{{ $t('ui.expired') }}</option>
                         </select>
                     </div>
                     <div class="flex items-end gap-2">
-                        <button type="submit" class="workspace-button">Filter</button>
+                        <button type="submit" class="workspace-button">{{ $t('ui.filter') }}</button>
                         <button
                             v-if="statusFilter || appliedEmailFilter || emailFilterInput"
                             type="button"
                             class="workspace-button"
                             @click="clearFilters"
                         >
-                            Clear filters
+                            {{ $t('ui.clearFilters') }}
                         </button>
                     </div>
                 </form>
 
                 <div v-if="!data.invitations.data.length" class="workspace-panel">
-                    <h2 class="text-xl font-semibold">No invitations found</h2>
-                    <p class="mt-2 text-sm text-slate-400">
-                        {{ statusFilter || appliedEmailFilter ? 'No invitations matched the selected filters.' : 'Send an invitation above to add members to this organization.' }}
+                    <h2 class="text-base font-semibold">{{ $t('ui.noInvitationsFound') }}</h2>
+                    <p class="mt-2 text-sm text-[var(--gf-text-muted)]">
+                        {{ statusFilter || appliedEmailFilter ? $t('feedback.noInvitationsMatchedTheSelectedFilters') : $t('feedback.sendAnInvitationAboveToAddMembers') }}
                     </p>
                 </div>
 
-                <ul v-else aria-label="Organization invitations" class="space-y-4">
+                <ul v-else :aria-label="$t('ui.organizationInvitations')" class="space-y-3">
                     <li
                         v-for="invitation in data.invitations.data"
                         :key="invitation.id"
                         class="workspace-panel flex flex-wrap items-start justify-between gap-4"
                     >
                         <div>
-                            <h2 class="break-all text-lg font-semibold">{{ invitation.email }}</h2>
-                            <p class="mt-2 text-sm">
-                                <span class="font-medium text-cyan-300">{{ invitation.role }}</span>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <h2 class="break-all font-mono text-sm font-semibold">{{ invitation.email }}</h2>
+                                <span class="rounded-full border border-[var(--gf-brand)]/40 bg-[var(--gf-brand-soft)] px-2 py-0.5 font-mono text-[11px] text-[var(--gf-brand)]">{{ formatRoleLabel(invitation.role) }}</span>
+                                <span class="rounded-full border border-[var(--gf-border)] bg-[var(--gf-elevated)] px-2 py-0.5 text-[11px] text-[var(--gf-text-secondary)]">{{ formatStatusLabel(invitation.status) }}</span>
+                            </div>
+                            <p class="mt-1.5 text-xs text-[var(--gf-text-muted)]">
+                                <span class="font-medium text-[var(--gf-brand)]">{{ formatRoleLabel(invitation.role) }}</span>
                                 ·
-                                <span>{{ invitation.status }}</span>
-                            </p>
-                            <p class="mt-2 text-xs text-slate-400">
-                                Sent {{ formatDate(invitation.createdAt) }} · Expires {{ formatDate(invitation.expiresAt) }}
+                                <span>{{ formatStatusLabel(invitation.status) }}</span>
+                                {{ $t('ui.sent') }} {{ formatDate(invitation.createdAt) }} {{ $t('ui.expiresLabel') }} {{ formatDate(invitation.expiresAt) }}
                             </p>
                         </div>
 
                         <div v-if="invitation.status === 'pending' && data.org.status === 'active'">
                             <button
                                 type="button"
-                                class="workspace-button text-rose-300"
+                                class="workspace-button text-xs text-[var(--gf-danger)]"
                                 :disabled="Boolean(revokingId)"
                                 @click="promptRevoke(invitation)"
                             >
-                                Revoke invitation
+                                {{ $t('ui.revokeInvitation') }}
                             </button>
                         </div>
                     </li>

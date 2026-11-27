@@ -1,3 +1,5 @@
+import { i18n as messageCatalog } from '@/i18n';
+import { formatUserFacingErrorSummary } from '@/i18n/errors';
 import axios from 'axios';
 import { onScopeDispose, ref, shallowRef } from 'vue';
 
@@ -75,7 +77,12 @@ export function validateOrganizationFields(name: string, slug: string): string {
     return '';
 }
 
-export class WorkspaceUnavailable extends Error {}
+export class WorkspaceUnavailable extends Error {
+    constructor(message?: string) {
+        super(message);
+        this.name = 'WorkspaceUnavailable';
+    }
+}
 
 export const workspaceRevision = ref(0);
 
@@ -115,59 +122,9 @@ export function extractStatus(cause: unknown): number | undefined {
 
 export function workspaceError(cause: unknown): string {
     if (cause instanceof WorkspaceUnavailable) {
-        return 'This workspace is unavailable or you no longer have access.';
+        return messageCatalog.global.t('feedback.thisWorkspaceIsUnavailableOrYouNo');
     }
-    if (axios.isAxiosError<{ error?: { code?: string; message?: string } }>(cause)) {
-        const code = cause.response?.data?.error?.code;
-        if (code === 'INVITE_INVALID_OR_EXPIRED') {
-            return 'This invitation is invalid, expired, revoked, or does not match your verified account email.';
-        }
-        if (code === 'LAST_OWNER_REQUIRED') {
-            return 'At least one active owner is required for this organization and its projects.';
-        }
-        if (code === 'MEMBERSHIP_NOT_FOUND') {
-            return 'That membership was not found or is no longer eligible.';
-        }
-        if (code === 'MEMBERSHIP_ALREADY_EXISTS') return 'This user is already an active project member.';
-        if (code === 'PROJECT_ARCHIVED') return 'This project is archived. Restore it before making changes.';
-        if (code === 'PROJECT_NOT_ACTIVE') return 'This project is not active and cannot be modified.';
-        if (code === 'SETTINGS_POLICY_RESTRICTED') return 'AI advisory is restricted by current platform or organization policy. Reload settings to review the effective policy.';
-        if (code === 'ANALYSIS_PROFILE_INVALID') return 'Select an active compatible analysis profile from the current list.';
-        if (cause.response?.status === 404) {
-            return 'This workspace is unavailable or you no longer have access.';
-        }
-        if (cause.response?.status === 403) {
-            return 'You do not have permission for this action. Refresh to check your current access.';
-        }
-        if (code === 'CONCURRENCY_CONFLICT') {
-            return 'The workspace changed. Refresh the latest data before trying again.';
-        }
-        if (code === 'ORGANIZATION_SLUG_EXISTS' || code === 'PROJECT_NAME_EXISTS' || code === 'PROJECT_SLUG_EXISTS') {
-            return 'That slug is already in use. Choose another slug.';
-        }
-        if (code === 'ORGANIZATION_SLUG_RESERVED') {
-            return 'That slug is reserved. Choose another slug.';
-        }
-        if (code === 'ORGANIZATION_QUOTA_EXCEEDED') {
-            return 'The organization limit has been reached.';
-        }
-        if (code === 'ORGANIZATION_INVITATION_QUOTA_EXCEEDED') {
-            return 'The pending invitation limit for this organization has been reached.';
-        }
-        if (code === 'ORGANIZATION_NOT_ACTIVE') {
-            return 'This organization is not active and cannot be modified.';
-        }
-        if (code === 'INVITE_ALREADY_PENDING') {
-            return 'An active invitation is already pending for this email address.';
-        }
-        if (code === 'IDEMPOTENCY_KEY_REUSED') {
-            return 'This request key was already used with different parameters. Please try again.';
-        }
-        if (cause.response?.status === 400) {
-            return 'Check the name, slug and selected options, then try again.';
-        }
-    }
-    return 'Unable to reach the workspace. Please retry.';
+    return formatUserFacingErrorSummary(cause);
 }
 
 export function canCreateProject(role: string, status: string) {

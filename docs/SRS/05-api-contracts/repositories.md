@@ -28,9 +28,38 @@ ownership marker must match before recovering an uncertain creation result.
 An unrelated provider repository is never adopted.
 
 States: `ProvisioningPending`, `Provisioning`, `Ready`, `ProvisioningFailed`,
-`Disabled`. Ready means the provider confirmed repository creation; it does not
-claim that collaborator reconciliation or Git acceptance passed. GET repository
-exposes sanitized status and clone URL; pending repositories have an empty URL.
+`RecoveryRequired`, `Disabled`. Ready means the provider confirmed repository
+creation; it does not claim that collaborator reconciliation or Git acceptance
+passed. GET repository exposes sanitized status, `hostedName`,
+`provisionGeneration`, sanitized HTTPS `cloneUrl`, and optional `sshCloneUrl`;
+pending repositories have an empty URL.
+
+### Failure recovery & safe failed-setup replacement
+
+When a hosted repository setup fails before a provider repository is confirmed
+(`ProvisioningFailed` or `RecoveryRequired`, with `HostedRepositoryId == null`),
+authorized managers (`repository.manage`) can recover without deleting the project:
+
+- `PUT /api/v1/projects/{projectId}/repository/hosted` (and `POST` with updated
+  parameters): verifies no active non-stale provisioning job holds the lease,
+  checks Forgejo for an owned repository matching `ProvisionIdentity` first
+  (transitioning to `RecoveryRequired` with `409 REPOSITORY_RECOVERY_REQUIRED`
+  if already created so duplicates are never spawned), increments
+  `ProvisionGeneration`, cancels obsolete jobs, and enqueues a new provisioning
+  job (`202 Accepted`).
+- `DELETE /api/v1/projects/{projectId}/repository/hosted/failed`: verifies no
+  active provisioning job and (when Forgejo is reachable) confirms no owned
+  provider repo exists, then soft-deletes the failed setup, cancels obsolete
+  jobs, audits `repository.failed_setup.abandoned`, and returns `204 No Content`.
+  Ready repositories are strictly protected (`409 REPOSITORY_ABANDON_NOT_ALLOWED`).
+- `POST /api/v1/projects/{projectId}/repository/hosted/recover`: inspects
+  Forgejo for `ProvisionIdentity`; if found, enqueues a recovery job (`202`
+  `{outcome:"Recovering", jobId}`); if confirmed absent, returns `200`
+  `{outcome:"ConfirmedNotCreated", jobId:null}` and transitions back to
+  `ProvisioningFailed`.
+- `POST /api/v1/projects/{projectId}/repository/link`: may atomically replace a
+  confirmed-uncreated `ProvisioningFailed` / `RecoveryRequired` hosted setup
+  while fencing obsolete hosted provisioning jobs via `ProvisionGeneration`.
 
 Provider calls use bounded bodies, timeout, no redirects and a configured origin.
 Only explicit loopback or the `forgejo` development service may use HTTP.
@@ -81,9 +110,32 @@ bounds. Logs contain job/repository IDs and stable codes only. Monitor oldest
 outbox age, provider failure rate, dead letters and reconciliation lag. No
 reconciliation intent may be marked successful without verified provider state.
 
-## Verified provider identity and desired access
+## Automated Git identity, personal SSH keys, and legacy binding
 
-POST `/api/v1/users/me/forgejo-identity` accepts `{personalToken}` (20–1000
+When `ForgejoIdentityProvisioning:Enabled` is true, GodForge automatically
+provisions an individual non-admin Forgejo user asynchronously via durable
+outbox and Worker (`identity.forgejo.provision`) upon GodForge user registration.
+Registration never blocks on Forgejo availability; transient outages retry with
+bounded exponential backoff. Identity provisioning uses a strictly isolated
+server credential (`ForgejoIdentityProvisioning:AdminApiToken`) that is validated
+at startup to differ from the non-admin repository hosting service token
+(`Forgejo:ApiToken`). Ownership proof (`description == "gf-uid:<userId>"` and
+`is_admin == false`) ensures GodForge never adopts an unrelated Forgejo account
+merely by username or email match.
+
+- `GET /api/v1/users/me/git-identity`: returns `GitIdentityStatusDto` (`status`,
+  `source`, `username`, `providerUrl`, `lastErrorCode`, `canRetryProvisioning`).
+- `POST /api/v1/users/me/git-identity/provision`: idempotently requests or
+  retries automated provisioning for an active user (`202 Accepted` or `200 OK`
+  if already `Ready`).
+- `GET /api/v1/users/me/git-ssh-keys`, `POST /api/v1/users/me/git-ssh-keys`,
+  `DELETE /api/v1/users/me/git-ssh-keys/{keyId}`: manages OpenSSH public keys on
+  the authenticated user's own `Ready` managed Forgejo account (verified by
+  stable `ProviderUserId` and `is_admin == false`) so users clone and push with
+  personal role-enforced permissions without sharing service credentials.
+
+For backward compatibility when automated provisioning is disabled,
+`POST /api/v1/users/me/forgejo-identity` accepts `{personalToken}` (20–1000
 characters; request limit 2 KiB) for the current actor. The token is used only
 to call Forgejo `/user`, never persisted or logged. Admin identities and the
 hosting service identity are rejected. Unique GodForge user and provider user

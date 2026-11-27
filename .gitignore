@@ -1,6 +1,7 @@
 # Secrets and local environment
 .env
 .env.*
+.demo-state.json
 !.env.example
 !GodForge-FE/.env.docker
 **/appsettings.Local.json

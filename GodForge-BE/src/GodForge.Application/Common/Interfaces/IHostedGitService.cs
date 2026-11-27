@@ -14,6 +14,11 @@ public interface IHostedGitService
     Task<HostedRepositoryProvisionResult> ProvisionAsync(
         HostedRepositoryProvisionRequest request,
         CancellationToken cancellationToken = default);
+    Task<HostedRepositoryProvisionResult?> FindOwnedRepositoryAsync(
+        string provisionIdentity,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<HostedRepositoryProvisionResult?>(null);
+    string? BuildSshCloneUrl(string cloneUrl) => null;
     Task<IReadOnlyList<RepositoryBranchDto>> BranchesAsync(string providerId, int page, int pageSize, CancellationToken cancellationToken);
     Task<IReadOnlyList<RepositoryCommitDto>> CommitsAsync(string providerId, string branch, int page, int pageSize, CancellationToken cancellationToken);
     Task<RepositoryTreeDto> TreeAsync(string providerId, string commitSha, string path, CancellationToken cancellationToken);

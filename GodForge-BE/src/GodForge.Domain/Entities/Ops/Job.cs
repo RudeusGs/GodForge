@@ -94,6 +94,33 @@ public sealed class Job : BaseAuditableEntity
         UpdatedAt = now;
     }
 
+    public void Retry(DateTimeOffset now, Guid actorId)
+    {
+        EnsureStatus(JobStatus.Failed, JobStatus.Timeout, JobStatus.DeadLettered, JobStatus.Cancelled);
+        if (actorId == Guid.Empty) throw new ArgumentException("A retry actor is required.", nameof(actorId));
+        TriggeredBy = actorId;
+        Status = JobStatus.Queued;
+        Progress = 0;
+        AttemptCount = 0;
+        AvailableAt = now;
+        StartedAt = null;
+        CompletedAt = null;
+        CancelledAt = null;
+        TimeoutAt = null;
+        CancellationRequestedAt = null;
+        ClaimToken = null;
+        ErrorCode = null;
+        ErrorMessage = null;
+        UpdatedAt = now;
+    }
+
+    public void MarkTimedOut(string errorCode, string errorMessage, DateTimeOffset now)
+    {
+        EnsureStatus(JobStatus.Running);
+        TimeoutAt = now;
+        SetFailure(JobStatus.Timeout, errorCode, errorMessage, now);
+    }
+
     public void UpdateProgress(int progress, DateTimeOffset now)
     {
         EnsureStatus(JobStatus.Running);

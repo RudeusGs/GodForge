@@ -11,10 +11,23 @@ public interface IAiAnalysisRepository
         string provider,
         string model,
         string promptVersion,
+        string outputLocale,
         string inputHash,
         CancellationToken cancellationToken = default);
 
     Task<AiAnalysisRun?> GetLatestByProjectAsync(Guid projectId, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<AiAnalysisRun>> GetCompletedByProjectAsync(
+        Guid projectId,
+        string? commitSha,
+        CancellationToken cancellationToken = default);
+
+    Task<AiAnalysisRun?> GetLatestCompletedByCommitAndLocaleAsync(
+        Guid projectId,
+        string commitSha,
+        string outputLocale,
+        CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<AiFinding>> GetFindingsByRunAsync(Guid runId, CancellationToken cancellationToken = default);
 
     Task AddRunAsync(AiAnalysisRun run, CancellationToken cancellationToken = default);

@@ -27,8 +27,9 @@ public sealed class HostedRepositoryAccessStore(GodForgeDbContext context) : IHo
                              join u in context.Users on m.UserId equals u.Id
                              join i in context.Set<ForgejoIdentity>() on u.Id equals i.UserId
                              where m.ProjectId == project.Id && m.OrganizationId == project.OrganizationId &&
-                                 m.Status == MembershipStatus.Active && o.Status == MembershipStatus.Active && u.Status == UserStatus.Active
-                             select new HostedAccessCandidate(i.ProviderUserId, i.Login, m.Role)).Take(10001).ToArrayAsync(cancellationToken);
+                                 m.Status == MembershipStatus.Active && o.Status == MembershipStatus.Active && u.Status == UserStatus.Active &&
+                                 i.Status == ForgejoIdentityStatus.Ready && i.ProviderUserId != null && i.Login != null
+                             select new HostedAccessCandidate(i.ProviderUserId!.Value, i.Login!, m.Role)).Take(10001).ToArrayAsync(cancellationToken);
             if (members.Count > 10000) throw new InvalidOperationException("REPOSITORY_MEMBERSHIP_LIMIT");
         }
         return new(repository, project.OrganizationId, members);

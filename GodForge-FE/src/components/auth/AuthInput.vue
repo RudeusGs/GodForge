@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, useId } from 'vue';
+import { useI18n } from 'vue-i18n';
 
 const props = withDefaults(defineProps<{
     modelValue: string;
@@ -35,6 +36,7 @@ defineEmits<{
     (e: 'update:modelValue', value: string): void;
 }>();
 
+const { t } = useI18n();
 const generatedId = useId();
 const inputId = computed(() => props.id || `auth-${generatedId}`);
 const passwordVisible = ref(false);
@@ -43,12 +45,15 @@ const describedBy = computed(() => props.error ? `${inputId.value}-error` : prop
 </script>
 
 <template>
-    <div class="auth-field">
-        <div class="auth-field__label-row">
-            <label :for="inputId">{{ label }}</label>
-            <span v-if="!required">Optional</span>
+    <div class="flex flex-col gap-1.5">
+        <div class="flex items-center justify-between">
+            <label :for="inputId" class="text-xs font-semibold text-[var(--gf-text)]">{{ label }}</label>
+            <span v-if="!required" class="text-[11px] text-[var(--gf-text-muted)]">{{ $t('ui.optional') }}</span>
         </div>
-        <div class="auth-field__control" :class="{ 'auth-field__control--error': error }">
+        <div
+            class="relative flex min-h-10 items-center overflow-hidden rounded-md border bg-[var(--gf-canvas)] transition focus-within:border-[var(--gf-brand)] focus-within:bg-[var(--gf-surface)] focus-within:shadow-[0_0_0_3px_var(--gf-brand-soft)]"
+            :class="error ? 'border-[var(--gf-danger)]' : 'border-[var(--gf-border-strong)] hover:border-[var(--gf-text-muted)]'"
+        >
             <input
                 :id="inputId"
                 :name="name || inputId"
@@ -62,35 +67,22 @@ const describedBy = computed(() => props.error ? `${inputId.value}-error` : prop
                 :disabled="disabled"
                 :aria-invalid="Boolean(error)"
                 :aria-describedby="describedBy"
+                class="w-full min-w-0 border-0 bg-transparent py-2.5 pl-3 pr-14 text-sm text-[var(--gf-text)] placeholder-[var(--gf-text-muted)] outline-none disabled:cursor-not-allowed disabled:opacity-55"
                 @input="$emit('update:modelValue', ($event.target as HTMLInputElement).value)"
             />
             <button
                 v-if="type === 'password'"
                 type="button"
-                class="auth-field__reveal"
-                :aria-label="passwordVisible ? 'Hide password' : 'Show password'"
+                class="absolute right-1.5 rounded px-2 py-1 text-xs font-semibold text-[var(--gf-text-secondary)] transition hover:bg-[var(--gf-brand-soft)] hover:text-[var(--gf-brand)]"
+                :aria-label="passwordVisible ? t('public.auth.hidePasswordAria') : t('public.auth.showPasswordAria')"
                 :aria-pressed="passwordVisible"
                 @click="passwordVisible = !passwordVisible"
             >
-                {{ passwordVisible ? 'Hide' : 'Show' }}
+                {{ passwordVisible ? t('public.auth.hidePassword') : t('public.auth.showPassword') }}
             </button>
-            <slot name="action"></slot>
+            <slot name="action" />
         </div>
-        <p v-if="error" :id="`${inputId}-error`" class="auth-field__message auth-field__message--error">{{ error }}</p>
-        <p v-else-if="hint" :id="`${inputId}-hint`" class="auth-field__message">{{ hint }}</p>
+        <p v-if="error" :id="`${inputId}-error`" class="text-xs text-[var(--gf-danger)]">{{ error }}</p>
+        <p v-else-if="hint" :id="`${inputId}-hint`" class="text-xs text-[var(--gf-text-muted)]">{{ hint }}</p>
     </div>
 </template>
-
-<style scoped>
-.auth-field { display: flex; flex-direction: column; gap: .48rem; }
-.auth-field__label-row { display: flex; align-items: center; justify-content: space-between; }
-.auth-field__label-row label { color: #283143; font-size: .73rem; font-weight: 720; }
-.auth-field__label-row span { color: #9aa1ad; font-size: .62rem; }
-.auth-field__control { position: relative; display: flex; align-items: center; min-height: 3.05rem; overflow: hidden; border: 1px solid #d9dce3; border-radius: .65rem; background: #fafafa; transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease; }
-.auth-field__control:hover { border-color: #bfc4ce; background: #fff; }
-.auth-field__control:focus-within { border-color: #3157f6; background: #fff; box-shadow: 0 0 0 3px rgb(49 87 246 / .1); }
-.auth-field__control--error { border-color: #dc5b5b; }.auth-field__control--error:focus-within { border-color: #dc5b5b; box-shadow: 0 0 0 3px rgb(220 91 91 / .09); }
-.auth-field input { width: 100%; min-width: 0; padding: .82rem 3.3rem .82rem .9rem; border: 0; outline: 0; color: #151b28; background: transparent; font: inherit; font-size: .8rem; }.auth-field input::placeholder { color: #a3a8b2; }.auth-field input:disabled { cursor: not-allowed; opacity: .55; }
-.auth-field__reveal { position: absolute; right: .45rem; min-width: 2.8rem; height: 2rem; cursor: pointer; border: 0; border-radius: .4rem; color: #697386; background: transparent; font-size: .64rem; font-weight: 720; }.auth-field__reveal:hover { color: #3157f6; background: #eef1ff; }.auth-field__reveal:focus-visible { outline: 2px solid #3157f6; outline-offset: 1px; }
-.auth-field__message { margin: -.05rem 0 0; color: #818896; font-size: .64rem; line-height: 1.45; }.auth-field__message--error { color: #c84444; }
-</style>

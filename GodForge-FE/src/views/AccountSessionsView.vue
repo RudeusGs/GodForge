@@ -1,10 +1,15 @@
 <script setup lang="ts">
+import { i18n as messageCatalog } from '@/i18n';
 import { onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
+import { useI18n } from 'vue-i18n';
 import { authApi } from '@/api/auth/auth.api';
 import type { SessionDto } from '@/api/auth/auth.models';
 import { useAuthStore } from '@/stores/auth.store';
+import { formatLocaleDate } from '@/i18n';
+import GfBadge from '@/components/ui/GfBadge.vue';
 
+const { t } = useI18n();
 const router = useRouter();
 const authStore = useAuthStore();
 const sessions = ref<SessionDto[]>([]);
@@ -19,7 +24,7 @@ const loadSessions = async () => {
         const response = await authApi.getSessions();
         sessions.value = response.data;
     } catch {
-        errorMessage.value = 'Sessions could not be loaded. Please try again.';
+        errorMessage.value = messageCatalog.global.t('feedback.sessionsCouldNotBeLoadedPleaseTry');
     } finally {
         loading.value = false;
     }
@@ -37,76 +42,70 @@ const revokeSession = async (session: SessionDto) => {
         }
         await loadSessions();
     } catch {
-        errorMessage.value = 'The session could not be revoked. Refresh the list and try again.';
+        errorMessage.value = messageCatalog.global.t('feedback.theSessionCouldNotBeRevokedRefresh');
     } finally {
         revokingId.value = null;
     }
 };
 
-const formatDate = (value: string | null) => value
-    ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
-    : 'Never';
-
 onMounted(loadSessions);
 </script>
 
 <template>
-    <main class="min-h-screen bg-slate-950 px-4 py-10 text-slate-100">
-        <section class="mx-auto max-w-4xl">
-            <div class="mb-8 flex flex-wrap items-center justify-between gap-4">
+        <section>
+            <div class="mb-8 flex flex-wrap items-start justify-between gap-4">
                 <div>
-                    <p class="text-sm font-medium text-cyan-400">Account security</p>
-                    <h1 class="mt-1 text-3xl font-semibold">Active and recent sessions</h1>
-                    <p class="mt-2 text-sm text-slate-400">Review devices and revoke access you no longer recognize.</p>
-                    <router-link to="/account/preferences" class="text-cyan-300">Account preferences</router-link>
+                    <p class="font-mono text-xs font-semibold uppercase tracking-widest text-[var(--gf-brand)]">{{ t('common.nav.securitySessions') }}</p>
+                    <h1 class="mt-1 text-2xl font-bold tracking-tight sm:text-3xl">{{ $t('ui.activeAndRecentSessions') }}</h1>
+                    <p class="mt-1.5 text-sm text-[var(--gf-text-secondary)]">{{ $t('ui.reviewAuthenticatedDevicesAndImmediatelyRevokeAccess') }}</p>
                 </div>
-                <router-link :to="{ name: 'dashboard' }" class="rounded-lg border border-slate-700 px-4 py-2 hover:bg-slate-900">
-                    Back to dashboard
-                </router-link>
+                <div class="flex items-center gap-2">
+                </div>
             </div>
 
-            <div v-if="errorMessage" role="alert" class="mb-5 flex items-center justify-between gap-4 rounded-lg border border-red-800 bg-red-950/40 p-4 text-red-200">
+            <div v-if="errorMessage" role="alert" class="mb-5 flex items-center justify-between gap-4 rounded-xl border border-[var(--gf-danger)]/40 bg-[var(--gf-danger-soft)] p-4 text-sm text-[var(--gf-danger)]">
                 <span>{{ errorMessage }}</span>
-                <button type="button" class="underline" @click="loadSessions">Retry</button>
+                <button type="button" class="underline" @click="loadSessions">{{ t('common.actions.retry') }}</button>
             </div>
 
             <div v-if="loading" aria-live="polite" class="space-y-3">
-                <div v-for="index in 3" :key="index" class="h-28 animate-pulse rounded-xl border border-slate-800 bg-slate-900" />
-                <span class="sr-only">Loading sessions</span>
+                <div v-for="index in 3" :key="index" class="h-24 animate-pulse rounded-xl border border-[var(--gf-border)] bg-[var(--gf-surface)]" />
+                <span class="sr-only">{{ $t('ui.loadingSessions') }}</span>
             </div>
 
-            <div v-else-if="sessions.length === 0" class="rounded-xl border border-slate-800 bg-slate-900 p-8 text-center text-slate-400">
-                No recent sessions are available.
+            <div v-else-if="sessions.length === 0" class="workspace-panel text-center text-sm text-[var(--gf-text-muted)]">
+                {{ $t('ui.noRecentSessionsAreAvailable') }}
             </div>
 
-            <ul v-else class="space-y-3" aria-label="Account sessions">
-                <li v-for="session in sessions" :key="session.id" class="rounded-xl border border-slate-800 bg-slate-900 p-5">
+            <ul v-else class="space-y-3" :aria-label="$t('ui.accountSessions')">
+                <li v-for="session in sessions" :key="session.id" class="gf-card p-5">
                     <div class="flex flex-wrap items-start justify-between gap-4">
                         <div>
-                            <div class="flex items-center gap-2">
-                                <h2 class="font-semibold text-slate-100">{{ session.deviceName || 'Unknown device' }}</h2>
-                                <span v-if="session.current" class="rounded-full bg-emerald-950 px-2 py-1 text-xs text-emerald-300">Current</span>
-                                <span v-else-if="session.revokedAt" class="rounded-full bg-slate-800 px-2 py-1 text-xs text-slate-400">Revoked</span>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <i class="bi bi-laptop text-[var(--gf-brand)]" aria-hidden="true" />
+                                <h2 class="font-semibold text-[var(--gf-text)]">{{ session.deviceName || $t('feedback.unknownDevice') }}</h2>
+                                <GfBadge v-if="session.current" tone="success" dot>{{ $t('ui.current') }}</GfBadge>
+                                <GfBadge v-else-if="session.revokedAt" tone="neutral">{{ $t('ui.revoked') }}</GfBadge>
                             </div>
-                            <dl class="mt-3 grid gap-x-8 gap-y-1 text-sm text-slate-400 sm:grid-cols-2">
-                                <div><dt class="inline text-slate-500">Created:</dt> <dd class="inline">{{ formatDate(session.createdAt) }}</dd></div>
-                                <div><dt class="inline text-slate-500">Last refreshed:</dt> <dd class="inline">{{ formatDate(session.lastSeenAt) }}</dd></div>
-                                <div><dt class="inline text-slate-500">Expires:</dt> <dd class="inline">{{ formatDate(session.expiresAt) }}</dd></div>
+                            <dl class="mt-3 grid gap-x-8 gap-y-1 text-xs text-[var(--gf-text-secondary)] sm:grid-cols-2">
+                                <div><dt class="inline text-[var(--gf-text-muted)]">{{ $t('ui.created') }}</dt> <dd class="inline font-mono">{{ session.createdAt ? formatLocaleDate(session.createdAt, true) : t('common.status.never') }}</dd></div>
+                                <div><dt class="inline text-[var(--gf-text-muted)]">{{ $t('ui.lastRefreshed') }}</dt> <dd class="inline font-mono">{{ session.lastSeenAt ? formatLocaleDate(session.lastSeenAt, true) : t('common.status.never') }}</dd></div>
+                                <div><dt class="inline text-[var(--gf-text-muted)]">{{ $t('ui.expires') }}</dt> <dd class="inline font-mono">{{ session.expiresAt ? formatLocaleDate(session.expiresAt, true) : t('common.status.never') }}</dd></div>
                             </dl>
                         </div>
                         <button
                             v-if="!session.revokedAt"
                             type="button"
                             :disabled="revokingId !== null"
-                            class="rounded-lg border border-red-800 px-4 py-2 text-sm text-red-300 hover:bg-red-950/50 disabled:cursor-not-allowed disabled:opacity-50"
-                            :aria-label="`Revoke session for ${session.deviceName || 'unknown device'}`"
+                            class="workspace-button border-[var(--gf-danger)]/50 text-xs text-[var(--gf-danger)] hover:bg-[var(--gf-danger-soft)]"
+                            :aria-label="t('feedback.revokeSessionAria', { device: session.deviceName || t('feedback.unknownDevice') })"
                             @click="revokeSession(session)"
                         >
-                            {{ revokingId === session.id ? 'Revoking…' : session.current ? 'Sign out this session' : 'Revoke' }}
+                            {{ revokingId === session.id ? t('feedback.revoking') : session.current ? $t('feedback.signOutThisSession') : t('feedback.revoke') }}
                         </button>
                     </div>
                 </li>
             </ul>
         </section>
-    </main>
+
 </template>

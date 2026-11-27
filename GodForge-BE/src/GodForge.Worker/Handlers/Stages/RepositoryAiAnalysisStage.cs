@@ -6,6 +6,7 @@ using GodForge.Application.Common.Interfaces.Repositories;
 using GodForge.Application.Common.Models.Analysis;
 using GodForge.Application.Common.Models.Messages;
 using GodForge.Application.Features.Settings;
+using GodForge.Domain.Common;
 using GodForge.Domain.Entities.Analysis;
 using GodForge.Domain.Entities.Repo;
 
@@ -15,14 +16,16 @@ public sealed record RepositoryAiStageResult(
     AiStageStatus Status,
     string? Summary,
     int FindingCount,
-    string? ErrorCode)
+    string? ErrorCode,
+    string OutputLocale = OutputLocales.Default)
 {
-    public static RepositoryAiStageResult NotRequested() => new(AiStageStatus.NotRequested, null, 0, null);
+    public static RepositoryAiStageResult NotRequested(string outputLocale = OutputLocales.Default)
+        => new(AiStageStatus.NotRequested, null, 0, null, outputLocale);
 }
 
 public sealed class RepositoryAiAnalysisStage
 {
-    private const string PromptVersion = "health-overview-v1";
+    public const string PromptVersion = "health-overview-v2";
     private readonly IAiAnalysisRepository _aiRepository;
     private readonly IAiAnalysisProvider _aiProvider;
     private readonly IClock _clock;
@@ -46,10 +49,11 @@ public sealed class RepositoryAiAnalysisStage
         RepositoryDeterministicStageResult stageResult,
         CancellationToken cancellationToken)
     {
+        var outputLocale = OutputLocales.NormalizeOrDefault(message.OutputLocale);
         if (!message.IncludeAi)
-            return RepositoryAiStageResult.NotRequested();
+            return RepositoryAiStageResult.NotRequested(outputLocale);
         if (!await _policy.IsAllowedAsync(message.ProjectId, cancellationToken))
-            return new RepositoryAiStageResult(AiStageStatus.Disabled, null, 0, null);
+            return new RepositoryAiStageResult(AiStageStatus.Disabled, null, 0, null, outputLocale);
 
         var cachedRun = await _aiRepository.GetCompletedAsync(
             repository.Id,
@@ -58,15 +62,16 @@ public sealed class RepositoryAiAnalysisStage
             _aiProvider.ProviderName,
             _aiProvider.ModelName,
             PromptVersion,
+            outputLocale,
             stageResult.Context.InputHash,
             cancellationToken);
 
         // Policy may be revoked while the cache query is in flight.
         if (!await _policy.IsAllowedAsync(message.ProjectId, cancellationToken))
-            return new RepositoryAiStageResult(AiStageStatus.Disabled, null, 0, null);
+            return new RepositoryAiStageResult(AiStageStatus.Disabled, null, 0, null, outputLocale);
 
         if (cachedRun is not null)
-            return new RepositoryAiStageResult(AiStageStatus.Cached, cachedRun.Summary, 0, null);
+            return new RepositoryAiStageResult(AiStageStatus.Cached, cachedRun.Summary, 0, null, outputLocale);
 
         var aiResult = await _aiProvider.AnalyzeAsync(new AiAnalysisRequest(
             message.ProjectId,
@@ -75,15 +80,16 @@ public sealed class RepositoryAiAnalysisStage
             message.AnalysisProfile,
             PromptVersion,
             stageResult.Context,
-            stageResult.Deterministic), cancellationToken);
+            stageResult.Deterministic,
+            outputLocale), cancellationToken);
 
         // A restriction may have changed while an external provider request was in flight.
         // Discard its result rather than publishing advisory under revoked policy.
         if (!await _policy.IsAllowedAsync(message.ProjectId, cancellationToken))
-            return new RepositoryAiStageResult(AiStageStatus.Disabled, null, 0, null);
+            return new RepositoryAiStageResult(AiStageStatus.Disabled, null, 0, null, outputLocale);
 
         if (!aiResult.IsEnabled)
-            return new RepositoryAiStageResult(AiStageStatus.Disabled, null, 0, null);
+            return new RepositoryAiStageResult(AiStageStatus.Disabled, null, 0, null, outputLocale);
 
         var run = AiAnalysisRun.Create(
             message.ProjectId,
@@ -94,14 +100,15 @@ public sealed class RepositoryAiAnalysisStage
             _aiProvider.ModelName,
             PromptVersion,
             stageResult.Context.InputHash,
-            _clock.UtcNow);
+            _clock.UtcNow,
+            outputLocale);
         await _aiRepository.AddRunAsync(run, cancellationToken);
 
         if (!aiResult.IsSuccess)
         {
             var errorCode = aiResult.ErrorCode ?? "AI_ANALYSIS_FAILED";
             run.MarkFailed(errorCode, _clock.UtcNow);
-            return new RepositoryAiStageResult(AiStageStatus.Failed, null, 0, errorCode);
+            return new RepositoryAiStageResult(AiStageStatus.Failed, null, 0, errorCode, outputLocale);
         }
 
         run.MarkCompleted(
@@ -133,7 +140,7 @@ public sealed class RepositoryAiAnalysisStage
                 _clock.UtcNow), cancellationToken);
         }
 
-        return new RepositoryAiStageResult(AiStageStatus.Completed, aiResult.Summary, fingerprints.Count, null);
+        return new RepositoryAiStageResult(AiStageStatus.Completed, aiResult.Summary, fingerprints.Count, null, outputLocale);
     }
 
     private static string CreateFingerprint(string title, string evidenceJson)

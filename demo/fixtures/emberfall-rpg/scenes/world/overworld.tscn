@@ -1,0 +1,26 @@
+[gd_scene load_steps=6 format=3 uid="uid://emberfall_overworld"]
+
+[ext_resource type="Script" path="res://scripts/world/overworld.gd" id="1_world"]
+[ext_resource type="PackedScene" path="res://scenes/entities/player.tscn" id="2_player"]
+[ext_resource type="PackedScene" path="res://scenes/ui/hud.tscn" id="3_hud"]
+[ext_resource type="Resource" path="res://resources/player_stats.tres" id="4_stats"]
+[ext_resource type="Texture2D" path="res://assets/textures/ember_icon.png" id="5_icon"]
+
+[node name="Overworld" type="Node2D"]
+script = ExtResource("1_world")
+stats = ExtResource("4_stats")
+
+[node name="Terrain" type="TileMapLayer" parent="."]
+z_index = -1
+
+[node name="Player" parent="." instance=ExtResource("2_player")]
+position = Vector2(320, 180)
+
+[node name="EmberShrine" type="Sprite2D" parent="." groups=["interactable", "checkpoint"]]
+position = Vector2(540, 210)
+texture = ExtResource("5_icon")
+
+[node name="HUD" parent="." instance=ExtResource("3_hud")]
+
+[connection signal="health_changed" from="Player" to="HUD" method="_on_player_health_changed"]
+[connection signal="quest_updated" from="." to="HUD" method="_on_quest_updated"]

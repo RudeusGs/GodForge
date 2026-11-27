@@ -18,6 +18,7 @@ export const projectsApi = {
     getSettings: (id: string) => baseApi.get<ApiResponse<ProjectSettings>>(`${path(id)}/settings`),
     updateSettings: (id: string, input: UpdateProjectSettingsInput) => baseApi.put<ApiResponse<ProjectSettings>>(`${path(id)}/settings`, input),
     list: (organizationId: string, page = 1) => baseApi.get<PageResponse<Project>>('/projects', { params: { organizationId, page, pageSize: 20 } }),
+    mine: (page = 1) => baseApi.get<PageResponse<Project>>('/projects', { params: { page, pageSize: 20 } }),
     catalog: (organizationId: string, page = 1) => baseApi.get<PageResponse<ProjectAdministration>>(`/organizations/${encodeURIComponent(organizationId)}/projects`, { params: { page, pageSize: 20 } }),
     get: (id: string) => baseApi.get<ApiResponse<Project>>(`/projects/${encodeURIComponent(id)}`),
     create: (organizationId: string, input: ProjectInput, key: string) => baseApi.post<ApiResponse<Project>>(`/organizations/${encodeURIComponent(organizationId)}/projects`, input, { headers: { 'Idempotency-Key': key } }),

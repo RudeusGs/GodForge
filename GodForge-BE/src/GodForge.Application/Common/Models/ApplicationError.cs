@@ -20,6 +20,9 @@ public sealed record ApplicationError(string Code, string Message, ErrorType Typ
     public static ApplicationError TooManyRequests(string code, string message, object? details = null)
         => new(code, message, ErrorType.TooManyRequests, details);
 
+    public static ApplicationError ServiceUnavailable(string code, string message)
+        => new(code, message, ErrorType.ServiceUnavailable);
+
     public static ApplicationError Internal(string code, string message)
         => new(code, message, ErrorType.Internal);
 }

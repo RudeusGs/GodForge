@@ -81,7 +81,7 @@ internal sealed class RabbitMqWorkerService : BackgroundService
         _connection = _connectionFactory.CreateConnection(_settings);
         _channel = _connection.CreateModel();
         _channel.QueueDeclare(WorkerQueueNames.DeadLetter, durable: true, exclusive: false, autoDelete: false);
-        foreach (var queue in new[] { WorkerQueueNames.RepositoryPipeline, WorkerQueueNames.HostedRepositoryProvision, WorkerQueueNames.HostedRepositoryReconcile, WorkerQueueNames.RepositorySync })
+        foreach (var queue in new[] { WorkerQueueNames.RepositoryPipeline, WorkerQueueNames.HostedRepositoryProvision, WorkerQueueNames.HostedRepositoryReconcile, WorkerQueueNames.RepositorySync, WorkerQueueNames.ReportExport, WorkerQueueNames.ForgejoIdentityProvision })
         {
             _channel.QueueDeclare(
                 queue,
@@ -127,6 +127,8 @@ internal sealed class RabbitMqWorkerService : BackgroundService
                 WorkerQueueNames.RepositorySync => JsonSerializer.Deserialize<RepositorySyncJobMessage>(json, JsonOptions),
                 WorkerQueueNames.HostedRepositoryProvision => JsonSerializer.Deserialize<HostedRepositoryProvisionJobMessage>(json, JsonOptions),
                 WorkerQueueNames.HostedRepositoryReconcile => JsonSerializer.Deserialize<HostedRepositoryReconcileJobMessage>(json, JsonOptions),
+                WorkerQueueNames.ReportExport => JsonSerializer.Deserialize<ReportExportJobMessage>(json, JsonOptions),
+                WorkerQueueNames.ForgejoIdentityProvision => JsonSerializer.Deserialize<ForgejoIdentityProvisionJobMessage>(json, JsonOptions),
                 _ => JsonSerializer.Deserialize<RepositoryAnalysisJobMessage>(json, JsonOptions)
             };
         }
@@ -151,6 +153,8 @@ internal sealed class RabbitMqWorkerService : BackgroundService
                 RepositorySyncJobMessage sync => await scope.ServiceProvider.GetRequiredService<RepositorySyncHandler>().HandleAsync(sync, _stoppingToken),
                 HostedRepositoryReconcileJobMessage reconcile => await scope.ServiceProvider.GetRequiredService<HostedRepositoryReconcileHandler>().HandleAsync(reconcile, _stoppingToken),
                 HostedRepositoryProvisionJobMessage provision => await scope.ServiceProvider.GetRequiredService<HostedRepositoryProvisionHandler>().HandleAsync(provision, _stoppingToken),
+                ReportExportJobMessage reportExport => await scope.ServiceProvider.GetRequiredService<ReportExportWorkerHandler>().HandleAsync(reportExport, _stoppingToken),
+                ForgejoIdentityProvisionJobMessage identityProvision => await scope.ServiceProvider.GetRequiredService<ForgejoIdentityProvisionHandler>().HandleAsync(identityProvision, _stoppingToken),
                 RepositoryAnalysisJobMessage analysis => await scope.ServiceProvider.GetRequiredService<RepositoryAnalysisPipelineHandler>().HandleAsync(analysis, _stoppingToken),
                 _ => JobExecutionResult.DeadLetter()
             };

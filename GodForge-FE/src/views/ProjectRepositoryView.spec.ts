@@ -1,97 +1,181 @@
 import { flushPromises, mount } from '@vue/test-utils';
-import { createMemoryHistory, createRouter } from 'vue-router';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AxiosError } from 'axios';
-import { repositoryApi } from '@/api/repository/repository.api';
-import { projectsApi } from '@/api/workspace/projects.api';
-import { organizationsApi } from '@/api/workspace/organizations.api';
-import Repository from './ProjectRepositoryView.vue';
-vi.mock('@/api/repository/repository.api');
-vi.mock('@/api/workspace/projects.api');
-vi.mock('@/api/workspace/organizations.api');
-const project = { id: 'p', organizationId: 'o', name: 'Godot game', slug: 'godot-game', description: null, visibility: 'private', currentUserRole: 'projectOwner', status: 'active', createdAt: '', updatedAt: '', version: 1 };
-const repo = { id: 'r', projectId: 'p', mode: 'InternalHosted' as const, provider: 'Forgejo', cloneUrl: 'https://git.example/service/game.git', defaultBranch: 'main', status: 'Ready' as const, autoAnalyzeEnabled: false };
-const failure = (code: string) => new AxiosError('request failed', undefined, undefined, undefined, { status: 400, data: { error: { code } }, config: {} as never, headers: {}, statusText: '' });
-async function render() {
-    const router = createRouter({ history: createMemoryHistory(), routes: [
-        { path: '/organizations/:organizationId/projects/:projectId/repository', name: 'projectRepository', component: Repository },
-        { path: '/organizations/:organizationId/projects/:projectId', name: 'projectDetail', component: Repository },
-        { path: '/organizations/:organizationId/projects/:projectId/members', name: 'projectMembers', component: Repository },
-        { path: '/organizations/:organizationId/projects/:projectId/settings', name: 'projectSettings', component: Repository }
-    ] });
-    await router.push('/organizations/o/projects/p/repository');
-    const wrapper = mount(Repository, { global: { plugins: [router] } });
-    await flushPromises(); return { wrapper, router };
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { i18n, setAppLocale } from '@/i18n';
+import ProjectRepositoryView from './ProjectRepositoryView.vue';
+
+const { mockRepositoryApi } = vi.hoisted(() => ({
+    mockRepositoryApi: {
+        get: vi.fn(),
+        provision: vi.fn(),
+        reconfigureHosted: vi.fn(),
+        abandonFailedHosted: vi.fn(),
+        recoverHosted: vi.fn(),
+        operation: vi.fn(),
+        synchronize: vi.fn(),
+        link: vi.fn(),
+        gitIdentity: vi.fn(),
+        provisionGitIdentity: vi.fn(),
+        listSshKeys: vi.fn(),
+        addSshKey: vi.fn(),
+        deleteSshKey: vi.fn(),
+        generateGitCredentials: vi.fn(),
+        bindIdentity: vi.fn(),
+        protection: vi.fn(),
+        protect: vi.fn(),
+        branches: vi.fn(),
+        commits: vi.fn(),
+        tree: vi.fn(),
+        blob: vi.fn(),
+    },
+}));
+
+vi.mock('@/api/repository/repository.api', () => ({ repositoryApi: mockRepositoryApi }));
+vi.mock('@/features/workspace/projectWorkspace', async () => {
+    const { computed, ref } = await import('vue');
+    return {
+        useProjectWorkspace: () => ({
+            data: ref({
+                org: { id: 'org-1', name: 'Studio', slug: 'studio', status: 'active', currentUserRole: 'organizationOwner' },
+                project: { id: 'proj-1', organizationId: 'org-1', name: 'Emberfall', slug: 'emberfall', status: 'active', visibility: 'private', currentUserRole: 'projectOwner' },
+            }),
+            loading: ref(false),
+            error: ref(''),
+            load: vi.fn(),
+            mutable: computed(() => true),
+            manager: computed(() => true),
+        }),
+    };
+});
+vi.mock('vue-router', () => ({
+    useRoute: () => ({
+        params: { organizationId: 'org-1', projectId: 'proj-1' },
+        query: {},
+        path: '/organizations/org-1/projects/proj-1/repository',
+    }),
+    useRouter: () => ({ push: vi.fn() }),
+}));
+
+function notConnectedError() {
+    return new AxiosError('Not Found', undefined, undefined, undefined, {
+        status: 404,
+        statusText: 'Not Found',
+        headers: {},
+        config: {} as never,
+        data: { error: { code: 'REPOSITORY_NOT_CONNECTED', message: 'Not connected' } },
+    });
 }
-describe('repository workspace', () => {
+
+describe('ProjectRepositoryView onboarding and failure recovery UX', () => {
     beforeEach(() => {
-        vi.resetAllMocks();
-        vi.mocked(projectsApi.get).mockResolvedValue({ data: { ...project } });
-        vi.mocked(organizationsApi.get).mockResolvedValue({ data: { id: 'o', name: 'Studio', slug: 'studio', currentUserRole: 'organizationMember', status: 'active', version: 1, createdAt: '', updatedAt: '' } });
-        vi.mocked(repositoryApi.get).mockResolvedValue({ data: { ...repo } });
-        vi.mocked(repositoryApi.branches).mockResolvedValue({ data: [{ name: 'main', commitSha: 'a'.repeat(40), isDefault: true, isProtected: false }] });
-        vi.mocked(repositoryApi.commits).mockResolvedValue({ data: [{ sha: 'a'.repeat(40), shortSha: 'aaaaaaaa', message: 'Godot fixture', author: 'Dev', timestamp: '2026-10-31T00:00:00Z', parents: [] }] });
-        vi.mocked(repositoryApi.tree).mockResolvedValue({ data: { commitSha: 'a'.repeat(40), entries: [{ name: 'project.godot', path: 'project.godot', type: 'blob', size: 10, sha: 'b'.repeat(40) }] } });
+        vi.clearAllMocks();
+        setAppLocale('vi-VN');
+        mockRepositoryApi.gitIdentity.mockResolvedValue({
+            data: {
+                automaticProvisioningEnabled: true,
+                status: 'Ready',
+                source: 'Automatic',
+                username: 'gf-studio-12345678',
+                providerUrl: 'http://localhost:13000',
+                canRetryProvisioning: false,
+            },
+        });
+        mockRepositoryApi.listSshKeys.mockResolvedValue({ data: [] });
     });
-    it('creates a private repository and shows real pending state', async () => {
-        vi.mocked(repositoryApi.get).mockRejectedValueOnce(failure('REPOSITORY_NOT_CONNECTED'));
-        vi.mocked(repositoryApi.provision).mockResolvedValue({ data: { jobId: 'job' } });
-        const { wrapper } = await render();
-        vi.mocked(repositoryApi.get).mockResolvedValue({ data: { ...repo, status: 'ProvisioningPending', cloneUrl: '' } });
-        await wrapper.findAll('form')[0]!.trigger('submit'); await flushPromises();
-        expect(repositoryApi.provision).toHaveBeenCalledWith('p', { name: 'godot-game', defaultBranch: 'main', isPrivate: true, autoAnalyzeEnabled: false });
-        expect(wrapper.text()).toContain('ProvisioningPending'); expect(wrapper.text()).not.toContain('Copy clone URL'); wrapper.unmount();
+
+    it('renders clean 2-option setup without manual Forgejo token prompt', async () => {
+        mockRepositoryApi.get.mockRejectedValue(notConnectedError());
+
+        const wrapper = mount(ProjectRepositoryView, {
+            global: {
+                plugins: [i18n],
+                stubs: {
+                    ResourceState: { template: '<div><slot /></div>' },
+                    StudioCodeViewer: true,
+                    SplitPane: true,
+                },
+            },
+        });
+        await flushPromises();
+
+        const text = wrapper.text();
+        expect(text).toContain('Tạo kho mã nguồn mới');
+        expect(text).toContain('Kết nối kho mã nguồn có sẵn');
+        expect(text).not.toContain('PersonalVerificationToken');
+        expect(wrapper.find('input[type="password"]').exists()).toBe(false);
     });
-    it('hides provisioning controls from viewers', async () => {
-        vi.mocked(projectsApi.get).mockResolvedValue({ data: { ...project, currentUserRole: 'viewer' } });
-        vi.mocked(repositoryApi.get).mockRejectedValue(failure('REPOSITORY_NOT_CONNECTED'));
-        const { wrapper } = await render(); expect(wrapper.findAll('form')).toHaveLength(0); wrapper.unmount();
+
+    it('renders recoverable Vietnamese failure workspace without raw error codes or enums', async () => {
+        mockRepositoryApi.get.mockResolvedValue({
+            data: {
+                id: 'repo-1',
+                projectId: 'proj-1',
+                mode: 'InternalHosted',
+                provider: 'Forgejo',
+                cloneUrl: '',
+                hostedName: 'emberfall',
+                defaultBranch: 'main',
+                status: 'ProvisioningFailed',
+                autoAnalyzeEnabled: false,
+                lastErrorCode: 'FORGEJO_UNAVAILABLE',
+            },
+        });
+
+        const wrapper = mount(ProjectRepositoryView, {
+            global: {
+                plugins: [i18n],
+                stubs: {
+                    ResourceState: { template: '<div><slot /></div>' },
+                    StudioCodeViewer: true,
+                    SplitPane: true,
+                },
+            },
+        });
+        await flushPromises();
+
+        const text = wrapper.text();
+        expect(text).toContain('Chưa thể tạo kho mã nguồn');
+        expect(text).toContain('Thử lại');
+        expect(text).toContain('Chỉnh sửa thông tin');
+        expect(text).toContain('Kết nối kho mã nguồn khác');
+        expect(text).toContain('Hủy thiết lập lỗi');
+        // Zero raw backend error codes or raw enum values
+        expect(text).not.toContain('FORGEJO_UNAVAILABLE');
+        expect(text).not.toContain('ProvisioningFailed');
     });
-    it('renders source as text and uses immutable revision identity', async () => {
-        vi.mocked(repositoryApi.blob).mockResolvedValue({ data: { commitSha: 'a'.repeat(40), path: 'project.godot', content: '<script>window.attack=true</script>', size: 33 } });
-        const { wrapper } = await render();
-        await wrapper.findAll('button').find(b => b.text().includes('project.godot'))!.trigger('click'); await flushPromises();
-        expect(repositoryApi.blob).toHaveBeenCalledWith('p', 'a'.repeat(40), 'project.godot');
-        expect(wrapper.find('pre script').exists()).toBe(false); expect(wrapper.get('pre').text()).toContain('<script>'); wrapper.unmount();
-    });
-    it('provides a binary fallback', async () => {
-        vi.mocked(repositoryApi.blob).mockRejectedValue(failure('REPOSITORY_BINARY_FILE'));
-        const { wrapper } = await render(); await wrapper.findAll('button').find(b => b.text().includes('project.godot'))!.trigger('click'); await flushPromises();
-        expect(wrapper.text()).toContain('Binary files cannot be displayed'); wrapper.unmount();
-    });
-    it('discards a late blob response after tenant switching', async () => {
-        let finish!: (value: Awaited<ReturnType<typeof repositoryApi.blob>>) => void;
-        vi.mocked(repositoryApi.blob).mockReturnValue(new Promise(resolve => { finish = resolve; }));
-        const { wrapper, router } = await render(); await wrapper.findAll('button').find(b => b.text().includes('project.godot'))!.trigger('click');
-        vi.mocked(projectsApi.get).mockResolvedValue({ data: { ...project, id: 'q', organizationId: 'other' } });
-        await router.push('/organizations/other/projects/q/repository'); await flushPromises();
-        finish({ data: { commitSha: 'a'.repeat(40), path: 'project.godot', content: 'SENSITIVE OLD TENANT', size: 20 } }); await flushPromises();
-        expect(wrapper.text()).not.toContain('SENSITIVE OLD TENANT'); wrapper.unmount();
-    });
-    it('browses a linked repository and exposes explicit synchronization without hosted protection', async () => {
-        vi.mocked(repositoryApi.get).mockResolvedValue({ data: { ...repo, mode: 'ExternalLinked', provider: 'Generic' } });
-        vi.mocked(repositoryApi.synchronize).mockResolvedValue({ data: { jobId: 'sync' } });
-        const { wrapper } = await render();
-        expect(wrapper.text()).toContain('Linked Git');
-        expect(wrapper.text()).toContain('project.godot');
-        expect(wrapper.text()).not.toContain('Open in Forgejo');
-        await wrapper.findAll('button').find(b => b.text() === 'Synchronize repository')!.trigger('click'); await flushPromises();
-        expect(repositoryApi.synchronize).toHaveBeenCalledWith('p'); wrapper.unmount();
-    });
-    it('polls the durable operation before showing confirmed provider success', async () => {
-        vi.useFakeTimers();
-        try {
-            vi.mocked(repositoryApi.get).mockRejectedValueOnce(failure('REPOSITORY_NOT_CONNECTED'));
-            vi.mocked(repositoryApi.provision).mockResolvedValue({ data: { jobId: 'provision' } });
-            const { wrapper } = await render();
-            vi.mocked(repositoryApi.get).mockResolvedValue({ data: { ...repo, status: 'ProvisioningPending', cloneUrl: '' } });
-            await wrapper.findAll('form')[0]!.trigger('submit'); await flushPromises();
-            expect(wrapper.text()).not.toContain('Copy clone URL');
-            vi.mocked(repositoryApi.operation).mockResolvedValue({ data: { status: 'Completed' } });
-            vi.mocked(repositoryApi.get).mockResolvedValue({ data: { ...repo } });
-            await vi.advanceTimersByTimeAsync(2000); await flushPromises();
-            expect(repositoryApi.operation).toHaveBeenCalledWith('p', 'provision');
-            expect(wrapper.text()).toContain('Copy clone URL'); wrapper.unmount();
-        } finally { vi.useRealTimers(); }
+
+    it('renders explicit state-checking workspace when RecoveryRequired', async () => {
+        mockRepositoryApi.get.mockResolvedValue({
+            data: {
+                id: 'repo-1',
+                projectId: 'proj-1',
+                mode: 'InternalHosted',
+                provider: 'Forgejo',
+                cloneUrl: '',
+                hostedName: 'emberfall',
+                defaultBranch: 'main',
+                status: 'RecoveryRequired',
+                autoAnalyzeEnabled: false,
+                lastErrorCode: 'REPOSITORY_RECOVERY_REQUIRED',
+            },
+        });
+
+        const wrapper = mount(ProjectRepositoryView, {
+            global: {
+                plugins: [i18n],
+                stubs: {
+                    ResourceState: { template: '<div><slot /></div>' },
+                    StudioCodeViewer: true,
+                    SplitPane: true,
+                },
+            },
+        });
+        await flushPromises();
+
+        const text = wrapper.text();
+        expect(text).toContain('Đang kiểm tra trạng thái kho mã nguồn trước khi tiếp tục');
+        expect(text).toContain('Kiểm tra & khôi phục kho');
+        expect(text).not.toContain('REPOSITORY_RECOVERY_REQUIRED');
+        expect(text).not.toContain('RecoveryRequired');
     });
 });

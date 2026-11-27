@@ -540,6 +540,12 @@ public sealed class OutboxDispatcherService : BackgroundService
             WorkerQueueNames.RepositoryPipeline =>
                 JsonSerializer.Deserialize<RepositoryAnalysisJobMessage>(payloadJson, JsonOptions)
                 ?? throw new JsonException("Repository analysis outbox payload is empty."),
+            WorkerQueueNames.ReportExport =>
+                JsonSerializer.Deserialize<ReportExportJobMessage>(payloadJson, JsonOptions)
+                ?? throw new JsonException("Report export outbox payload is empty."),
+            WorkerQueueNames.ForgejoIdentityProvision =>
+                JsonSerializer.Deserialize<ForgejoIdentityProvisionJobMessage>(payloadJson, JsonOptions)
+                ?? throw new JsonException("Forgejo identity provision outbox payload is empty."),
             _ => throw new NotSupportedException($"Outbox queue '{queueName}' is not supported.")
         };
 
