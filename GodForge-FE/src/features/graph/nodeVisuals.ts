@@ -1,4 +1,5 @@
 import type { GraphNodeItem, HealthFindingItem } from '@/api/intelligence.api';
+import { normalizeRepoPath } from '@/utils/codeTokenizer';
 import type {
     GraphNodeDetail,
     GraphNodeHealth,
@@ -165,7 +166,10 @@ export function groupHealthFindingsByPath(
 ): Map<string, HealthFindingItem[]> {
     const result = new Map<string, HealthFindingItem[]>();
     for (const finding of findings) {
-        const path = (finding.filePath || '').trim();
+        // The report scopes findings by a plain repository path while nodes are
+        // identified by a `res://` key, so both sides are normalized before
+        // they are compared.
+        const path = normalizeRepoPath(finding.filePath);
         if (!path) continue;
         const bucket = result.get(path);
         if (bucket) bucket.push(finding);

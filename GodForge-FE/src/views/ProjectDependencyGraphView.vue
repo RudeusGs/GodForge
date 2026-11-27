@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onMounted, onUnmounted, ref, shallowRef, watch, type Ref } from 'vue';
+import { computed, inject, markRaw, nextTick, onMounted, onUnmounted, ref, shallowRef, watch, type Ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { VueFlow, useVueFlow, MarkerType, type Edge, type Node } from '@vue-flow/core';
@@ -47,7 +47,7 @@ import {
     buildNodeHealth,
     groupHealthFindingsByPath,
 } from '@/features/graph/nodeVisuals';
-import { normalizeRelationKind } from '@/features/graph/relationLabels';
+import { normalizeRelationKind, relationLabelKeyFor } from '@/features/graph/relationLabels';
 import { createZoomTierResolver, tierChanged } from '@/features/graph/zoomHysteresis';
 import type {
     GraphFlowEdgeData,
@@ -63,7 +63,7 @@ import GfEmptyState from '@/components/ui/GfEmptyState.vue';
 import SplitPane from '@/layouts/SplitPane.vue';
 import StudioInspector, { type InspectorTab } from '@/components/studio/StudioInspector.vue';
 import EnhancedDependencyNode from '@/components/graph/EnhancedDependencyNode.vue';
-import EdgeLabel from '@/components/graph/EdgeLabel.vue';
+import GraphRelationEdge from '@/components/graph/GraphRelationEdge.vue';
 import GraphModuleGroupNode, { type ModuleGroupNodeData } from '@/components/graph/GraphModuleGroupNode.vue';
 import GraphNavigator from '@/components/graph/GraphNavigator.vue';
 import GraphCanvasToolbar from '@/components/graph/GraphCanvasToolbar.vue';
@@ -76,6 +76,17 @@ const auth = useAuthStore();
 const { t } = useI18n();
 const focusMode = inject<Ref<boolean>>('studioFocusMode', ref(false));
 const { org, project, revisions, selectedCommit, loading, error, loadContext } = useProjectIntelligenceContext();
+
+/**
+ * Custom edge type that renders the localized relation name.
+ *
+ * Vue Flow resolves edge slots as `edge-${type}`, so the relation label has
+ * to come from a dedicated edge component rather than a generic
+ * `#edge-label` slot. The component is marked raw so Vue does not make it a
+ * reactive proxy, which would break the Vue Flow component resolution and
+ * warn about unnecessary reactivity overhead.
+ */
+const edgeTypes = { relation: markRaw(GraphRelationEdge) };
 
 const {
     fitView,
@@ -457,9 +468,11 @@ function rebuildFlowElements(recomputeLayout = false) {
             id: `e-${idx}-${e.sourceNodeKey}-${e.targetNodeKey}`,
             source: e.sourceNodeKey,
             target: e.targetNodeKey,
-            type: 'smoothstep',
+            type: 'relation',
             animated: cycleEdge || (impactMode.value && !dimmed),
-            label: connected ? e.relation : undefined,
+            // The label must always be present so VueFlow invokes the
+            // `#edge-label` slot, which renders the localized relation name.
+            label: relationLabelKeyFor(e.relation),
             labelStyle: { fontSize: '10px', fill: 'var(--gf-text-secondary)', fontFamily: 'JetBrains Mono, monospace' },
             labelBgStyle: { fill: 'var(--gf-surface)', fillOpacity: 0.92 },
             markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: strokeColor },
@@ -1093,10 +1106,10 @@ onUnmounted(() => {
                             :zoom-on-pinch="true"
                             :nodes-connectable="false"
                             :delete-key-code="null"
+                            :edge-types="edgeTypes"
                             class="h-full w-full"
                         >
-                            <Background v-if="showGrid" :variant="BackgroundVariant.Dots" :gap="20" :size="1.2" pattern-color="var(--gf-grid-line)" />
-                            <template #node-blueprint="nodeProps">
+                            <Background v-if="showGrid" :variant="BackgroundVariant.Dots" :gap="20" :size="1.2" pattern-color="var(--gf-grid-line)" />                            <template #node-blueprint="nodeProps">
                                 <EnhancedDependencyNode :id="nodeProps.id" :data="nodeProps.data" />
                             </template>
                             <template #node-module-group="nodeProps">
@@ -1105,9 +1118,6 @@ onUnmounted(() => {
                                     :data="nodeProps.data as ModuleGroupNodeData"
                                     @expand="toggleModuleCollapsed"
                                 />
-                            </template>
-                            <template #edge-label="edgeProps">
-                                <EdgeLabel :relation="edgeProps.data?.relation ?? ''" show-icon />
                             </template>
                             <MiniMap
                                 v-if="!focusMode"

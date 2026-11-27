@@ -181,4 +181,19 @@ describe('nodeVisuals health severity handling', () => {
         expect(aggregate.severity).toBe('critical');
         expect(aggregate.findings).toHaveLength(1);
     });
+
+    it('normalizes the res:// prefix so findings match node paths', () => {
+        // The health report scopes findings by a plain repository path while
+        // nodes are keyed by `res://...`. Both sides must normalize to the
+        // same key or no node would ever receive a finding.
+        const grouped = groupHealthFindingsByPath([
+            finding({ id: 'a', filePath: 'res://scripts/a.gd' }),
+            finding({ id: 'b', filePath: 'scripts/a.gd' }),
+            finding({ id: 'c', filePath: 'res://scripts/b.gd' }),
+        ]);
+
+        expect(grouped.get('scripts/a.gd')).toHaveLength(2);
+        expect(grouped.get('scripts/b.gd')).toHaveLength(1);
+        expect(grouped.has('res://scripts/a.gd')).toBe(false);
+    });
 });
