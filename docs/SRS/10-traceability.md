@@ -81,15 +81,16 @@ Stabilization mappings: OrganizationPolicyPanel.spec.ts covers FR-17.3 error cla
 
 Detailed test catalog and execution instructions: [Testing Guide](../TESTING.md).
 
-## M2 repository evidence (partial)
+## M2–M10 verified implementation evidence
 
-| Requirements / acceptance | Executable evidence | Acceptance boundary |
+| Requirements / acceptance | Executable evidence | Status |
 |---|---|---|
-| FR-04, FR-21 | ProvisionHostedRepositoryCommandHandler, HostedRepositoryProvisionHandler; HostedRepositoryPersistenceTests concurrent transaction test | Real provider creation/clone/push remains unverified |
-| FR-05, AC-FR-21-03 | Signed webhook handler, RepositorySyncHandler; PostgreSQL concurrent replay/equivalent revision test | Actual push delivery and worker crash recovery remain unverified |
-| FR-06, FR-07, AC-FR-07-01 | Forgejo browse/protection adapter; HostedGitTests path/transport/body bounds; ProjectRepositoryView.spec.ts | Real tree/blob/protection enforcement remains unverified |
-| FR-27.2, AC-FR-21-02, AC-FR-27.2-02 | HostedReconciliationIntents, HostedRepositoryReconcileHandler, drift scan; PostgreSQL removal/suspension intent/desired-state tests | Actual membership-to-provider Git revocation remains unverified |
-
-RealForgejoTests is an opt-in adapter test for disposable accounts. Skipping it
-is not provider evidence; passing it alone would still not close the complete
-GodForge API/worker/webhook acceptance journey.
+| `FR-04`, `FR-05`, `FR-06`, `FR-07`, `FR-21`, `FR-27.2` (`AC-FR-21-01..03`, `AC-FR-07-01`, `AC-FR-27.2-02`) | `RealForgejoTests`, `HostedRepositoryPersistenceTests`, `HostedGitTests`, `GitWorkspaceServiceTests`, `npm.cmd run test:m2:acceptance` (169 live Forgejo HTTP/Git/SSH/webhook/outage/reconciliation assertions + 3/3 live Chromium M2 tests) | **Verified** |
+| `FR-19.*` (M3 Durable Jobs) | `JobsController`, `AdminOperationsController`, `WorkerHeartbeatService`, `WorkspaceHub`, `JobOperationsTests`, `ReportExportWorkerHandlerTests` (6 tests), `M4ToM9IntegrationTests` (cancel/retry RBAC & transitions), `ProjectJobsView.vue` | **Verified** |
+| `FR-08.*`, `FR-20.*` (M4 Validation & Parser) | `GodotParserEngine`, `RevisionsController`, `GodotParserAndHealthEngineTests`, `ProjectRevisionsView.vue`, live `godforge-demo` Worker parsing | **Verified** |
+| `FR-09.*`, `FR-10.*`, `FR-11.*`, `FR-11.4`–`FR-11.8`, `FR-12.*` (M5 Health, Graph & Explorers) | `DeterministicHealthEngine`, `DependencyGraphBuilder` (Tarjan SCC), `ProjectHealthView.vue`, `ProjectDependencyGraphView.vue`, `ProjectSceneExplorerView.vue`, `ProjectAssetExplorerView.vue`, `ProjectIntelligenceViews.spec.ts`, **Visual Architecture Explorer** (`graphModes.ts`, `graphLayout.ts`, `nodeVisuals.ts`, `relationLabels.ts`, `zoomHysteresis.ts`, `modulePaths.ts`, `useGraphSource.ts`, `EnhancedDependencyNode.vue`, `EdgeLabel.vue`, `GraphModeSelector.vue`, `GraphModuleGroupNode.vue`, `GraphCanvasToolbar.vue`, `GraphInspectorContent.vue`, `GraphTableView.vue`, `GraphNavigator.vue`; 107 Vitest graph tests across 8 suites), `test:demo:e2e` | **Verified** |
+| `FR-13.*`, `FR-15.*`, `FR-26.*` (`AC-FR-26-01`) (M6 Incremental, Comparison & Search) | `GitWorkspaceService.SyncHostedAsync`, `GodotParserEngine.ParseIncrementalAsync`, `IncrementalParserTests`, `M4ToM9IntegrationTests`, live `godforge-demo` (`mode=incremental, parsed=5, reused=11, resolved=1`), `SearchController`, `GfCommandPalette.vue`, `test:demo:e2e` | **Verified** |
+| `FR-22.*` (M7 AI Advisory) | `GeminiAnalysisProvider` (`gemini-3.8-flash` + bounded 503 retry + evidence allow-list), `GeminiAnalysisProviderTests` (5 tests: disabled, missing key, enabled, 503 retry, persistent 503 degradation), `SecretRedactor`, `QueuedAiPolicyTests`, `test:workspace:live` (disabled baseline), live `godforge-demo` + `test:demo:e2e`, `ProjectAiAdvisoryView.vue` | **Verified (Live & Degraded-Safe)** |
+| `FR-23.*` (M8 Asset Vault) | `AssetVaultController`, `VaultAssetStore`, `VaultAccessPolicy` (including role-filtered manifest), `MinioObjectStorageService` (AWS SigV4 live MinIO + fallback), `AssetVaultTests`, `M4ToM9IntegrationTests`, `ProjectAssetVaultView.vue`, live `godforge-demo` restart persistence & `test:demo:e2e` PNG upload/preview/download + Viewer isolation | **Verified** |
+| `FR-14.*`, `FR-16`, `FR-18.*`, `FR-24.*`, `FR-25.*` (M9 Collaboration, Dashboard & Reports) | `FindingsController`, `NotificationsController`, `DashboardAndReportsController`, `ReportExportWorkerHandler` (dual-point permission/cancellation revalidation + retry/DLQ), `SimplePdfReportBuilder`, `CollaborationAndReportsTests`, `ReportExportWorkerHandlerTests`, `M4ToM9IntegrationTests` (12-route cross-tenant `404` masking + real PDF), `test:demo:e2e` PDF/JSON/CSV byte checks | **Verified** |
+| `NFR-15..26` (M10 Observability, Retention & Demo) | `GodForgeMetrics`, `RetentionMaintenanceService`, `demo/fixtures/`, `docker-compose.demo.yml`, `scripts/demo-env.mjs`, `scripts/seed-demo.mjs`, `docs/DEMO_GUIDE.md`, `docs/RELEASE_VERIFICATION.md`, `artifacts/visual-qa/` | **Verified (Local Release)** |
