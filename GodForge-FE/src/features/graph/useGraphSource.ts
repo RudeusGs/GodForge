@@ -77,6 +77,7 @@ export function useGraphSource(
         sourceLoading.value = false;
         sceneDetail.value = null;
         scriptMeta.value = null;
+        nodeDetailCache.clear();
         nodeDetail.value = null;
         healthFindings.value = [];
         healthLoading.value = false;

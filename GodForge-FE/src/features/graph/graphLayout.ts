@@ -118,6 +118,12 @@ function computeModuleLayout(
         else buckets.set(key, [node]);
     }
 
+    // Sort each bucket lexicographically by node key so the internal layout is
+    // independent of the node insertion order.
+    for (const bucket of buckets.values()) {
+        bucket.sort((a, b) => a.nodeKey.localeCompare(b.nodeKey));
+    }
+
     const moduleKeys = [...buckets.keys()].sort((a, b) => a.localeCompare(b));
     const visibleModules = moduleKeys.filter(key => !collapsed.has(key));
 
@@ -132,10 +138,10 @@ function computeModuleLayout(
         perModulePositions.set(key, computeGraphLayoutInternal(bucket, bucketEdges, mode, undefined));
     }
 
-    // Place module containers in lexicographic order.
-    let cursorX = 40;
+    // Place module containers in lexicographic order, one module band per row.
+    // Vertical stacking keeps the lexicographic order directly readable on the
+    // canvas and guarantees a deterministic, overlap-free placement.
     let cursorY = 40;
-    let rowHeight = 0;
 
     for (const key of visibleModules) {
         const bucket = buckets.get(key)!;
@@ -158,6 +164,10 @@ function computeModuleLayout(
         const width = Math.max(MODULE_GROUP_WIDTH, maxX - minX);
         const height = Math.max(MODULE_GROUP_HEIGHT, maxY - minY);
 
+        // Center the module band inside its container width so that modules of
+        // differing sizes share a common visual axis.
+        const offsetX = Math.round((width - (maxX - minX)) / 2);
+
         for (const node of bucket) {
             const pos = positions.get(node.nodeKey);
             if (!pos) continue;
@@ -167,20 +177,12 @@ function computeModuleLayout(
                 continue;
             }
             result.set(node.nodeKey, {
-                x: Math.round(cursorX + (pos.x - minX)),
+                x: Math.round(40 + offsetX + (pos.x - minX)),
                 y: Math.round(cursorY + (pos.y - minY)),
             });
         }
 
-        cursorX += width + MODULE_GROUP_GAP;
-        rowHeight = Math.max(rowHeight, height);
-        if (cursorX > 40 + 3 * (MODULE_GROUP_WIDTH + MODULE_GROUP_GAP)) {
-            // Wrap to a new row after a bounded number of modules to keep the
-            // canvas navigable for large projects.
-            cursorX = 40;
-            cursorY += rowHeight + MODULE_GROUP_ROW_GAP;
-            rowHeight = 0;
-        }
+        cursorY += height + MODULE_GROUP_ROW_GAP;
     }
 
     return result;
@@ -222,11 +224,16 @@ export function computeViewportBounds(
     const x = -panX / zoom - padding;
     const y = -panY / zoom - padding;
     return {
-        x: Math.round(x),
-        y: Math.round(y),
+        x: normalizeZero(Math.round(x)),
+        y: normalizeZero(Math.round(y)),
         width: Math.round(width + padding * 2),
         height: Math.round(height + padding * 2),
     };
+}
+
+/** Normalizes `-0` to `0` so bounds comparisons stay stable. */
+function normalizeZero(value: number): number {
+    return value === 0 ? 0 : value;
 }
 
 /**
