@@ -1,27 +1,56 @@
-# Completion Plan
+# Implementation Plan and Roadmap
 
-Final source `1e56c7f` closes available M0 local/clean-checkout/remote CI and security gates: [Actions 41066217337](https://github.com/RudeusGs/GodForge/actions/runs/41066217337), eight successful mandatory jobs, both runtime images scanned and local regression gates passed. This supersedes the historical M0 row's missing CI/scan evidence for that source. Full M1 and M2 readiness remain blocked by required FR-27.2 provider reconciliation; full AC-FR-17.4-01 remains dependent on M4–M6, with no fabricated profiles or executions.
+This document tracks the ordered delivery roadmap for GodForge across milestones [M0 through M10](MILESTONES.md) in alignment with the [Scope Specification](SRS/01-scope.md).
 
-2026-10-30 stabilization: policy recovery, advisory-mode boundaries, post-cache policy checks and the verified remote refresh/revocation race have targeted fixes. [Final settings evidence](M1_SETTINGS_POLICY_ACCEPTANCE_EVIDENCE.md) owns commands, counts, source identity and CI status. FR-27.2 remains an M2 provider-reconciliation dependency; AC-FR-17.4-01 remains OPEN for M4–M6 version propagation, immutable uniqueness and historical execution evidence.
+---
 
-Status: current implementation backlog, reviewed 2026-10-26. This plan preserves the milestone order and Core Must scope in [MILESTONES.md](MILESTONES.md) and [SRS/01-scope.md](SRS/01-scope.md). Passing an isolated test suite does not close a milestone or a production release.
+## 1. Milestone Dependency Order
 
-| Order | Remaining completion work | Required exit evidence |
-|---|---|---|
-| M0 | Run the exact reviewed snapshot in clean-checkout CI; validate .NET 10 runtime artifacts/images and OpenAPI generation; finish secret/container scans. Local checks now have a single reproducible runner and isolated test infrastructure. | Restore, format, build, tests, documentation links and scans pass from a clean checkout; no unresolved architecture conflict. |
-| M1 | The workspace and organization collaboration slices now provide organization/project list/create, project metadata navigation, organization overview, members management, invitations management, invitation acceptance, general settings, ownership transfer, and deletion request (`deleting` lifecycle state), with controlled browser and two isolated live-API workflows (`TC-WORKSPACE-LIVE-001` and `TC-WORKSPACE-LIVE-002`); see [organization management acceptance evidence](ORGANIZATION_MANAGEMENT_ACCEPTANCE_EVIDENCE.md) and [workspace foundation evidence](WORKSPACE_FOUNDATION_EVIDENCE.md). Project browser workflows now have local live evidence; complete the remaining FR-17 prerequisites listed in the project acceptance addendum. Implement durable reconciliation required by `FR-27.2` without emitting events that have no consumer; coordinate the provider adapter with the M2 dependency. Verify every required endpoint and role against its acceptance IDs. | `FR-01.*`, `FR-27.*`, `FR-03*` and M1 `FR-17` Must criteria pass, including current membership intersection, atomic revocation/outbox intent and cross-tenant denials. Local live browser workflows do not close all staging/provider acceptance. |
-| M2 | Finish linked/hosted repository behavior, provider permissions and signed webhook foundation against documented requirements. Existing partial implementation does not establish completion. | Team creates, clones, pushes and browses a hosted repository; removed members lose provider access; webhook identity/replay and credential handling tests pass. |
-| M3 | Verify durable jobs, atomic outbox/inbox, retry/DLQ, cancellation, locks and workspace limits end to end. | Duplicate delivery, worker restart, broker failure, timeout and cancellation leave consistent durable state and release resources. |
-| M4-M6 | Complete validation/parser corpus, scene/asset/graph/health interfaces, immutable revision output, incremental equivalence and comparison. | Versioned reproducible outputs, hostile input regression tests and measured incremental/full equivalence. |
-| M7-M8 | Complete optional Gemini advisory and protected Asset Vault after their dependencies pass. | Redaction and schema/degraded-mode tests; independent asset authorization, upload/quarantine/checksum and hydration evidence. |
-| M9 | Complete findings, notifications/activity, dashboard and report export. | A team resolves a finding across two revisions and exports an authorized report with provenance. |
-| M10 | Deploy the reviewed release, verify observability/alerts, performance, retention and encrypted backup/restore; run the complete demonstration workflow. | [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md), security/performance/recovery evidence and graduation acceptance all pass. |
+```text
+[M0: Foundation & Runtime] (Completed & Verified)
+         |
+         v
+[M1: Identity, Tenancy & Settings] (Completed & Verified)
+         |
+         v
+[M2: Hosted Git & Repository Foundation] (Completed & Verified — Real Forgejo 15 Acceptance Passed)
+         |
+         v
+[M3: Durable Worker & Jobs] (Completed & Verified — Retry/Cancel/Lease/DLQ Hardened)
+         |
+         v
+[M4–M6: Godot Validation, Parser, Graph, Health, Real Incremental & MinIO Diff] (Completed & Verified)
+         |
+         v
+[M7–M8: Gemini AI Advisory (Live & Degraded-Safe) & Live MinIO Asset Vault] (Completed & Verified)
+         |
+         v
+[M9: Finding Collaboration, Notifications, Dashboard & Async Worker Reports] (Completed & Verified)
+         |
+         v
+[M10: Observability, Retention, Live Demo Stack & Release Candidate Verification] (Completed for Local Release)
+```
 
-Reconciliation requirements remain normative in [SRS/03-functional/project.md](SRS/03-functional/project.md). Current source limitations recorded in [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) and threat `T-16` are unmet work, not permission to weaken the tenant revocation invariant. Provider integration must not start before the preceding milestone gates are satisfied.
+---
 
-For every slice, identify FR/AC IDs and actor permissions, implement API/UI/data/security behavior, add meaningful regression/acceptance tests, synchronize affected contracts and traceability, and run [QUALITY_GATES.md](QUALITY_GATES.md). Record verified evidence rather than estimating a completion percentage from file counts.
+## 2. Milestone Execution Summary
 
+| Milestone | Scope | Current Status | Verified Evidence |
+|---|---|---|---|
+| **M0** | Clean Architecture, `.NET 10 LTS`, Docker Compose, locked restores, CI gates. | **Completed & Verified** | `npm.cmd run verify` (0 warnings, 0 errors, 0 High/Critical CVEs) |
+| **M1** | Auth/sessions (`FR-01.*`), organizations (`FR-27`), projects (`FR-03`), RBAC, settings (`FR-17`). | **Completed & Verified** | 333 unit tests, 171 integration tests, 22 controlled E2E, 10 live E2E + 41 smoke assertions |
+| **M2** | Forgejo 15 hosted Git, linked HTTPS Git, browsing, signed webhooks, external reconciliation (`FR-27.2`). | **Completed & Verified** | `npm.cmd run test:m2:acceptance` (`RealForgejoTests`, 169 HTTP/Git/SSH assertions + 3/3 live Chromium) |
+| **M3** | Durable jobs, attempts/events timeline, cancel/retry (incl. reports), heartbeats, DLQ admin ops, SignalR hub. | **Completed & Verified** | `JobOperationsTests`, `ReportExportWorkerHandlerTests`, `M4ToM9IntegrationTests`, live Worker |
+| **M4–M6** | Godot validation gateway, deterministic parser, Tarjan graph, 5-category health engine, real Git-diff incremental Worker execution, MinIO-backed revision comparison, global search. | **Completed & Verified** | `GodotParserAndHealthEngineTests`, `IncrementalParserTests`, `M4ToM9IntegrationTests`, live `godforge-demo` (`mode=incremental, parsed=5, reused=11`), `test:demo:e2e` |
+| **M7** | Server-side Gemini advisory (`gemini-3.8-flash` default, transient 503 retry, evidence-path allow-list), secret redaction, policy gating, live & degraded-safe UI. | **Completed & Verified** | `GeminiAnalysisProviderTests`, `QueuedAiPolicyTests`, `test:workspace:live` (disabled baseline), live `godforge-demo` + `test:demo:e2e` |
+| **M8** | Live MinIO Asset Vault (`MinioObjectStorageService` SigV4), visibility scopes, role-filtered manifest validation, quarantine, authorized image preview, download audit. | **Completed & Verified** | `AssetVaultTests`, `M4ToM9IntegrationTests`, live MinIO persistence & `test:demo:e2e` PNG upload/preview/download |
+| **M9** | Finding collaboration workflow, notifications, intelligence dashboard with SVG trend chart, async Worker-rendered PDF 1.4 / JSON / CSV reports with dual-point permission revalidation. | **Completed & Verified** | `CollaborationAndReportsTests`, `ReportExportWorkerHandlerTests`, `M4ToM9IntegrationTests`, live `test:demo:e2e` PDF/JSON/CSV byte checks |
+| **M10** | `.NET Meter` metrics, `RetentionMaintenanceService` (`LegalHold`), Godot 4.3 fixtures, `godforge-demo` lifecycle & persistence verification, executive demo guide, visual QA. | **Completed (Local Release)** | `RELEASE_VERIFICATION.md`, `DEMO_GUIDE.md`, `artifacts/visual-qa/` |
 
-## Project management follow-up — 2026-10-30
+---
 
-Project browser workflows have real local acceptance. The [settings slice](M1_SETTINGS_POLICY_ACCEPTANCE_EVIDENCE.md) now implements typed/versioned own-user preferences, safe schema upgrade, authoritative AI policy resolution and single-profile selection. Before M2, close exact-snapshot remote CI/release evidence. Full AC-FR-17.4-01 remains dependent on M4–M6 immutable parser/rule/profile/input identity integration. Coordinate the FR-27.2 durable consumer with the M2 provider adapter; internal authorization does not establish external revocation. No unused reconciliation messages are emitted by settings changes.
+## 3. Post-Graduation / Future Operational Work
+
+1. Production cloud deployment (Kubernetes/managed PostgreSQL, managed S3/MinIO cluster with KMS, TLS termination, external secrets manager, managed Prometheus/Grafana).
+2. Optional MFA (`FR-01.6`) and external OAuth/SSO providers.
+3. Full pull-request review engine and multi-browser SignalR toast fan-out (explicitly deferred out of graduation scope).

@@ -6,6 +6,7 @@ using GodForge.Application.Common.Models;
 using GodForge.Application.Common.Models.Messages;
 using GodForge.Application.Common.Security;
 using GodForge.Application.Features.Settings;
+using GodForge.Domain.Common;
 using GodForge.Domain.Entities.Ops;
 using GodForge.Domain.Enums;
 using MediatR;
@@ -53,6 +54,9 @@ public sealed class TriggerRepositoryAnalysisCommandHandler : IRequestHandler<Tr
             return ApplicationError.Forbidden("SECURITY_FORBIDDEN", "You do not have permission to trigger repository analysis.");
         }
 
+        if (!OutputLocales.TryNormalize(request.OutputLocale, out var outputLocale))
+            return ApplicationError.Validation("UNSUPPORTED_OUTPUT_LOCALE", "Output locale must be one of: vi-VN, en-US.");
+
         if (request.IncludeAi && !await _policy.IsAllowedAsync(request.ProjectId, cancellationToken))
             return ApplicationError.Conflict("SETTINGS_POLICY_RESTRICTED", "AI advisory is disabled by current settings or policy.");
 
@@ -69,14 +73,15 @@ public sealed class TriggerRepositoryAnalysisCommandHandler : IRequestHandler<Tr
         // here would incorrectly suppress a new job after the remote branch advances. The unique
         // trigger key deduplicates RabbitMQ redelivery through JobId while allowing each manual
         // analysis request to discover the latest remote revision.
-        var triggerKey = $"manual:{repository.Id:N}:{Guid.NewGuid():N}";
+        var triggerKey = $"manual:{repository.Id:N}:{outputLocale}:{Guid.NewGuid():N}";
 
         var payload = JsonSerializer.Serialize(new
         {
             repositoryId = repository.Id,
             branch,
             analysisProfile = request.AnalysisProfile,
-            includeAi = request.IncludeAi
+            includeAi = request.IncludeAi,
+            outputLocale
         });
 
         var job = Job.Create(
@@ -105,6 +110,7 @@ public sealed class TriggerRepositoryAnalysisCommandHandler : IRequestHandler<Tr
             Branch = branch,
             AnalysisProfile = request.AnalysisProfile,
             IncludeAi = request.IncludeAi,
+            OutputLocale = outputLocale,
             CreatedAt = now
         };
 

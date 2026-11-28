@@ -1,20 +1,20 @@
 <template>
     <section id="capabilities" class="capabilities">
         <header class="capabilities__heading">
-            <span>WHAT GODFORGE REVEALS</span>
-            <h2>From project folder<br><em>to engineering system</em></h2>
-            <p>One visual language for structure, health and access — with every result tied back to a revision and evidence.</p>
+            <span>{{ $t('ui.whatGodforgeReveals') }}</span>
+            <h2>{{ $t('ui.fromProjectFolder') }}<br><em>{{ $t('ui.toEngineeringSystem') }}</em></h2>
+            <p>{{ $t('ui.oneVisualLanguageForStructureHealthAnd') }}</p>
         </header>
 
         <div class="bento">
             <article class="bento-card bento-card--graph">
                 <header class="bento-card__header">
-                    <div><span>01</span><small>PROJECT STRUCTURE</small></div>
-                    <b>Live dependency map</b>
+                    <div><span>01</span><small>{{ $t('ui.projectStructure') }}</small></div>
+                    <b>{{ $t('ui.liveDependencyMap') }}</b>
                 </header>
                 <div class="graph-copy">
-                    <h3>See how everything connects.</h3>
-                    <p>Move from a scene to every script, resource and asset it depends on.</p>
+                    <h3>{{ $t('ui.seeHowEverythingConnects') }}</h3>
+                    <p>{{ $t('ui.moveFromASceneToEveryScript') }}</p>
                 </div>
                 <div class="graph-visual" aria-hidden="true">
                     <div class="graph-visual__grid"></div>
@@ -23,54 +23,54 @@
                         <path d="M170 140h280" stroke="#3157f6" stroke-opacity=".18" stroke-dasharray="5 7" />
                         <defs><linearGradient id="cap-line" x1="310" y1="40" x2="310" y2="260"><stop stop-color="#3157f6"/><stop offset="1" stop-color="#9eaeff" stop-opacity=".45"/></linearGradient></defs>
                     </svg>
-                    <span class="graph-node graph-node--root"><i></i>World.tscn<small>root scene</small></span>
+                    <span class="graph-node graph-node--root"><i></i>World.tscn<small>{{ $t('ui.rootScene') }}</small></span>
                     <span class="graph-node graph-node--left">Player.gd<small>script</small></span>
                     <span class="graph-node graph-node--right">GameState<small>autoload</small></span>
                     <span class="graph-leaf graph-leaf--one">InputMap</span><span class="graph-leaf graph-leaf--two">player.glb</span><span class="graph-leaf graph-leaf--three">SaveData</span><span class="graph-leaf graph-leaf--four">HUD.tscn</span>
                     <div class="graph-pulse graph-pulse--one"></div><div class="graph-pulse graph-pulse--two"></div>
                 </div>
-                <footer class="bento-card__footer"><span><i></i> 12 nodes mapped</span><span>Depth 3</span><span>Revision 8e4a2d1</span></footer>
+                <footer class="bento-card__footer"><span><i></i> {{ $t('ui.12NodesMapped') }}</span><span>{{ $t('ui.depth3') }}</span><span>{{ $t('ui.revision8e4a2d1') }}</span></footer>
             </article>
 
             <article class="bento-card bento-card--health">
                 <header class="bento-card__header">
-                    <div><span>02</span><small>PROJECT HEALTH</small></div>
-                    <b>Evidence bound</b>
+                    <div><span>02</span><small>{{ $t('ui.projectHealth') }}</small></div>
+                    <b>{{ $t('ui.evidenceBound') }}</b>
                 </header>
-                <div class="health-copy"><h3>Know what needs attention.</h3><p>Reproducible rules turn project state into clear, prioritized action.</p></div>
+                <div class="health-copy"><h3>{{ $t('ui.knowWhatNeedsAttention') }}</h3><p>{{ $t('ui.reproducibleRulesTurnProjectStateIntoClear') }}</p></div>
                 <div class="health-ring" aria-hidden="true">
                     <svg viewBox="0 0 180 180">
                         <circle cx="90" cy="90" r="70" pathLength="100" />
                         <circle class="health-ring__value" cx="90" cy="90" r="70" pathLength="100" />
                     </svg>
-                    <div><strong>92</strong><span>EXCELLENT</span></div>
+                    <div><strong>92</strong><span>{{ $t('ui.excellent') }}</span></div>
                 </div>
                 <dl class="health-stats">
-                    <div><dt><i class="health-dot health-dot--safe"></i>Critical</dt><dd>0</dd></div>
-                    <div><dt><i class="health-dot health-dot--warn"></i>Warnings</dt><dd>3</dd></div>
-                    <div><dt><i class="health-dot health-dot--info"></i>Evidence</dt><dd>18</dd></div>
+                    <div><dt><i class="health-dot health-dot--safe"></i>{{ $t('ui.critical') }}</dt><dd>0</dd></div>
+                    <div><dt><i class="health-dot health-dot--warn"></i>{{ $t('ui.warnings') }}</dt><dd>3</dd></div>
+                    <div><dt><i class="health-dot health-dot--info"></i>{{ $t('ui.evidence') }}</dt><dd>18</dd></div>
                 </dl>
             </article>
 
             <article class="bento-card bento-card--access">
                 <div class="access-copy">
                     <header class="bento-card__header">
-                        <div><span>03</span><small>CONTROLLED COLLABORATION</small></div>
+                        <div><span>03</span><small>{{ $t('ui.controlledCollaboration') }}</small></div>
                     </header>
-                    <h3>Share the project.<br>Protect what matters.</h3>
-                    <p>Keep source collaboration and commercial asset visibility under independent, project-scoped policies.</p>
-                    <span class="access-copy__pill"><i></i> Least-privilege access</span>
+                    <h3>{{ $t('ui.shareTheProject') }}<br>{{ $t('ui.protectWhatMatters') }}</h3>
+                    <p>{{ $t('ui.keepSourceCollaborationAndCommercialAssetVisibility') }}</p>
+                    <span class="access-copy__pill"><i></i> {{ $t('ui.leastPrivilegeAccess') }}</span>
                 </div>
                 <div class="access-stack" aria-hidden="true">
-                    <div class="access-layer access-layer--source"><span>01</span><b>Git source</b><small>Team visible</small></div>
-                    <div class="access-layer access-layer--analysis"><span>02</span><b>Project intelligence</b><small>Role scoped</small></div>
-                    <div class="access-layer access-layer--asset"><span>03</span><b>Protected assets</b><small>Policy controlled</small><i>LOCKED</i></div>
+                    <div class="access-layer access-layer--source"><span>01</span><b>{{ $t('ui.gitSource') }}</b><small>{{ $t('ui.teamVisible') }}</small></div>
+                    <div class="access-layer access-layer--analysis"><span>02</span><b>{{ $t('ui.projectIntelligence') }}</b><small>{{ $t('ui.roleScoped') }}</small></div>
+                    <div class="access-layer access-layer--asset"><span>03</span><b>{{ $t('ui.protectedAssets') }}</b><small>{{ $t('ui.policyControlled') }}</small><i>{{ $t('ui.locked') }}</i></div>
                 </div>
                 <div class="access-policy">
-                    <span>POLICY CHECK</span>
-                    <div><b>Project member</b><i>Allowed</i></div>
-                    <div><b>Organization admin</b><i class="denied">No implicit access</i></div>
-                    <div><b>Asset owner</b><i>Allowed</i></div>
+                    <span>{{ $t('ui.policyCheck') }}</span>
+                    <div><b>{{ $t('ui.projectMember') }}</b><i>{{ $t('ui.allowed') }}</i></div>
+                    <div><b>{{ $t('ui.organizationAdmin') }}</b><i class="denied">{{ $t('ui.noImplicitAccess') }}</i></div>
+                    <div><b>{{ $t('ui.assetOwner') }}</b><i>{{ $t('ui.allowed') }}</i></div>
                 </div>
             </article>
         </div>

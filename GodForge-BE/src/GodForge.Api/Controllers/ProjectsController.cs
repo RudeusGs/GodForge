@@ -188,9 +188,11 @@ public sealed class ProjectsController : BaseApiController
         Guid projectId,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 20,
+        [FromQuery] string? status = null,
+        [FromQuery] string? type = null,
         CancellationToken cancellationToken = default)
     {
-        var query = new GetProjectJobsQuery(projectId, ActorId, page, pageSize);
+        var query = new GetProjectJobsQuery(projectId, ActorId, page, pageSize, status, type);
         Result<PagedResult<GodForge.Application.Features.Jobs.DTOs.JobDto>> result =
             await _mediator.Send(query, cancellationToken);
         return HandleResult(result);

@@ -8,4 +8,6 @@ public record GetProjectJobsQuery(
     Guid ProjectId,
     Guid ActorId,
     int Page,
-    int PageSize) : IRequest<Result<PagedResult<JobDto>>>;
+    int PageSize,
+    string? Status = null,
+    string? Type = null) : IRequest<Result<PagedResult<JobDto>>>;

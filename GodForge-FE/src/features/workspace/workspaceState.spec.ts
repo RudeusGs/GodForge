@@ -39,7 +39,16 @@ describe('workspace server state', () => {
         expect(resource.data.value).toBe('fresh'); expect(resource.error.value).toBe('');
         scope.stop();
     });
-    it.each([[404, '', 'unavailable'], [403, '', 'permission'], [409, 'CONCURRENCY_CONFLICT', 'changed'], [409, 'PROJECT_NAME_EXISTS', 'slug'], [400, 'VALIDATION_ERROR', 'Check'], [503, '', 'retry']])('maps %s %s safely', (status, code, expected) => {
+    it.each([
+        [404, '', 'unavailable'],
+        [403, '', 'permission'],
+        [409, 'CONCURRENCY_CONFLICT', 'changed'],
+        [409, 'PROJECT_NAME_EXISTS', 'slug'],
+        [409, 'FORGEJO_NOT_CONFIGURED', 'Forgejo'],
+        [409, 'REPOSITORY_ALREADY_CONNECTED', 'already connected'],
+        [400, 'VALIDATION_ERROR', 'Check'],
+        [503, '', 'retry'],
+    ])('maps %s %s safely', (status, code, expected) => {
         expect(workspaceError(apiError(Number(status), String(code)))).toContain(expected);
     });
     it('uses only active organization administration roles for create affordances', () => {

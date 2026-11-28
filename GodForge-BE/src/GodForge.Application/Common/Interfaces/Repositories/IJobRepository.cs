@@ -13,4 +13,8 @@ public interface IJobRepository
     Task AddAsync(Job job, CancellationToken cancellationToken = default);
     Task<Job?> GetByIdempotencyKeyAsync(Guid projectId, JobType type, string idempotencyKey, CancellationToken cancellationToken = default);
     Task<PagedResult<Job>> GetProjectJobsAsync(Guid projectId, int page, int pageSize, CancellationToken cancellationToken = default);
+    Task<bool> HasActiveHostedProvisionJobAsync(Guid repositoryId, DateTimeOffset staleBefore, CancellationToken cancellationToken = default)
+        => Task.FromResult(false);
+    Task CancelHostedProvisionJobsAsync(Guid repositoryId, DateTimeOffset now, CancellationToken cancellationToken = default)
+        => Task.CompletedTask;
 }

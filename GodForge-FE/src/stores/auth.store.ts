@@ -1,3 +1,4 @@
+import { i18n as messageCatalog } from '@/i18n';
 import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
 import axios from 'axios';
@@ -15,7 +16,7 @@ export class RegistrationCompletedLoginFailedError extends Error {
     public readonly email: string;
 
     constructor(email: string, options?: ErrorOptions) {
-        super('The account was created, but automatic sign-in failed.', options);
+        super(messageCatalog.global.t('feedback.theAccountWasCreatedButAutomaticSign'), options);
         this.email = email;
         this.name = 'RegistrationCompletedLoginFailedError';
     }
@@ -82,7 +83,7 @@ export const useAuthStore = defineStore('auth', () => {
                     }
                     initialized.value = true;
                 } else {
-                    initializationError.value = error instanceof Error ? error : new Error('Unable to verify session.');
+                    initializationError.value = error instanceof Error ? error : new Error(messageCatalog.global.t('feedback.unableToVerifySession'));
                 }
             } finally {
                 initializationPromise = null;
@@ -119,7 +120,7 @@ export const useAuthStore = defineStore('auth', () => {
             await authApi.logout();
         } catch (error) {
             reason = 'logout-incomplete';
-            throw new Error('Logout incomplete: The server could not be reached to securely revoke your session.', { cause: error });
+            throw new Error(messageCatalog.global.t('feedback.logoutIncompleteTheServerCouldNotBe'), { cause: error });
         } finally {
             clearAuthData();
             initialized.value = true;
@@ -160,7 +161,7 @@ export function getBrowserDeviceLabel(userAgent = typeof navigator === 'undefine
         : /Firefox\//.test(userAgent) ? 'Firefox'
             : /Chrome\//.test(userAgent) ? 'Chrome'
                 : /Safari\//.test(userAgent) ? 'Safari'
-                    : 'Web browser';
+                    : messageCatalog.global.t('feedback.webBrowser');
     const platform = /iPhone|iPad/.test(userAgent) ? (/iPhone/.test(userAgent) ? 'iPhone' : 'iPad')
         : /Windows/.test(userAgent) ? 'Windows'
             : /Android/.test(userAgent) ? 'Android'

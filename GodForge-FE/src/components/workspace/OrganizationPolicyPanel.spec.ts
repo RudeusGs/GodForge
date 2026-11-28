@@ -66,10 +66,14 @@ it('shows forbidden separately and requires an authorized reload before another 
     expect(wrapper.text()).toContain('permission'); expect(wrapper.text()).not.toContain('changed by another administrator');
     await wrapper.get('form').trigger('submit'); expect(settingsApi.updatePolicy).toHaveBeenCalledTimes(1); wrapper.unmount();
 });
-it.each([[400, 'VALIDATION_ERROR'], [409, 'SETTINGS_POLICY_RESTRICTED']])('preserves edits and the safe rejection message for %s %s', async (status, code) => {
+it.each([
+    [400, 'VALIDATION_ERROR', 'Check the entered details'],
+    [409, 'SETTINGS_POLICY_RESTRICTED', 'restricted by current platform or organization policy'],
+])('preserves edits and shows localized rejection message for %s %s', async (status, code, expected) => {
     const wrapper = await edited(); vi.mocked(settingsApi.updatePolicy).mockRejectedValueOnce(failure(status, code));
     await wrapper.get('form').trigger('submit'); await flushPromises();
-    expect(wrapper.text()).toContain('Policy value rejected.'); expect(wrapper.get('input').element.checked).toBe(false);
+    expect(wrapper.text()).toContain(expected); expect(wrapper.text()).not.toContain(code);
+    expect(wrapper.get('input').element.checked).toBe(false);
     expect(settingsApi.getPolicy).toHaveBeenCalledTimes(1); wrapper.unmount();
 });
 it('handles a rejected request with an empty error body without throwing or losing edits', async () => {

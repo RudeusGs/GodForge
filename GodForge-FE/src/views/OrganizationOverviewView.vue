@@ -1,159 +1,123 @@
 <script setup lang="ts">
-import { computed, watch } from 'vue';
-import { useRoute } from 'vue-router';
-import { organizationsApi } from '@/api/workspace/organizations.api';
-import {
-    canInviteMembers,
-    canManageOrganization,
-    useResource,
-} from '@/features/workspace/workspaceState';
-import OrganizationSectionNav from '@/components/workspace/OrganizationSectionNav.vue';
+import { computed, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+import { useI18n } from 'vue-i18n';
+import { projectsApi } from '@/api/workspace/projects.api';
+import type { ProjectInput } from '@/api/workspace/workspace.models';
+import { canCreateProject, useResource } from '@/features/workspace/workspaceState';
+import { useWorkspaceContext } from '@/features/workspace/context';
+import { formatRoleLabel, formatStatusLabel } from '@/i18n/labels';
 import ResourceState from '@/components/workspace/ResourceState.vue';
+import PageControls from '@/components/workspace/PageControls.vue';
+import CreateWorkspaceForm from '@/features/workspace/CreateWorkspaceForm.vue';
+import GfBadge from '@/components/ui/GfBadge.vue';
+import GfEmptyState from '@/components/ui/GfEmptyState.vue';
 
+const { t, locale } = useI18n();
 const route = useRoute();
+const router = useRouter();
+const context = useWorkspaceContext();
 const id = computed(() => String(route.params.organizationId));
+const page = ref(1);
+const creating = ref(false);
 
-const { data, loading, error, load } = useResource(async () => {
-    const response = await organizationsApi.get(id.value);
-    return response.data;
-});
+const org = useResource(() => context.organization.get(id.value));
+const projects = useResource(() => projectsApi.list(id.value, page.value));
 
-watch(id, load, { immediate: true });
+watch(id, () => {
+    creating.value = false;
+    page.value = 1;
+    void org.load();
+}, { immediate: true });
 
-const formatDate = (value: string) =>
-    new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(value));
+watch([id, page], projects.load, { immediate: true });
+
+async function create(input: ProjectInput, key: string) {
+    const organizationId = id.value;
+    const result = await projectsApi.create(organizationId, input, key);
+    if (organizationId === id.value) {
+        await router.push({ name: 'projectDetail', params: { organizationId, projectId: result.data.id } });
+    }
+}
 </script>
 
 <template>
-    <ResourceState :loading="loading" :error="error" @retry="load">
-        <template v-if="data">
-            <div class="mb-6">
-                <p class="text-sm text-cyan-400">{{ data.name }} / {{ data.slug }}</p>
-                <h1 class="mt-2 text-3xl font-semibold">{{ data.name }}</h1>
-                <p class="mt-3 text-sm text-slate-400">{{ data.currentUserRole }} · {{ data.status }}</p>
-            </div>
-
-            <OrganizationSectionNav :organization="data" />
+    <ResourceState :loading="org.loading.value" :error="org.error.value" @retry="org.load">
+        <template v-if="org.data.value">
+            <header class="mb-6 flex flex-wrap items-start justify-between gap-4">
+                <div>
+                    <p class="font-mono text-xs text-[var(--gf-brand)]">{{ org.data.value.data.slug }}</p>
+                    <div class="mt-1 flex flex-wrap items-center gap-2.5">
+                        <h1 class="text-2xl font-bold tracking-tight sm:text-3xl">{{ org.data.value.data.name }}</h1>
+                        <GfBadge :tone="org.data.value.data.status === 'active' ? 'success' : 'warning'" dot>
+                            <span class="inline-block first-letter:uppercase">{{ locale === 'vi-VN' ? formatStatusLabel(org.data.value.data.status) : org.data.value.data.status }}</span>
+                        </GfBadge>
+                    </div>
+                    <p class="mt-1.5 text-sm text-[var(--gf-text-secondary)]">
+                        {{ formatRoleLabel(org.data.value.data.currentUserRole) }} · {{ t('feedback.orgOverviewSubtitle') }}
+                    </p>
+                </div>
+                <button
+                    v-if="canCreateProject(org.data.value.data.currentUserRole, org.data.value.data.status)"
+                    type="button"
+                    class="gf-btn-primary"
+                    :aria-expanded="creating"
+                    @click="creating = !creating"
+                >
+                    <i class="bi" :class="creating ? 'bi-x-lg' : 'bi-plus-lg'" aria-hidden="true" />
+                    <span>{{ t(creating ? 'common.actions.close' : 'common.shell.createProject') }}</span>
+                </button>
+            </header>
 
             <div
-                v-if="data.status === 'deleting'"
+                v-if="org.data.value.data.status === 'deleting'"
                 role="status"
-                class="workspace-panel mb-6 border-amber-500/40 bg-amber-950/20 text-amber-200"
+                class="mb-6 flex items-center gap-3 rounded-xl border border-[var(--gf-warning)]/40 bg-[var(--gf-warning-soft)] px-4 py-3 text-sm text-[var(--gf-warning)]"
             >
-                <p class="font-semibold">Deletion requested</p>
-                <p class="mt-1 text-sm text-amber-200/80">
-                    This organization is in the retained <code>deleting</code> lifecycle state and is read-only.
-                </p>
+                <i class="bi bi-exclamation-triangle" aria-hidden="true" />
+                <span>{{ t('common.shell.deleted') }} ({{ locale === 'vi-VN' ? formatStatusLabel(org.data.value.data.status) : org.data.value.data.status }})</span>
             </div>
 
-            <section class="workspace-panel mb-6" aria-label="Organization details">
-                <h2 class="text-lg font-semibold">Organization overview</h2>
-                <dl class="mt-4 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-                    <div>
-                        <dt class="text-sm text-slate-400">Organization name</dt>
-                        <dd class="mt-1 font-medium">{{ data.name }}</dd>
-                    </div>
-                    <div>
-                        <dt class="text-sm text-slate-400">Slug</dt>
-                        <dd class="mt-1 break-all font-mono text-sm">{{ data.slug }}</dd>
-                    </div>
-                    <div>
-                        <dt class="text-sm text-slate-400">Your organization role</dt>
-                        <dd class="mt-1">{{ data.currentUserRole }}</dd>
-                    </div>
-                    <div>
-                        <dt class="text-sm text-slate-400">Lifecycle status</dt>
-                        <dd class="mt-1">{{ data.status }}</dd>
-                    </div>
-                    <div>
-                        <dt class="text-sm text-slate-400">Created</dt>
-                        <dd class="mt-1">{{ formatDate(data.createdAt) }}</dd>
-                    </div>
-                    <div>
-                        <dt class="text-sm text-slate-400">Updated</dt>
-                        <dd class="mt-1">{{ formatDate(data.updatedAt) }}</dd>
-                    </div>
-                    <div>
-                        <dt class="text-sm text-slate-400">Metadata version</dt>
-                        <dd class="mt-1">{{ data.version }}</dd>
-                    </div>
-                </dl>
-            </section>
+            <CreateWorkspaceForm v-if="creating" kind="project" :submit="create" class="mb-6" />
 
-            <section aria-label="Organization workspace sections" class="grid gap-4 sm:grid-cols-2">
-                <div class="workspace-panel flex flex-col justify-between">
-                    <div>
-                        <h2 class="text-lg font-semibold">Projects</h2>
-                        <p class="mt-2 text-sm text-slate-400">
-                            Browse your assigned projects or manage the organization project catalog.
-                        </p>
-                    </div>
-                    <div class="mt-4">
-                        <router-link
-                            class="workspace-button inline-block text-cyan-300"
-                            :to="{ name: 'organizationProjects', params: { organizationId: data.id } }"
-                        >
-                            Open projects
-                        </router-link>
-                    </div>
+            <section>
+                <div class="mb-3 flex items-center justify-between gap-2">
+                    <h2 class="text-base font-semibold text-[var(--gf-text)]">{{ t('common.nav.projects') }}</h2>
+                    <router-link
+                        class="text-xs font-medium text-[var(--gf-brand)] hover:underline"
+                        :to="{ name: 'organizationProjects', params: { organizationId: id } }"
+                    >
+                        {{ t('common.actions.viewAll') }} →
+                    </router-link>
                 </div>
-
-                <div class="workspace-panel flex flex-col justify-between">
-                    <div>
-                        <h2 class="text-lg font-semibold">Members</h2>
-                        <p class="mt-2 text-sm text-slate-400">
-                            View organization members, filter by role or status, and manage membership access.
-                        </p>
-                    </div>
-                    <div class="mt-4">
-                        <router-link
-                            class="workspace-button inline-block text-cyan-300"
-                            :to="{ name: 'organizationMembers', params: { organizationId: data.id } }"
-                        >
-                            Open members
-                        </router-link>
-                    </div>
-                </div>
-
-                <div
-                    v-if="canInviteMembers(data.currentUserRole, data.status)"
-                    class="workspace-panel flex flex-col justify-between"
-                >
-                    <div>
-                        <h2 class="text-lg font-semibold">Invitations</h2>
-                        <p class="mt-2 text-sm text-slate-400">
-                            Invite collaborators by email, track pending invitations, or revoke active links.
-                        </p>
-                    </div>
-                    <div class="mt-4">
-                        <router-link
-                            class="workspace-button inline-block text-cyan-300"
-                            :to="{ name: 'organizationInvitations', params: { organizationId: data.id } }"
-                        >
-                            Manage invitations
-                        </router-link>
-                    </div>
-                </div>
-
-                <div
-                    v-if="canManageOrganization(data.currentUserRole, data.status)"
-                    class="workspace-panel flex flex-col justify-between"
-                >
-                    <div>
-                        <h2 class="text-lg font-semibold">Settings</h2>
-                        <p class="mt-2 text-sm text-slate-400">
-                            Update organization profile, transfer ownership, or manage lifecycle status.
-                        </p>
-                    </div>
-                    <div class="mt-4">
-                        <router-link
-                            class="workspace-button inline-block text-cyan-300"
-                            :to="{ name: 'organizationSettings', params: { organizationId: data.id } }"
-                        >
-                            Open settings
-                        </router-link>
-                    </div>
-                </div>
+                <ResourceState :loading="projects.loading.value" :error="projects.error.value" @retry="projects.load">
+                    <ul v-if="projects.data.value?.data.length" class="grid gap-4 md:grid-cols-2">
+                        <li v-for="p in projects.data.value.data" :key="p.id" class="gf-card p-5 transition hover:border-[var(--gf-brand)]">
+                            <div class="flex items-start justify-between gap-3">
+                                <router-link
+                                    class="truncate text-base font-semibold text-[var(--gf-brand)] hover:underline"
+                                    :to="{ name: 'projectDetail', params: { organizationId: id, projectId: p.id } }"
+                                >
+                                    {{ p.name }}
+                                </router-link>
+                                <GfBadge :tone="p.status === 'active' ? 'success' : 'warning'" dot>
+                                    {{ formatStatusLabel(p.status) }}
+                                </GfBadge>
+                            </div>
+                            <p class="mt-1 font-mono text-xs text-[var(--gf-text-muted)]">{{ p.slug }}</p>
+                            <div class="mt-3 flex flex-wrap items-center gap-2 text-xs text-[var(--gf-text-secondary)]">
+                                <GfBadge tone="neutral">{{ formatRoleLabel(p.currentUserRole) }}</GfBadge>
+                            </div>
+                        </li>
+                    </ul>
+                    <GfEmptyState
+                        v-else
+                        :title="t('feedback.noProjectsYet')"
+                        :description="t('common.shell.noProjects')"
+                        icon="bi-folder2"
+                    />
+                    <PageControls v-if="projects.data.value" :page="page" :total="projects.data.value.meta.totalCount" @change="page = $event" />
+                </ResourceState>
             </section>
         </template>
     </ResourceState>

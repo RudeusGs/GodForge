@@ -12,7 +12,7 @@ const router = useRouter();
 let themeGeneration = 0;
 watch(() => authStore.user?.id, async userId => {
     const current = ++themeGeneration;
-    applyTheme('dark');
+    applyTheme('light');
     const initialRevision = themeRevision;
     if (!userId) return;
     try {
@@ -33,7 +33,7 @@ watch([() => authStore.isAuthenticated, () => authStore.initialized], ([authenti
     <router-view v-slot="{ Component }">
         <Transition name="app-ready" mode="out-in">
             <AppLoading v-if="isBootstrapping" key="loading" />
-            <component :is="Component" v-else :key="route.path" />
+            <component :is="Component" v-else :key="route.meta.requiresAuth ? `auth:${authStore.user?.id ?? ''}` : String(route.name ?? route.path)" />
         </Transition>
     </router-view>
 </template>

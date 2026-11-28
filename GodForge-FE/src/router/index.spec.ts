@@ -26,9 +26,17 @@ describe('authentication routes', () => {
         vi.mocked(useAuthStore).mockReturnValue(mockAuthStore as unknown as ReturnType<typeof useAuthStore>);
     });
 
-    it('allows reset-password while a user is already authenticated', () => {
+    it('allows reset-password while a user is already authenticated', async () => {
         const route = router.getRoutes().find(candidate => candidate.name === 'resetPassword');
         expect(route?.meta.requiresGuest).not.toBe(true);
+        mockAuthStore.isAuthenticated = true;
+        await router.push('/reset-password');
+        expect(router.currentRoute.value.name).toBe('resetPassword');
+    });
+
+    it('resolves unknown paths to the notFound catch-all route', async () => {
+        await router.push('/this-route-does-not-exist');
+        expect(router.currentRoute.value.name).toBe('notFound');
     });
 
     it('accepts only internal return targets', () => {

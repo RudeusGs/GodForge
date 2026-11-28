@@ -16,6 +16,7 @@ public sealed class RegisterCommandHandler : IRequestHandler<RegisterCommand, Re
     private readonly IAuditWriter _auditWriter;
     private readonly IClock _clock;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly IAutomaticGitIdentityEnqueuer? _gitIdentityEnqueuer;
 
     public RegisterCommandHandler(
         IUserRepository users,
@@ -24,7 +25,8 @@ public sealed class RegisterCommandHandler : IRequestHandler<RegisterCommand, Re
         IPasswordHasher passwordHasher,
         IAuditWriter auditWriter,
         IClock clock,
-        IUnitOfWork unitOfWork)
+        IUnitOfWork unitOfWork,
+        IAutomaticGitIdentityEnqueuer? gitIdentityEnqueuer = null)
     {
         _users = users;
         _challenges = challenges;
@@ -33,6 +35,7 @@ public sealed class RegisterCommandHandler : IRequestHandler<RegisterCommand, Re
         _auditWriter = auditWriter;
         _clock = clock;
         _unitOfWork = unitOfWork;
+        _gitIdentityEnqueuer = gitIdentityEnqueuer;
     }
 
     public async Task<Result<UserDto>> Handle(RegisterCommand request, CancellationToken cancellationToken)
@@ -74,6 +77,15 @@ public sealed class RegisterCommandHandler : IRequestHandler<RegisterCommand, Re
         user.MarkEmailVerified(now);
         challenge.Consume(now);
         await _users.AddAsync(user, cancellationToken);
+        if (_gitIdentityEnqueuer is not null)
+        {
+            await _gitIdentityEnqueuer.EnqueueForNewUserAsync(
+                user.Id,
+                user.DisplayName,
+                Guid.NewGuid().ToString("N"),
+                now,
+                cancellationToken);
+        }
         await _auditWriter.WriteSecurityAsync(user.Id, "auth.registration_completed", "informational", null, cancellationToken);
         try
         {

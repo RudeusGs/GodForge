@@ -29,6 +29,7 @@ public sealed class RepositoryAnalysisPipelineHandler
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IClock _clock;
     private readonly ILogger<RepositoryAnalysisPipelineHandler> _logger;
+    private readonly IJobOperationsStore? _operations;
 
     public RepositoryAnalysisPipelineHandler(
         IJobRepository jobs,
@@ -40,7 +41,8 @@ public sealed class RepositoryAnalysisPipelineHandler
         IUnitOfWork unitOfWork,
         IServiceScopeFactory scopeFactory,
         IClock clock,
-        ILogger<RepositoryAnalysisPipelineHandler> logger)
+        ILogger<RepositoryAnalysisPipelineHandler> logger,
+        IJobOperationsStore? operations = null)
     {
         _jobs = jobs;
         _repositories = repositories;
@@ -52,6 +54,7 @@ public sealed class RepositoryAnalysisPipelineHandler
         _scopeFactory = scopeFactory;
         _clock = clock;
         _logger = logger;
+        _operations = operations;
     }
 
     public async Task<JobExecutionResult> HandleAsync(
@@ -100,6 +103,11 @@ public sealed class RepositoryAnalysisPipelineHandler
             }
 
             repository.MarkSyncStarted(repository.Id.ToString("N"), _clock.UtcNow);
+            if (_operations is not null)
+            {
+                await _operations.AddAttemptAsync(JobAttempt.Create(job.Id, claimedAttempt, "GodForge.Worker", Environment.MachineName, _clock.UtcNow), executionToken);
+                await _operations.AddEventAsync(JobEvent.Create(job.Id, "stage_sync_and_validate", 10, "Synchronizing repository and running Godot validation.", null, _clock.UtcNow), executionToken);
+            }
             await _unitOfWork.SaveChangesAsync(executionToken);
 
             var deterministicResult = await _deterministicStage.ExecuteAsync(
@@ -107,6 +115,9 @@ public sealed class RepositoryAnalysisPipelineHandler
                 message,
                 (progress, token) => ReportProgressAsync(job, progress, token),
                 executionToken);
+
+            if (_operations is not null)
+                await _operations.AddEventAsync(JobEvent.Create(job.Id, "stage_parse_and_persist", 60, "Persisting parsed metadata, dependency graph, and deterministic health report.", null, _clock.UtcNow), executionToken);
 
             var analysisRun = await _persistenceStage.StageAsync(
                 message,
@@ -116,6 +127,8 @@ public sealed class RepositoryAnalysisPipelineHandler
                 executionToken);
 
             await ReportProgressAsync(job, 85, executionToken);
+            if (_operations is not null)
+                await _operations.AddEventAsync(JobEvent.Create(job.Id, "stage_ai_advisory", 85, "Running optional AI advisory stage.", null, _clock.UtcNow), executionToken);
             var aiResult = await _aiStage.StageAsync(
                 message,
                 repository,
@@ -145,6 +158,7 @@ public sealed class RepositoryAnalysisPipelineHandler
                 ai = new
                 {
                     status = EnumText.ToSnakeCase(aiResult.Status),
+                    outputLocale = aiResult.OutputLocale,
                     summary = aiResult.Summary,
                     findingCount = aiResult.FindingCount,
                     errorCode = aiResult.ErrorCode
@@ -153,6 +167,8 @@ public sealed class RepositoryAnalysisPipelineHandler
 
             analysisRun.MarkAsCompleted(_clock.UtcNow);
             job.MarkCompleted(result, _clock.UtcNow);
+            if (_operations is not null)
+                await _operations.AddEventAsync(JobEvent.Create(job.Id, "job_completed", 100, "Repository analysis completed.", null, _clock.UtcNow), executionToken);
             await _unitOfWork.SaveChangesAsync(executionToken);
             return JobExecutionResult.Completed();
         }

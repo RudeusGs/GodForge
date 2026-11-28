@@ -11,7 +11,7 @@ using Microsoft.Extensions.Options;
 
 namespace GodForge.Infrastructure.Git;
 
-public sealed class GitWorkspaceService : IRepositoryWorkspaceService
+public sealed partial class GitWorkspaceService : IRepositoryWorkspaceService, ILinkedRepositoryBrowser
 {
     private static readonly Dictionary<Guid, RepositoryLockEntry> RepositoryLocks = new();
     private static readonly object RepositoryLocksSync = new();
@@ -31,15 +31,20 @@ public sealed class GitWorkspaceService : IRepositoryWorkspaceService
     private readonly RepositoryProcessingSettings _settings;
     private readonly IRepositoryLockProvider _repositoryLockProvider;
     private readonly ILogger<GitWorkspaceService> _logger;
+    private readonly ForgejoSettings? _forgejoSettings;
+
+    private sealed record GitExecutionContext(bool AllowHttp, string? AuthHeader);
 
     public GitWorkspaceService(
         IOptions<RepositoryProcessingSettings> settings,
         IRepositoryLockProvider repositoryLockProvider,
-        ILogger<GitWorkspaceService> logger)
+        ILogger<GitWorkspaceService> logger,
+        IOptions<ForgejoSettings>? forgejoSettings = null)
     {
         _settings = settings.Value;
         _repositoryLockProvider = repositoryLockProvider;
         _logger = logger;
+        _forgejoSettings = forgejoSettings?.Value;
     }
 
     public async Task<WorkspaceSyncResult> SyncAsync(
@@ -62,7 +67,37 @@ public sealed class GitWorkspaceService : IRepositoryWorkspaceService
                 repositoryId,
                 TimeSpan.FromSeconds(_settings.GitCommandTimeoutSeconds),
                 cancellationToken);
-            return await SyncCoreAsync(repositoryId, remoteUrl, branch, cancellationToken);
+            return await SyncCoreAsync(repositoryId, remoteUrl, branch, isHostedForgejo: false, cancellationToken);
+        }
+        finally
+        {
+            if (lockTaken)
+                gate.Semaphore.Release();
+            ReturnRepositoryLock(repositoryId, gate);
+        }
+    }
+
+    public async Task<WorkspaceSyncResult> SyncHostedAsync(
+        Guid repositoryId,
+        string cloneUrl,
+        string branch,
+        CancellationToken cancellationToken = default)
+    {
+        var internalCloneUrl = ResolveHostedCloneUrl(cloneUrl);
+        ValidateBranch(branch);
+
+        var gate = RentRepositoryLock(repositoryId);
+        var lockTaken = false;
+        try
+        {
+            await gate.Semaphore.WaitAsync(cancellationToken);
+            lockTaken = true;
+
+            await using var distributedLock = await _repositoryLockProvider.AcquireAsync(
+                repositoryId,
+                TimeSpan.FromSeconds(_settings.GitCommandTimeoutSeconds),
+                cancellationToken);
+            return await SyncCoreAsync(repositoryId, internalCloneUrl, branch, isHostedForgejo: true, cancellationToken);
         }
         finally
         {
@@ -112,6 +147,7 @@ public sealed class GitWorkspaceService : IRepositoryWorkspaceService
         Guid repositoryId,
         string remoteUrl,
         string branch,
+        bool isHostedForgejo,
         CancellationToken cancellationToken)
     {
         var workspaceRoot = Path.GetFullPath(_settings.WorkspaceRoot);
@@ -119,8 +155,15 @@ public sealed class GitWorkspaceService : IRepositoryWorkspaceService
         var workspacePath = Path.GetFullPath(Path.Combine(workspaceRoot, repositoryId.ToString("N")));
         EnsureChildPath(workspaceRoot, workspacePath);
 
+        var gitContext = isHostedForgejo
+            ? new GitExecutionContext(
+                AllowHttp: _forgejoSettings?.AllowLocalHttp == true,
+                AuthHeader: string.IsNullOrWhiteSpace(_forgejoSettings?.ApiToken) ? null : $"Authorization: token {_forgejoSettings.ApiToken}")
+            : null;
+
         var gitDirectory = Path.Combine(workspacePath, ".git");
         var isNewWorkspace = !Directory.Exists(gitDirectory);
+        string? previousCommitSha = null;
         try
         {
             if (isNewWorkspace)
@@ -128,45 +171,67 @@ public sealed class GitWorkspaceService : IRepositoryWorkspaceService
                 if (Directory.Exists(workspacePath))
                     Directory.Delete(workspacePath, recursive: true);
 
-                var remote = await ValidateRemoteUrlAsync(remoteUrl, cancellationToken);
-                await RunGitAsync(
-                    BuildNetworkArguments(remote,
+                var remote = isHostedForgejo
+                    ? await ValidateHostedRemoteUrlAsync(remoteUrl, cancellationToken)
+                    : await ValidateRemoteUrlAsync(remoteUrl, cancellationToken);
+                var cloneArgs = isHostedForgejo
+                    ? BuildNetworkArguments(remote,
+                        "clone", "--no-tags", "--single-branch", "--depth", "50",
+                        "--no-checkout", "--branch", branch, "--", remoteUrl, workspacePath)
+                    : BuildNetworkArguments(remote,
                         "clone", "--no-tags", "--single-branch", "--depth", "1",
                         "--filter=blob:none", "--no-checkout",
-                        "--branch", branch, "--", remoteUrl, workspacePath),
-                    cancellationToken,
-                    workspacePath);
+                        "--branch", branch, "--", remoteUrl, workspacePath);
+                await RunGitAsync(cloneArgs, cancellationToken, workspacePath, gitContext);
                 await EnsureRemoteTreeFileCountAsync(workspacePath, "HEAD", cancellationToken);
                 await RunGitAsync(
                     BuildNetworkArguments(remote,
                         "-C", workspacePath, "checkout", "-B", branch, "HEAD"),
                     cancellationToken,
-                    workspacePath);
+                    workspacePath,
+                    gitContext);
             }
             else
             {
                 EnsureRepositoryLimits(workspacePath, deleteOnViolation: true);
-                var remote = await ValidateRemoteUrlAsync(remoteUrl, cancellationToken);
+                try
+                {
+                    var prev = (await RunGitAsync(new[] { "-C", workspacePath, "rev-parse", "HEAD" }, cancellationToken)).Trim();
+                    if (prev.Length == 40 && prev.All(Uri.IsHexDigit))
+                        previousCommitSha = prev.ToLowerInvariant();
+                }
+                catch
+                {
+                    previousCommitSha = null;
+                }
+
+                var remote = isHostedForgejo
+                    ? await ValidateHostedRemoteUrlAsync(remoteUrl, cancellationToken)
+                    : await ValidateRemoteUrlAsync(remoteUrl, cancellationToken);
                 await RunGitAsync(
                     new[] { "-C", workspacePath, "remote", "set-url", "origin", remoteUrl },
                     cancellationToken);
-                await RunGitAsync(
-                    BuildNetworkArguments(remote,
-                        "-C", workspacePath, "fetch", "--prune", "--depth", "1",
-                        "--filter=blob:none", "origin", branch),
-                    cancellationToken,
-                    workspacePath);
+                var fetchArgs = isHostedForgejo
+                    ? BuildNetworkArguments(remote,
+                        "-C", workspacePath, "fetch", "--prune", "--depth", "50",
+                        "origin", branch)
+                    : BuildNetworkArguments(remote,
+                        "-C", workspacePath, "fetch", "--prune", "--depth", "50",
+                        "--filter=blob:none", "origin", branch);
+                await RunGitAsync(fetchArgs, cancellationToken, workspacePath, gitContext);
                 await EnsureRemoteTreeFileCountAsync(workspacePath, $"origin/{branch}", cancellationToken);
                 await RunGitAsync(
                     BuildNetworkArguments(remote,
                         "-C", workspacePath, "checkout", "-B", branch, $"origin/{branch}"),
                     cancellationToken,
-                    workspacePath);
+                    workspacePath,
+                    gitContext);
                 await RunGitAsync(
                     BuildNetworkArguments(remote,
                         "-C", workspacePath, "reset", "--hard", $"origin/{branch}"),
                     cancellationToken,
-                    workspacePath);
+                    workspacePath,
+                    gitContext);
                 await RunGitAsync(
                     new[] { "-C", workspacePath, "clean", "-ffd" },
                     cancellationToken);
@@ -178,12 +243,51 @@ public sealed class GitWorkspaceService : IRepositoryWorkspaceService
             if (commitSha.Length != 40 || commitSha.Any(static character => !Uri.IsHexDigit(character)))
                 throw new InvalidOperationException("Git returned an invalid commit identifier.");
 
+            var normalizedCommit = commitSha.ToLowerInvariant();
+            if (string.IsNullOrWhiteSpace(previousCommitSha))
+            {
+                try
+                {
+                    var parent = (await RunGitAsync(new[] { "-C", workspacePath, "rev-parse", "HEAD~1" }, cancellationToken)).Trim();
+                    if (parent.Length == 40 && parent.All(Uri.IsHexDigit))
+                        previousCommitSha = parent.ToLowerInvariant();
+                }
+                catch
+                {
+                    previousCommitSha = null;
+                }
+            }
+
+            IReadOnlyList<string>? changedPaths = null;
+            if (!string.IsNullOrWhiteSpace(previousCommitSha) && !string.Equals(previousCommitSha, normalizedCommit, StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    // --no-renames lists both old and new paths so deletions and renames are both invalidated.
+                    var diffOut = await RunGitAsync(
+                        new[] { "-C", workspacePath, "diff", "--name-only", "--no-renames", previousCommitSha, normalizedCommit },
+                        cancellationToken);
+                    changedPaths = diffOut
+                        .Replace("\r\n", "\n")
+                        .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                        .Select(p => p.Replace('\\', '/'))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+                }
+                catch
+                {
+                    changedPaths = null;
+                }
+            }
+
             var repositoryMetrics = EnsureRepositoryLimits(workspacePath, deleteOnViolation: true);
             return new WorkspaceSyncResult(
                 workspacePath,
-                commitSha.ToLowerInvariant(),
+                normalizedCommit,
                 branch,
-                repositoryMetrics.SizeBytes);
+                repositoryMetrics.SizeBytes,
+                previousCommitSha,
+                changedPaths);
         }
         catch
         {
@@ -263,12 +367,13 @@ public sealed class GitWorkspaceService : IRepositoryWorkspaceService
     private async Task<string> RunGitAsync(
         IReadOnlyCollection<string> arguments,
         CancellationToken cancellationToken,
-        string? monitoredWorkspacePath = null)
+        string? monitoredWorkspacePath = null,
+        GitExecutionContext? gitContext = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(_settings.GitCommandTimeoutSeconds));
         using var monitorStop = new CancellationTokenSource();
-        using var process = new Process { StartInfo = CreateGitStartInfo(arguments) };
+        using var process = new Process { StartInfo = CreateGitStartInfo(arguments, gitContext) };
 
         _logger.LogInformation("Executing managed Git operation: {Operation}", GetOperationName(arguments));
         if (!process.Start())
@@ -363,7 +468,9 @@ public sealed class GitWorkspaceService : IRepositoryWorkspaceService
         }
     }
 
-    private static ProcessStartInfo CreateGitStartInfo(IReadOnlyCollection<string> arguments)
+    private static ProcessStartInfo CreateGitStartInfo(
+        IReadOnlyCollection<string> arguments,
+        GitExecutionContext? gitContext = null)
     {
         var startInfo = new ProcessStartInfo
         {
@@ -373,7 +480,7 @@ public sealed class GitWorkspaceService : IRepositoryWorkspaceService
             UseShellExecute = false,
             CreateNoWindow = true
         };
-        ConfigureGitEnvironment(startInfo);
+        ConfigureGitEnvironment(startInfo, gitContext);
         foreach (var argument in arguments)
             startInfo.ArgumentList.Add(argument);
         return startInfo;
@@ -533,14 +640,96 @@ public sealed class GitWorkspaceService : IRepositoryWorkspaceService
         return arguments;
     }
 
-    private static void ConfigureGitEnvironment(ProcessStartInfo startInfo)
+    private string ResolveHostedCloneUrl(string cloneUrl)
+    {
+        if (_forgejoSettings is not { Enabled: true, HasSafeEndpoints: true })
+            throw new InvalidOperationException("Hosted Forgejo repository integration is not configured.");
+
+        if (!Uri.TryCreate(cloneUrl, UriKind.Absolute, out var uri) ||
+            !string.IsNullOrEmpty(uri.UserInfo) ||
+            !string.IsNullOrEmpty(uri.Query) ||
+            !string.IsNullOrEmpty(uri.Fragment))
+        {
+            throw new ArgumentException("Hosted Git URL is invalid or contains disallowed components.", nameof(cloneUrl));
+        }
+
+        var baseUri = new Uri(_forgejoSettings.BaseUrl, UriKind.Absolute);
+        var publicUri = new Uri(_forgejoSettings.PublicUrl, UriKind.Absolute);
+
+        static bool MatchesAuthority(Uri left, Uri right) =>
+            string.Equals(left.Scheme, right.Scheme, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(left.Host, right.Host, StringComparison.OrdinalIgnoreCase) &&
+            left.Port == right.Port;
+
+        if (!MatchesAuthority(uri, publicUri) && !MatchesAuthority(uri, baseUri))
+            throw new ArgumentException("Hosted Git URL does not match the configured Forgejo endpoint.", nameof(cloneUrl));
+
+        var builder = new UriBuilder(baseUri)
+        {
+            Path = uri.AbsolutePath,
+            Query = string.Empty,
+            Fragment = string.Empty
+        };
+        return builder.Uri.ToString();
+    }
+
+    private async Task<ValidatedRemote> ValidateHostedRemoteUrlAsync(
+        string internalRemoteUrl,
+        CancellationToken cancellationToken)
+    {
+        if (_forgejoSettings is not { Enabled: true, HasSafeEndpoints: true })
+            throw new InvalidOperationException("Hosted Forgejo repository integration is not configured.");
+
+        if (!Uri.TryCreate(internalRemoteUrl, UriKind.Absolute, out var uri))
+            throw new ArgumentException("Invalid hosted Git remote URL.", nameof(internalRemoteUrl));
+
+        var baseUri = new Uri(_forgejoSettings.BaseUrl, UriKind.Absolute);
+        if (!string.Equals(uri.Scheme, baseUri.Scheme, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(uri.Host, baseUri.Host, StringComparison.OrdinalIgnoreCase) ||
+            uri.Port != baseUri.Port)
+        {
+            throw new ArgumentException("Hosted remote URL must target the configured Forgejo BaseUrl.", nameof(internalRemoteUrl));
+        }
+
+        if (uri.Scheme == Uri.UriSchemeHttp && !_forgejoSettings.AllowLocalHttp)
+            throw new ArgumentException("HTTP hosted Git remotes require Forgejo:AllowLocalHttp.", nameof(internalRemoteUrl));
+
+        IPAddress[] addresses;
+        try
+        {
+            addresses = await Dns.GetHostAddressesAsync(uri.DnsSafeHost, cancellationToken);
+        }
+        catch (SocketException exception)
+        {
+            throw new InvalidOperationException("The hosted Forgejo host could not be resolved.", exception);
+        }
+
+        var selectedAddress = addresses
+            .Select(NormalizeAddress)
+            .Distinct()
+            .OrderBy(static address => address.AddressFamily == AddressFamily.InterNetwork ? 0 : 1)
+            .ThenBy(static address => address.ToString(), StringComparer.Ordinal)
+            .FirstOrDefault()
+            ?? throw new InvalidOperationException("The hosted Forgejo host could not be resolved.");
+
+        return new ValidatedRemote(uri, selectedAddress);
+    }
+
+    private static void ConfigureGitEnvironment(ProcessStartInfo startInfo, GitExecutionContext? gitContext = null)
     {
         startInfo.Environment["GIT_TERMINAL_PROMPT"] = "0";
         startInfo.Environment["GIT_OPTIONAL_LOCKS"] = "0";
         startInfo.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
         startInfo.Environment["GIT_CONFIG_GLOBAL"] = OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
         startInfo.Environment["GIT_PROTOCOL_FROM_USER"] = "0";
-        startInfo.Environment["GIT_ALLOW_PROTOCOL"] = "https";
+        startInfo.Environment["GIT_ALLOW_PROTOCOL"] = gitContext?.AllowHttp == true ? "https:http" : "https";
+
+        if (!string.IsNullOrWhiteSpace(gitContext?.AuthHeader))
+        {
+            startInfo.Environment["GIT_CONFIG_COUNT"] = "1";
+            startInfo.Environment["GIT_CONFIG_KEY_0"] = "http.extraHeader";
+            startInfo.Environment["GIT_CONFIG_VALUE_0"] = gitContext.AuthHeader;
+        }
 
         foreach (var variable in new[] { "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy" })
             startInfo.Environment.Remove(variable);

@@ -1,8 +1,8 @@
+import { i18n as messageCatalog } from '@/i18n';
+import { useWorkspaceContext } from './context';
 import { computed, onScopeDispose, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
-import { projectsApi } from '@/api/workspace/projects.api';
-import { organizationsApi } from '@/api/workspace/organizations.api';
-import { extractErrorCode, notifyWorkspaceChanged, useResource, WorkspaceUnavailable, workspaceError } from './workspaceState';
+import { extractErrorCode, notifyWorkspaceChanged, useResource, workspaceError } from './workspaceState';
 
 export const projectRoles = ['projectOwner', 'maintainer', 'developer', 'reviewer', 'viewer'] as const;
 export const managesProject = (role: string) => ['projectOwner', 'maintainer'].includes(role);
@@ -12,13 +12,8 @@ export function useProjectWorkspace() {
     const route = useRoute();
     const identity = computed(() => `${String(route.params.organizationId)}/${String(route.params.projectId)}`);
     const id = computed(() => String(route.params.projectId));
-    const resource = useResource(async () => {
-        const organizationId = String(route.params.organizationId);
-        const project = (await projectsApi.get(id.value)).data;
-        if (project.organizationId !== organizationId) throw new WorkspaceUnavailable();
-        const org = (await organizationsApi.get(organizationId)).data;
-        return { project, org };
-    });
+    const context = useWorkspaceContext();
+    const resource = useResource(() => context.resolve(String(route.params.organizationId), id.value));
     const busy = ref(false);
     const actionError = ref('');
     const success = ref('');
@@ -42,6 +37,7 @@ export function useProjectWorkspace() {
         try {
             await operation(capturedId);
             if (!current()) return;
+            context.clear();
             notifyWorkspaceChanged();
             await resource.load();
             if (!current()) return;
@@ -51,8 +47,9 @@ export function useProjectWorkspace() {
             if (!current()) return;
             actionError.value = workspaceError(cause);
             if (extractErrorCode(cause) === 'CONCURRENCY_CONFLICT') {
+                context.clear();
                 await resource.load();
-                if (current()) actionError.value = 'The project changed. Latest versions loaded; review your preserved edits and submit again deliberately.';
+                if (current()) actionError.value = messageCatalog.global.t('feedback.theProjectChangedLatestVersionsLoadedReview');
             }
         } finally { if (current()) busy.value = false; }
     }

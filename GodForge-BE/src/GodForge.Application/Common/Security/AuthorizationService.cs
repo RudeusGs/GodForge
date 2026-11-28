@@ -41,6 +41,7 @@ public sealed class AuthorizationService : IAuthorizationService
         if (project.Status == ProjectStatus.Archived && permission is not
             (Permissions.ProjectsRead or Permissions.ProjectMembersRead or Permissions.RepositoryRead or
              Permissions.RevisionsRead or Permissions.AnalysisRead or Permissions.JobsRead or Permissions.ActivityRead or
+             Permissions.AssetsReadPublic or Permissions.AssetsReadProtected or Permissions.ProjectAuditRead or
              Permissions.ProjectsRestore or Permissions.ProjectsDelete))
             return false;
 

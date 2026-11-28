@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { i18n as messageCatalog } from '@/i18n';
+import { formatRoleLabel, formatStatusLabel } from '@/i18n/labels';
 import { computed, onScopeDispose, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { organizationsApi } from '@/api/workspace/organizations.api';
@@ -16,7 +18,6 @@ import {
     WORKSPACE_MAX_SLUG_LENGTH,
 } from '@/features/workspace/workspaceState';
 import { useAuthStore } from '@/stores/auth.store';
-import OrganizationSectionNav from '@/components/workspace/OrganizationSectionNav.vue';
 import PageControls from '@/components/workspace/PageControls.vue';
 import ResourceState from '@/components/workspace/ResourceState.vue';
 import OrganizationPolicyPanel from '@/components/workspace/OrganizationPolicyPanel.vue';
@@ -286,7 +287,7 @@ async function saveGeneralSettings() {
         });
         if (!isCurrentTenant(mutationOrgId, mutationEpoch)) return;
         generalDirty.value = false;
-        generalSuccess.value = `Saved organization settings (version ${updated.data.version}).`;
+        generalSuccess.value = messageCatalog.global.t('feedback.orgSettingsSaved', { version: updated.data.version });
         notifyWorkspaceChanged();
         await load();
     } catch (cause) {
@@ -307,7 +308,7 @@ function requestTransferReview() {
     transferError.value = '';
     transferSuccess.value = '';
     if (!targetOwnerUserId.value || !selectedTargetMember.value) {
-        transferError.value = 'Select an active organization member to receive ownership.';
+        transferError.value = messageCatalog.global.t('feedback.selectAnActiveOrganizationMemberToReceive');
         return;
     }
     confirmingTransfer.value = true;
@@ -333,7 +334,12 @@ async function confirmOwnershipTransfer() {
         });
         if (!isCurrentTenant(mutationOrgId, mutationEpoch)) return;
         confirmingTransfer.value = false;
-        transferSuccess.value = `Transferred organization ownership to ${result.data.newOwner.displayName}. Your role is now ${result.data.previousOwner.role}.`;
+        transferSuccess.value = messageCatalog.global.t('feedback.orgOwnershipTransferred', {
+            name: result.data.newOwner.displayName,
+            role: messageCatalog.global.locale.value === 'vi-VN'
+                ? formatRoleLabel(result.data.previousOwner.role)
+                : result.data.previousOwner.role,
+        });
         notifyWorkspaceChanged();
         await load();
     } catch (cause) {
@@ -358,7 +364,7 @@ function requestDeletionReview() {
     deleteSuccess.value = '';
     if (!data.value) return;
     if (confirmationSlug.value.trim() !== data.value.org.slug) {
-        deleteError.value = `Enter the exact organization slug "${data.value.org.slug}" to confirm deletion.`;
+        deleteError.value = messageCatalog.global.t('feedback.orgSlugConfirmError', { slug: data.value.org.slug });
         return;
     }
     confirmingDelete.value = true;
@@ -383,7 +389,12 @@ async function confirmDeletionRequest() {
         if (!isCurrentTenant(mutationOrgId, mutationEpoch)) return;
         confirmingDelete.value = false;
         confirmationSlug.value = '';
-        deleteSuccess.value = `Organization deletion requested. Lifecycle status is now ${response.data.status} (version ${response.data.version}).`;
+        deleteSuccess.value = messageCatalog.global.t('feedback.orgDeletionRequested', {
+            status: messageCatalog.global.locale.value === 'vi-VN'
+                ? formatStatusLabel(response.data.status)
+                : response.data.status,
+            version: response.data.version,
+        });
         notifyWorkspaceChanged();
         await load();
     } catch (cause) {
@@ -405,75 +416,74 @@ async function confirmDeletionRequest() {
     <ResourceState :loading="loading" :error="error" @retry="load">
         <template v-if="data">
             <div class="mb-6">
-                <p class="text-sm text-cyan-400">{{ data.org.name }} / {{ data.org.slug }}</p>
-                <h1 class="mt-2 text-3xl font-semibold">Settings</h1>
-                <p class="mt-3 text-sm text-slate-400">
-                    {{ data.org.currentUserRole }} · {{ data.org.status }} · v{{ data.org.version }}
+                <p class="font-mono text-xs text-[var(--gf-brand)]">{{ data.org.name }} / {{ data.org.slug }}</p>
+                <h1 class="mt-1.5 text-2xl font-semibold tracking-tight">{{ $t('ui.settings') }}</h1>
+                <p class="mt-1 text-xs text-[var(--gf-text-muted)]">
+                    {{ formatRoleLabel(data.org.currentUserRole) }} · {{ formatStatusLabel(data.org.status) }} · v{{ data.org.version }}
                 </p>
             </div>
 
-            <OrganizationSectionNav :organization="data.org" />
             <OrganizationPolicyPanel v-if="['organizationOwner', 'organizationAdmin'].includes(data.org.currentUserRole)" :key="id" :organization-id="id" :mutable="canManageOrganization(data.org.currentUserRole, data.org.status)" />
 
             <div
                 v-if="!['organizationOwner', 'organizationAdmin'].includes(data.org.currentUserRole)"
                 role="alert"
-                class="workspace-panel border-amber-500/40 bg-amber-950/20 text-amber-200"
+                class="workspace-panel border-[var(--gf-warning)]/40 bg-[var(--gf-warning-soft)] text-[var(--gf-warning)]"
             >
-                <h2 class="text-lg font-semibold">Permission required</h2>
-                <p class="mt-2 text-sm text-slate-300">
-                    Only an OrganizationOwner or OrganizationAdmin can access organization settings.
+                <h2 class="text-base font-semibold">{{ $t('ui.permissionRequired') }}</h2>
+                <p class="mt-2 text-sm text-[var(--gf-text-secondary)]">
+                    {{ $t('ui.onlyAnOrganizationownerOrOrganizationadminCanAccess') }}
                 </p>
             </div>
 
-            <div v-else class="space-y-8">
+            <div v-else class="space-y-6">
                 <div
                     v-if="transferSuccess"
                     role="status"
-                    class="workspace-panel border-emerald-500/40 bg-emerald-950/30 text-emerald-200"
+                    class="workspace-panel border-[var(--gf-success)]/40 bg-[var(--gf-success-soft)] text-[var(--gf-success)]"
                 >
-                    <p>{{ transferSuccess }}</p>
+                    <p class="text-sm">{{ transferSuccess }}</p>
                 </div>
 
                 <div
                     v-if="deleteSuccess"
                     role="status"
-                    class="workspace-panel border-amber-500/40 bg-amber-950/30 text-amber-200"
+                    class="workspace-panel border-[var(--gf-warning)]/40 bg-[var(--gf-warning-soft)] text-[var(--gf-warning)]"
                 >
-                    <p>{{ deleteSuccess }}</p>
+                    <p class="text-sm">{{ deleteSuccess }}</p>
                 </div>
 
                 <!-- 1. General Settings -->
-                <section aria-label="General settings" class="workspace-panel">
-                    <h2 class="text-lg font-semibold">General settings</h2>
-                    <p class="mt-2 text-sm text-slate-400">
-                        Update the organization display name (1–{{ ORGANIZATION_MAX_NAME_LENGTH }} characters) and URL slug (1–{{ WORKSPACE_MAX_SLUG_LENGTH }} characters). Changes require the current metadata version ({{ data.org.version }}).
+                <section :aria-label="$t('ui.generalSettings')" class="workspace-panel">
+                    <h2 class="text-base font-semibold">{{ $t('ui.generalSettings') }}</h2>
+                    <p class="mt-1 text-xs text-[var(--gf-text-muted)]">
+                        {{ $t('ui.updateTheOrganizationDisplayName1') }}{{ ORGANIZATION_MAX_NAME_LENGTH }} {{ $t('ui.charactersAndUrlSlug1') }}{{ WORKSPACE_MAX_SLUG_LENGTH }} {{ $t('ui.charactersChangesRequireTheCurrentMetadataVersion') }}{{ data.org.version }}).
                     </p>
 
                     <div
                         v-if="generalError"
                         role="alert"
-                        class="mt-4 rounded-xl border border-rose-500/40 bg-rose-950/30 p-3 text-sm text-rose-200"
+                        class="mt-4 rounded-xl border border-[var(--gf-danger)]/40 bg-[var(--gf-danger-soft)] p-3 text-sm text-[var(--gf-danger)]"
                     >
                         <p>{{ generalError }}</p>
                         <button type="button" class="workspace-button mt-2" @click="load">
-                            Reload latest settings
+                            {{ $t('ui.reloadLatestSettings') }}
                         </button>
                     </div>
 
                     <div
                         v-if="generalSuccess"
                         role="status"
-                        class="mt-4 rounded-xl border border-emerald-500/40 bg-emerald-950/30 p-3 text-sm text-emerald-200"
+                        class="mt-4 rounded-xl border border-[var(--gf-success)]/40 bg-[var(--gf-success-soft)] p-3 text-sm text-[var(--gf-success)]"
                     >
                         {{ generalSuccess }}
                     </div>
 
                     <p
                         v-if="!canManageOrganization(data.org.currentUserRole, data.org.status)"
-                        class="mt-4 text-sm text-amber-200"
+                        class="mt-4 text-xs text-[var(--gf-warning)]"
                     >
-                        General settings are read-only while the organization status is {{ data.org.status }}.
+                        {{ $t('ui.generalSettingsAreReadOnlyWhileThe') }} {{ formatStatusLabel(data.org.status) }}.
                     </p>
 
                     <form
@@ -482,7 +492,7 @@ async function confirmDeletionRequest() {
                         @submit.prevent="saveGeneralSettings"
                     >
                         <div>
-                            <label for="org-settings-name" class="text-sm text-slate-300">Organization name</label>
+                            <label for="org-settings-name" class="text-xs font-medium text-[var(--gf-text-secondary)]">{{ $t('ui.organizationName') }}</label>
                             <input
                                 id="org-settings-name"
                                 v-model="nameInput"
@@ -497,13 +507,13 @@ async function confirmDeletionRequest() {
                             />
                         </div>
                         <div>
-                            <label for="org-settings-slug" class="text-sm text-slate-300">Organization slug</label>
+                            <label for="org-settings-slug" class="text-xs font-medium text-[var(--gf-text-secondary)]">{{ $t('ui.organizationSlug') }}</label>
                             <input
                                 id="org-settings-slug"
                                 v-model="slugInput"
                                 type="text"
                                 :maxlength="WORKSPACE_MAX_SLUG_LENGTH"
-                                class="workspace-input"
+                                class="workspace-input font-mono"
                                 autocapitalize="none"
                                 spellcheck="false"
                                 :disabled="
@@ -516,49 +526,49 @@ async function confirmDeletionRequest() {
                         <p
                             v-if="generalFieldError"
                             role="alert"
-                            class="text-xs text-rose-300 sm:col-span-2"
+                            class="text-xs text-[var(--gf-danger)] sm:col-span-2"
                         >
                             {{ generalFieldError }}
                         </p>
                         <div class="sm:col-span-2">
                             <button
                                 type="submit"
-                                class="workspace-button text-cyan-300"
+                                class="gf-btn-primary"
                                 :disabled="
                                     savingGeneral ||
                                     !canManageOrganization(data.org.currentUserRole, data.org.status)
                                 "
                             >
-                                {{ savingGeneral ? 'Saving changes…' : 'Save general settings' }}
+                                {{ savingGeneral ? $t('feedback.savingChanges') : $t('feedback.saveGeneralSettings') }}
                             </button>
                         </div>
                     </form>
                 </section>
 
                 <!-- 2. Ownership Transfer -->
-                <section aria-label="Ownership transfer" class="workspace-panel">
-                    <h2 class="text-lg font-semibold">Ownership transfer</h2>
-                    <p class="mt-2 text-sm text-slate-400">
-                        Transfer OrganizationOwner authority to another active member of this organization.
+                <section :aria-label="$t('ui.ownershipTransfer')" class="workspace-panel">
+                    <h2 class="text-base font-semibold text-[var(--gf-text)]">{{ $t('ui.ownershipTransfer') }}</h2>
+                    <p class="mt-1.5 text-sm text-[var(--gf-text-secondary)]">
+                        {{ $t('ui.transferOrganizationownerAuthorityToAnotherActiveMember') }}
                     </p>
 
                     <p
                         v-if="data.org.currentUserRole !== 'organizationOwner'"
-                        class="mt-4 text-sm text-slate-400"
+                        class="mt-4 text-sm text-[var(--gf-text-muted)]"
                     >
-                        Only an OrganizationOwner can transfer organization ownership.
+                        {{ $t('ui.onlyAnOrganizationownerCanTransferOrganizationOwnership') }}
                     </p>
                     <p
                         v-else-if="data.org.status !== 'active'"
-                        class="mt-4 text-sm text-amber-200"
+                        class="mt-4 text-sm text-[var(--gf-warning)]"
                     >
-                        Ownership cannot be transferred while the organization status is {{ data.org.status }}.
+                        {{ $t('ui.ownershipCannotBeTransferredWhileTheOrganization') }} {{ formatStatusLabel(data.org.status) }}.
                     </p>
                     <template v-else>
                         <div
                             v-if="transferError"
                             role="alert"
-                            class="mt-4 rounded-xl border border-rose-500/40 bg-rose-950/30 p-3 text-sm text-rose-200"
+                            class="mt-4 rounded-xl border border-[var(--gf-danger)]/40 bg-[var(--gf-danger-soft)] p-3 text-sm text-[var(--gf-danger)]"
                         >
                             {{ transferError }}
                         </div>
@@ -566,29 +576,29 @@ async function confirmDeletionRequest() {
                         <div
                             v-if="candidatesError"
                             role="alert"
-                            class="mt-4 rounded-xl border border-rose-500/40 bg-rose-950/30 p-3 text-sm text-rose-200"
+                            class="mt-4 rounded-xl border border-[var(--gf-danger)]/40 bg-[var(--gf-danger-soft)] p-3 text-sm text-[var(--gf-danger)]"
                         >
                             <p>{{ candidatesError }}</p>
                             <button type="button" class="workspace-button mt-2" @click="loadCandidates">
-                                Retry loading candidates
+                                {{ $t('ui.retryLoadingCandidates') }}
                             </button>
                         </div>
 
                         <form
-                            aria-label="Search ownership candidates"
+                            :aria-label="$t('ui.searchOwnershipCandidates')"
                             class="mt-4 flex flex-wrap items-end gap-3"
                             @submit.prevent="applyCandidateSearch"
                         >
                             <div class="min-w-[220px] flex-1">
-                                <label for="transfer-candidate-search" class="text-sm text-slate-300">
-                                    Search active members
+                                <label for="transfer-candidate-search" class="text-xs font-medium text-[var(--gf-text-secondary)]">
+                                    {{ $t('ui.searchActiveMembers') }}
                                 </label>
                                 <input
                                     id="transfer-candidate-search"
                                     v-model="candidateSearchInput"
                                     type="search"
                                     maxlength="200"
-                                    placeholder="Search by name or email"
+                                    :placeholder="$t('ui.searchByNameOrEmail')"
                                     class="workspace-input"
                                     :disabled="transferring"
                                     @input="handleCandidateSearchInput"
@@ -599,7 +609,7 @@ async function confirmDeletionRequest() {
                                 class="workspace-button"
                                 :disabled="transferring || candidatesLoading"
                             >
-                                Search candidates
+                                {{ $t('ui.searchCandidates') }}
                             </button>
                             <button
                                 v-if="appliedCandidateSearch || candidateSearchInput"
@@ -608,34 +618,34 @@ async function confirmDeletionRequest() {
                                 :disabled="transferring || candidatesLoading"
                                 @click="clearCandidateSearch"
                             >
-                                Clear search
+                                {{ $t('ui.clearSearch') }}
                             </button>
                         </form>
 
                         <p
                             v-if="candidatesLoading && !displayedCandidates.length"
                             role="status"
-                            class="mt-4 text-sm text-slate-400"
+                            class="mt-4 text-sm text-[var(--gf-text-muted)]"
                         >
-                            Loading eligible members…
+                            {{ $t('ui.loadingEligibleMembers') }}
                         </p>
 
                         <p
                             v-else-if="!displayedCandidates.length"
-                            class="mt-4 text-sm text-slate-400"
+                            class="mt-4 text-sm text-[var(--gf-text-muted)]"
                         >
                             {{
                                 appliedCandidateSearch
-                                    ? 'No active members matched your search.'
-                                    : 'No other active organization members are available. Invite and activate another member before transferring ownership.'
+                                    ? $t('feedback.noActiveMembersMatchedYourSearch')
+                                    : $t('feedback.noOtherActiveOrganizationMembersAreAvailable')
                             }}
                         </p>
 
                         <div v-else class="mt-4 space-y-4">
                             <div class="grid gap-4 sm:grid-cols-2">
                                 <div>
-                                    <label for="transfer-target-member" class="text-sm text-slate-300">
-                                        New organization owner
+                                    <label for="transfer-target-member" class="text-xs font-medium text-[var(--gf-text-secondary)]">
+                                        {{ $t('ui.newOrganizationOwner') }}
                                     </label>
                                     <select
                                         id="transfer-target-member"
@@ -649,14 +659,14 @@ async function confirmDeletionRequest() {
                                             :key="member.userId"
                                             :value="member.userId"
                                         >
-                                            {{ member.displayName }} ({{ member.email }} · {{ member.role }})
+                                            {{ member.displayName }} ({{ member.email }} · {{ formatRoleLabel(member.role) }})
                                         </option>
                                     </select>
                                 </div>
 
                                 <div>
-                                    <label for="transfer-retain-role" class="text-sm text-slate-300">
-                                        Retain your membership as
+                                    <label for="transfer-retain-role" class="text-xs font-medium text-[var(--gf-text-secondary)]">
+                                        {{ $t('ui.retainYourMembershipAs') }}
                                     </label>
                                     <select
                                         id="transfer-retain-role"
@@ -665,8 +675,8 @@ async function confirmDeletionRequest() {
                                         :disabled="transferring"
                                         @change="confirmingTransfer = false"
                                     >
-                                        <option value="organizationAdmin">organizationAdmin</option>
-                                        <option value="organizationMember">organizationMember</option>
+                                        <option value="organizationAdmin">{{ $t('ui.organizationadmin') }}</option>
+                                        <option value="organizationMember">{{ $t('ui.organizationmember') }}</option>
                                     </select>
                                 </div>
                             </div>
@@ -680,33 +690,32 @@ async function confirmDeletionRequest() {
                             <div v-if="!confirmingTransfer">
                                 <button
                                     type="button"
-                                    class="workspace-button text-amber-300"
+                                    class="workspace-button border-[var(--gf-warning)]/50 text-[var(--gf-warning)]"
                                     :disabled="transferring || !targetOwnerUserId"
                                     @click="requestTransferReview"
                                 >
-                                    Review ownership transfer
+                                    {{ $t('ui.reviewOwnershipTransfer') }}
                                 </button>
                             </div>
 
                             <div
                                 v-else
                                 role="region"
-                                aria-label="Confirm ownership transfer"
-                                class="rounded-xl border border-amber-500/40 bg-amber-950/20 p-4"
+                                :aria-label="$t('ui.confirmOwnershipTransfer')"
+                                class="rounded-xl border border-[var(--gf-warning)]/40 bg-[var(--gf-warning-soft)] p-4"
                             >
-                                <p class="text-sm text-amber-100">
-                                    Confirm transferring <strong>{{ data.org.name }}</strong> ownership to
-                                    <strong>{{ selectedTargetMember?.displayName }}</strong> ({{ selectedTargetMember?.email }})?
-                                    Your role will immediately change to <strong>{{ retainRole }}</strong>.
+                                <p class="text-sm text-[var(--gf-text)]">
+                                    {{ $t('ui.confirmTransferring') }} <strong>{{ data.org.name }}</strong> {{ $t('ui.ownershipTo') }}
+                                    <strong>{{ selectedTargetMember?.displayName }}</strong> ({{ selectedTargetMember?.email }}{{ $t('ui.yourRoleWillImmediatelyChangeTo') }} <strong>{{ formatRoleLabel(retainRole) }}</strong>.
                                 </p>
                                 <div class="mt-4 flex flex-wrap gap-3">
                                     <button
                                         type="button"
-                                        class="workspace-button border-amber-500/50 text-amber-200"
+                                        class="workspace-button border-[var(--gf-warning)]/60 text-[var(--gf-warning)]"
                                         :disabled="transferring"
                                         @click="confirmOwnershipTransfer"
                                     >
-                                        {{ transferring ? 'Transferring ownership…' : 'Confirm ownership transfer' }}
+                                        {{ transferring ? $t('feedback.transferringOwnership') : $t('feedback.confirmOwnershipTransfer') }}
                                     </button>
                                     <button
                                         type="button"
@@ -714,7 +723,7 @@ async function confirmDeletionRequest() {
                                         :disabled="transferring"
                                         @click="confirmingTransfer = false"
                                     >
-                                        Cancel
+                                        {{ $t('ui.cancel') }}
                                     </button>
                                 </div>
                             </div>
@@ -724,41 +733,41 @@ async function confirmDeletionRequest() {
 
                 <!-- 3. Danger Zone -->
                 <section
-                    aria-label="Danger zone"
-                    class="workspace-panel border-rose-500/30"
+                    :aria-label="$t('ui.dangerZone')"
+                    class="workspace-panel border-[var(--gf-danger)]/40"
                 >
-                    <h2 class="text-lg font-semibold text-rose-300">Danger zone</h2>
-                    <p class="mt-2 text-sm text-slate-400">
-                        Requesting organization deletion transitions the organization to the retained
-                        <code>deleting</code> lifecycle state and blocks further mutations while retention policies apply.
+                    <h2 class="text-base font-semibold text-[var(--gf-danger)]">{{ $t('ui.dangerZone') }}</h2>
+                    <p class="mt-1.5 text-sm text-[var(--gf-text-secondary)]">
+                        {{ $t('ui.requestingOrganizationDeletionTransitionsTheOrganizationTo') }}
+                        <code>{{ $t('ui.deleting') }}</code> {{ $t('ui.lifecycleStateAndBlocksFurtherMutationsWhile') }}
                     </p>
 
                     <p
                         v-if="data.org.currentUserRole !== 'organizationOwner'"
-                        class="mt-4 text-sm text-slate-400"
+                        class="mt-4 text-sm text-[var(--gf-text-muted)]"
                     >
-                        Only an OrganizationOwner can request organization deletion.
+                        {{ $t('ui.onlyAnOrganizationownerCanRequestOrganizationDeletion') }}
                     </p>
                     <p
                         v-else-if="data.org.status === 'deleting'"
                         role="status"
-                        class="mt-4 text-sm text-amber-200"
+                        class="mt-4 text-sm text-[var(--gf-warning)]"
                     >
-                        Deletion has already been requested for this organization. Current status is
-                        <strong>{{ data.org.status }}</strong> (version {{ data.org.version }}).
+                        {{ $t('ui.deletionHasAlreadyBeenRequestedForThis') }}
+                        <strong>{{ data.org.status }}</strong> {{ $t('ui.versionLabel') }} {{ data.org.version }}).
                     </p>
                     <template v-else-if="canDeleteOrganization(data.org.currentUserRole, data.org.status)">
                         <div
                             v-if="deleteError"
                             role="alert"
-                            class="mt-4 rounded-xl border border-rose-500/40 bg-rose-950/30 p-3 text-sm text-rose-200"
+                            class="mt-4 rounded-xl border border-[var(--gf-danger)]/40 bg-[var(--gf-danger-soft)] p-3 text-sm text-[var(--gf-danger)]"
                         >
                             {{ deleteError }}
                         </div>
 
                         <div class="mt-4 max-w-md">
-                            <label for="delete-confirmation-slug" class="text-sm text-slate-300">
-                                Type <code>{{ data.org.slug }}</code> to confirm deletion request
+                            <label for="delete-confirmation-slug" class="text-xs font-medium text-[var(--gf-text-secondary)]">
+                                {{ $t('ui.type') }} <code>{{ data.org.slug }}</code> {{ $t('ui.toConfirmDeletionRequest') }}
                             </label>
                             <input
                                 id="delete-confirmation-slug"
@@ -774,32 +783,32 @@ async function confirmDeletionRequest() {
                         <div v-if="!confirmingDelete" class="mt-4">
                             <button
                                 type="button"
-                                class="workspace-button text-rose-300"
+                                class="workspace-button border-[var(--gf-danger)]/50 text-[var(--gf-danger)]"
                                 :disabled="deleting"
                                 @click="requestDeletionReview"
                             >
-                                Request organization deletion
+                                {{ $t('ui.requestOrganizationDeletion') }}
                             </button>
                         </div>
 
                         <div
                             v-else
                             role="region"
-                            aria-label="Confirm organization deletion request"
-                            class="mt-4 rounded-xl border border-rose-500/40 bg-rose-950/20 p-4"
+                            :aria-label="$t('ui.confirmOrganizationDeletionRequest')"
+                            class="mt-4 rounded-xl border border-[var(--gf-danger)]/40 bg-[var(--gf-danger-soft)] p-4"
                         >
-                            <p class="text-sm text-rose-100">
-                                Confirm placing <strong>{{ data.org.name }}</strong> ({{ data.org.slug }}) into the
-                                <strong>deleting</strong> lifecycle state?
+                            <p class="text-sm text-[var(--gf-text)]">
+                                {{ $t('ui.confirmPlacing') }} <strong>{{ data.org.name }}</strong> ({{ data.org.slug }}{{ $t('ui.intoThe') }}
+                                <strong>{{ $t('ui.deleting') }}</strong> {{ $t('ui.lifecycleState') }}
                             </p>
                             <div class="mt-4 flex flex-wrap gap-3">
                                 <button
                                     type="button"
-                                    class="workspace-button border-rose-500/50 text-rose-200"
+                                    class="workspace-button border-[var(--gf-danger)]/60 text-[var(--gf-danger)]"
                                     :disabled="deleting"
                                     @click="confirmDeletionRequest"
                                 >
-                                    {{ deleting ? 'Submitting request…' : 'Confirm deletion request' }}
+                                    {{ deleting ? $t('feedback.submittingRequest') : $t('feedback.confirmDeletionRequest') }}
                                 </button>
                                 <button
                                     type="button"
@@ -807,7 +816,7 @@ async function confirmDeletionRequest() {
                                     :disabled="deleting"
                                     @click="confirmingDelete = false"
                                 >
-                                    Cancel
+                                    {{ $t('ui.cancel') }}
                                 </button>
                             </div>
                         </div>

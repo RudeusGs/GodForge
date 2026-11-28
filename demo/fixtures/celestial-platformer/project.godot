@@ -1,0 +1,8 @@
+config_version=5
+
+[application]
+
+config/name="Celestial Platformer"
+config/description="Precision 2D platformer demo project."
+run/main_scene="res://scenes/sky_citadel.tscn"
+config/features=PackedStringArray("4.3")

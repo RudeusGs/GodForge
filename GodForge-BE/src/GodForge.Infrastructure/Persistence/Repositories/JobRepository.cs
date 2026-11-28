@@ -119,4 +119,35 @@ public sealed class JobRepository : IJobRepository
 
         return new PagedResult<Job>(items, page, pageSize, totalItems);
     }
+
+    public Task<bool> HasActiveHostedProvisionJobAsync(
+        Guid repositoryId,
+        DateTimeOffset staleBefore,
+        CancellationToken cancellationToken = default)
+        => _context.Jobs.AsNoTracking().AnyAsync(
+            job => job.RepositoryId == repositoryId &&
+                job.Type == JobType.ProvisionHostedRepository &&
+                (job.Status == JobStatus.Queued ||
+                 job.Status == JobStatus.Retrying ||
+                 (job.Status == JobStatus.Running &&
+                  job.LastHeartbeatAt != null &&
+                  job.LastHeartbeatAt > staleBefore)),
+            cancellationToken);
+
+    public async Task CancelHostedProvisionJobsAsync(
+        Guid repositoryId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        var activeJobs = await _context.Jobs
+            .Where(job => job.RepositoryId == repositoryId &&
+                job.Type == JobType.ProvisionHostedRepository &&
+                (job.Status == JobStatus.Queued || job.Status == JobStatus.Retrying || job.Status == JobStatus.Running))
+            .ToListAsync(cancellationToken);
+
+        foreach (var job in activeJobs)
+        {
+            job.Cancel(now);
+        }
+    }
 }

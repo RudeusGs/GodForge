@@ -9,4 +9,5 @@ public sealed record TriggerRepositoryAnalysisCommand(
     string AnalysisProfile,
     bool IncludeAi,
     Guid ActorId,
-    string CorrelationId) : IRequest<Result<Guid>>;
+    string CorrelationId,
+    string? OutputLocale = null) : IRequest<Result<Guid>>;

@@ -78,7 +78,7 @@ test('TC-PROJECT-LIVE-001: organization member assignment, real project role and
   try {
     const collaborator = await context.newPage(); await signIn(collaborator, f.memberEmail, f.password); await collaborator.goto(f.path);
     await expect(collaborator.getByText('developer', { exact: true })).toBeVisible();
-    await expect(collaborator.getByRole('navigation', { name: 'Project sections' }).getByRole('link', { name: 'Settings', exact: true })).toHaveCount(0);
+    await expect(collaborator.getByRole('navigation', { name: 'Navigation', exact: true }).getByRole('link', { name: 'Settings', exact: true })).toHaveCount(0);
     expect((await request.post(`${f.prefix}/members`, { headers: f.memberHeaders, data: { userId: f.ownerId, role: 'projectOwner' } })).status()).toBe(403);
   } finally { await context.close(); }
 });
@@ -91,7 +91,7 @@ test('TC-PROJECT-LIVE-002: role change, escalation denial and immediate revocati
   await row.getByRole('button', { name: 'Change role', exact: true }).click();
   await page.getByLabel('Project role', { exact: true }).selectOption('reviewer');
   await page.getByRole('button', { name: 'Confirm role change', exact: true }).click();
-  await expect(row.getByText('reviewer · active', { exact: true })).toBeVisible();
+  await expect(row.getByText('Reviewer · Active', { exact: true })).toBeVisible();
   const memberResponse = await request.get(`${f.prefix}/members`, { headers: f.ownerHeaders, params: { search: f.memberEmail } });
   const target = (await memberResponse.json()).data[0] as { version: number; role: string };
   expect(target.role).toBe('reviewer');
@@ -243,7 +243,7 @@ test('TC-WORKSPACE-LIVE-001: verified account signs in, creates organization/pro
   expect(org.currentUserRole).toBe('organizationOwner');
   expect(org.version).toBe(1);
   await expect(page).toHaveURL(new RegExp(`/organizations/${org.id}/projects$`));
-  await expect(page.getByLabel('Organization', { exact: true })).toHaveValue(org.id);
+  await expect(page.getByRole('button', { name: 'Switch workspace', exact: true })).toContainText(`Acceptance studio ${suffix}`);
   await page.getByRole('button', { name: 'New project' }).click();
   await page.getByLabel('Name', { exact: true }).fill(`Acceptance game ${suffix}`);
   await page.getByLabel('Slug', { exact: true }).fill(`game-${suffix}`);
@@ -281,7 +281,7 @@ test('TC-WORKSPACE-LIVE-001: verified account signs in, creates organization/pro
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: '../artifacts/workspace-live-mobile.png', fullPage: true });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.locator('summary').click();
+  await page.locator('header .account-trigger').click();
   await page.getByRole('link', { name: 'Security sessions', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Active and recent sessions' })).toBeVisible();
 });
@@ -317,8 +317,9 @@ test('TC-WORKSPACE-LIVE-002: end-to-end organization invitations via Mailpit, ro
   const orgId = ((await orgCreatedRes.json()).data as { id: string }).id;
 
   // 2. Owner navigates to Invitations and sends an invitation to Collaborator
-  await page.getByRole('navigation', { name: 'Workspace' }).getByRole('link', { name: 'Invitations' }).click();
+  await page.getByRole('navigation', { name: 'Navigation', exact: true }).getByRole('link', { name: 'Invitations' }).click();
   await expect(page.getByRole('heading', { name: 'Invitations', exact: true })).toBeVisible();
+  await page.locator('details.work-disclosure summary').click();
   await page.getByLabel('Invitee email').fill(collabEmail);
   await page.getByLabel('Organization role').selectOption('organizationMember');
   await page.getByRole('button', { name: 'Send invitation' }).click();
@@ -384,14 +385,14 @@ test('TC-WORKSPACE-LIVE-002: end-to-end organization invitations via Mailpit, ro
 
     // Collaborator is organizationMember -> no administrative controls on Members page
     await collabPage
-      .getByRole('navigation', { name: 'Workspace' })
+      .getByRole('navigation', { name: 'Navigation', exact: true })
       .getByRole('link', { name: 'Members' })
       .click();
     await expect(collabPage.getByRole('button', { name: 'Manage role' })).toHaveCount(0);
 
     // 5. Owner promotes Collaborator to organizationAdmin
     await page
-      .getByRole('navigation', { name: 'Workspace' })
+      .getByRole('navigation', { name: 'Navigation', exact: true })
       .getByRole('link', { name: 'Members' })
       .click();
     const collabMemberRow = page
@@ -406,7 +407,7 @@ test('TC-WORKSPACE-LIVE-002: end-to-end organization invitations via Mailpit, ro
 
     // 6. Owner updates general settings and transfers ownership to Collaborator
     await page
-      .getByRole('navigation', { name: 'Workspace' })
+      .getByRole('navigation', { name: 'Navigation', exact: true })
       .getByRole('link', { name: 'Settings' })
       .click();
     const updatedSlug = `collab-renamed-${suffix}`;
@@ -430,7 +431,7 @@ test('TC-WORKSPACE-LIVE-002: end-to-end organization invitations via Mailpit, ro
     // 7. Collaborator (now sole OrganizationOwner) verifies server-enforced LAST_OWNER_REQUIRED on self-leave, then removes previous owner
     await collabPage.reload();
     await expect(
-      collabPage.getByText('organizationOwner · active', { exact: true })
+      collabPage.getByText('Organization owner · Active', { exact: true })
     ).toBeVisible();
     const collabSelfRow = collabPage
       .getByRole('listitem')
@@ -458,7 +459,7 @@ test('TC-WORKSPACE-LIVE-002: end-to-end organization invitations via Mailpit, ro
 
     // 8. Collaborator (OrganizationOwner) requests organization deletion in Settings -> Danger zone
     await collabPage
-      .getByRole('navigation', { name: 'Workspace' })
+      .getByRole('navigation', { name: 'Navigation', exact: true })
       .getByRole('link', { name: 'Settings' })
       .click();
     await collabPage.getByLabel(new RegExp(`Type ${updatedSlug} to confirm`)).fill(updatedSlug);

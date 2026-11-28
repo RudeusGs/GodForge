@@ -1,7 +1,9 @@
+using GodForge.Application.Common.Interfaces;
 using GodForge.Application.Common.Interfaces.Repositories;
 using GodForge.Application.Common.Models;
 using GodForge.Application.Common.Security;
 using GodForge.Application.Features.Repositories.DTOs;
+using GodForge.Domain.Enums;
 using MediatR;
 
 namespace GodForge.Application.Features.Repositories.Queries.GetRepository;
@@ -10,13 +12,16 @@ public sealed class GetRepositoryQueryHandler : IRequestHandler<GetRepositoryQue
 {
     private readonly IGitRepositoryRepository _repositories;
     private readonly IAuthorizationService _authorization;
+    private readonly IHostedGitService? _hostedGit;
 
     public GetRepositoryQueryHandler(
         IGitRepositoryRepository repositories,
-        IAuthorizationService authorization)
+        IAuthorizationService authorization,
+        IHostedGitService? hostedGit = null)
     {
         _repositories = repositories;
         _authorization = authorization;
+        _hostedGit = hostedGit;
     }
 
     public async Task<Result<RepositoryDto>> Handle(GetRepositoryQuery request, CancellationToken cancellationToken)
@@ -31,8 +36,12 @@ public sealed class GetRepositoryQueryHandler : IRequestHandler<GetRepositoryQue
         }
 
         var repository = await _repositories.GetByProjectIdAsync(request.ProjectId, cancellationToken);
-        return repository is null
-            ? ApplicationError.NotFound("REPOSITORY_NOT_CONNECTED", "No repository is connected to this project.")
-            : RepositoryDto.From(repository);
+        if (repository is null)
+            return ApplicationError.NotFound("REPOSITORY_NOT_CONNECTED", "No repository is connected to this project.");
+
+        var sshCloneUrl = repository.Mode == RepositoryMode.InternalHosted && !string.IsNullOrWhiteSpace(repository.CloneUrlSanitized)
+            ? _hostedGit?.BuildSshCloneUrl(repository.CloneUrlSanitized)
+            : null;
+        return RepositoryDto.From(repository, sshCloneUrl);
     }
 }

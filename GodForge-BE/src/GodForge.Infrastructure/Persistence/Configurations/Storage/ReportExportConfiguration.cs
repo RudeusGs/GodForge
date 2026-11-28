@@ -19,6 +19,8 @@ public sealed class ReportExportConfiguration : IEntityTypeConfiguration<ReportE
         builder.Property(r => r.Type).HasColumnName("type").HasConversion<string>().HasMaxLength(40).IsRequired();
         builder.Property(r => r.Status).HasColumnName("status").HasCamelCaseEnumConversion().HasMaxLength(30).IsRequired();
         builder.Property(r => r.FilePath).HasColumnName("file_path").HasMaxLength(500);
+        builder.Property(r => r.OutputLocale).HasColumnName("output_locale").HasMaxLength(16);
+        builder.Property(r => r.IncludeAiAdvisory).HasColumnName("include_ai_advisory").HasDefaultValue(true).IsRequired();
         builder.Property(r => r.ExpiresAt).HasColumnName("expires_at").HasColumnType("timestamptz");
 
         builder.Property(r => r.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz").IsRequired();

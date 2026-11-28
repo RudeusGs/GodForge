@@ -16,5 +16,8 @@ public enum JobType
     FinalizeAnalysis,
     DiffScene,
     GeneratePreview,
-    NotificationDispatch
+    NotificationDispatch,
+    ReconcileHostedRepository,
+    GenerateReport,
+    ProvisionForgejoIdentity
 }

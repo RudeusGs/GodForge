@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { formatLocaleDate, i18n as messageCatalog } from '@/i18n';
+import { formatRoleLabel, formatStatusLabel } from '@/i18n/labels';
 import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { projectsApi } from '@/api/workspace/projects.api';
@@ -6,7 +8,6 @@ import type { OrganizationMember, ProjectMember, ProjectRole } from '@/api/works
 import { projectRoles, useProjectWorkspace } from '@/features/workspace/projectWorkspace';
 import { useResource } from '@/features/workspace/workspaceState';
 import { useAuthStore } from '@/stores/auth.store';
-import ProjectSectionNav from '@/components/workspace/ProjectSectionNav.vue';
 import ProjectMemberPicker from '@/components/workspace/ProjectMemberPicker.vue';
 import PageControls from '@/components/workspace/PageControls.vue';
 import ResourceState from '@/components/workspace/ResourceState.vue';
@@ -46,13 +47,13 @@ async function add() {
     if (!candidate.value || !mutable.value || !manager.value) return;
     addKey ||= crypto.randomUUID();
     const input = { userId: candidate.value.userId, role: newRole.value };
-    await mutate(projectId => projectsApi.addMember(projectId, input, addKey), 'Project member added.', async () => { adding.value = false; candidate.value = undefined; await loadMembers(); });
+    await mutate(projectId => projectsApi.addMember(projectId, input, addKey), messageCatalog.global.t('feedback.projectMemberAdded'), async () => { adding.value = false; candidate.value = undefined; await loadMembers(); });
 }
 async function update() {
     if (!editing.value) return;
     const isCurrent = captureContext();
     const member = editing.value;
-    await mutate(projectId => projectsApi.updateMember(projectId, member.userId, { role: editedRole.value, version: member.version }), 'Project role updated.', async () => { editing.value = undefined; await loadMembers(); });
+    await mutate(projectId => projectsApi.updateMember(projectId, member.userId, { role: editedRole.value, version: member.version }), messageCatalog.global.t('feedback.projectRoleUpdated'), async () => { editing.value = undefined; await loadMembers(); });
     // A conflict requires selecting the freshly loaded member before another submission.
     if (isCurrent() && actionError.value) { editing.value = undefined; await loadMembers(); }
 }
@@ -60,7 +61,7 @@ async function remove() {
     if (!removing.value) return;
     const member = removing.value;
     const self = member.userId === auth.user?.id;
-    await mutate(projectId => projectsApi.removeMember(projectId, member.userId), self ? 'You left the project.' : 'Project member removed. Organization membership is retained.', async () => {
+    await mutate(projectId => projectsApi.removeMember(projectId, member.userId), self ? messageCatalog.global.t('feedback.youLeftTheProject') : messageCatalog.global.t('feedback.projectMemberRemovedOrganizationMembershipIsRetained'), async () => {
         removing.value = undefined;
         if (self) await router.replace({ name: 'organizationProjects', params: { organizationId: data.value?.org.id ?? String(router.currentRoute.value.params.organizationId) } });
         else await loadMembers();
@@ -70,49 +71,60 @@ async function remove() {
 <template>
     <ResourceState :loading="loading" :error="error" @retry="load">
         <template v-if="data">
-            <nav aria-label="Breadcrumb" class="text-sm text-cyan-300"><router-link :to="{ name: 'organizationProjects', params: { organizationId: data.org.id } }">{{ data.org.name }} / Projects</router-link></nav>
-            <h1 class="mt-4 break-words text-3xl font-semibold">{{ data.project.name }} · Members</h1>
-            <ProjectSectionNav :project="data.project" />
-            <p class="mb-4 text-slate-400">Project status: {{ data.project.status }}. Project access requires active organization membership.</p>
-            <button v-if="manager && mutable" class="workspace-button" :disabled="busy" @click="adding = !adding; candidate = undefined">Add member</button>
-            <p v-if="actionError" role="alert" class="my-4 text-rose-300">{{ actionError }}</p>
-            <p v-if="success" role="status" class="my-4 text-cyan-300">{{ success }}</p>
-            <WorkspaceActionPanel v-if="adding && manager && mutable" aria-label="Add project member">
-                <h2 class="text-xl font-semibold">Add organization member</h2>
-                <p class="my-3 text-slate-400">Select an active organization member. External collaborators must first accept an <router-link class="text-cyan-300 underline" :to="{ name: 'organizationOverview', params: { organizationId: data.org.id } }">organization invitation</router-link>.</p>
+            <nav :aria-label="$t('ui.breadcrumb')" class="text-xs font-medium text-[var(--gf-brand)]"><router-link :to="{ name: 'organizationProjects', params: { organizationId: data.org.id } }" class="hover:underline">{{ data.org.name }} {{ $t('ui.projectsLabel') }}</router-link></nav>
+            <div class="mt-2 flex flex-wrap items-start justify-between gap-4">
+                <div>
+                    <h1 class="break-words text-2xl font-semibold tracking-tight">{{ data.project.name }} {{ $t('ui.membersLabel') }}</h1>
+                    <p class="mt-1 text-xs text-[var(--gf-text-secondary)]">{{ $t('ui.projectStatus') }} {{ formatStatusLabel(data.project.status) }}{{ $t('ui.projectAccessRequiresActiveOrganizationMembership') }}</p>
+                </div>
+                <button v-if="manager && mutable" class="gf-btn-primary" :disabled="busy" @click="adding = !adding; candidate = undefined">{{ $t('ui.addMember') }}</button>
+            </div>
+            <p v-if="actionError" role="alert" class="my-4 rounded-lg border border-[var(--gf-danger)]/40 bg-[var(--gf-danger-soft)] px-4 py-2.5 text-sm text-[var(--gf-danger)]">{{ actionError }}</p>
+            <p v-if="success" role="status" class="my-4 rounded-lg border border-[var(--gf-success)]/40 bg-[var(--gf-success-soft)] px-4 py-2.5 text-sm text-[var(--gf-success)]">{{ success }}</p>
+            <WorkspaceActionPanel v-if="adding && manager && mutable" :aria-label="$t('ui.addProjectMember')">
+                <h2 class="text-lg font-semibold">{{ $t('ui.addOrganizationMember') }}</h2>
+                <p class="my-2 text-xs text-[var(--gf-text-secondary)]">{{ $t('ui.selectAnActiveOrganizationMemberExternalCollaborators') }} <router-link class="text-[var(--gf-brand)] underline" :to="{ name: 'organizationOverview', params: { organizationId: data.org.id } }">{{ $t('ui.organizationInvitationLabel') }}</router-link>.</p>
                 <ProjectMemberPicker :key="identity" :organization-id="data.org.id" :project-id="id" source="organization" @select="candidate = $event" />
-                <form v-if="candidate" class="space-y-4" @submit.prevent="add">
-                    <p>Selected: {{ candidate.displayName }} · {{ candidate.email }}</p>
-                    <label class="block">New member role<select v-model="newRole" class="workspace-input"><option v-for="value in allowedRoles" :key="value" :value="value">{{ value }}</option></select></label>
-                    <button class="workspace-button" :disabled="busy">Confirm add member</button>
+                <form v-if="candidate" class="mt-3 space-y-4" @submit.prevent="add">
+                    <p class="text-sm">{{ $t('ui.selectedLabel') }} <strong>{{ candidate.displayName }}</strong> · {{ candidate.email }}</p>
+                    <label class="block text-xs font-medium text-[var(--gf-text-secondary)]">{{ $t('ui.newMemberRole') }}<select v-model="newRole" class="workspace-input"><option v-for="value in allowedRoles" :key="value" :value="value">{{ formatRoleLabel(value) }}</option></select></label>
+                    <button class="gf-btn-primary" :disabled="busy">{{ $t('ui.confirmAddMember') }}</button>
                 </form>
-                <button class="workspace-button mt-3" :disabled="busy" @click="adding = false">Cancel adding</button>
+                <button class="workspace-button mt-3" :disabled="busy" @click="adding = false">{{ $t('ui.cancelAdding') }}</button>
             </WorkspaceActionPanel>
-            <form class="my-6 flex flex-wrap items-end gap-3" @submit.prevent="page = 1; applied = search.trim()">
-                <label class="grow">Search members<input v-model="search" class="workspace-input" type="search" /></label>
-                <label>Role filter<select v-model="role" class="workspace-input" @change="page = 1"><option value="">All roles</option><option v-for="value in projectRoles" :key="value">{{ value }}</option></select></label>
-                <label>Status filter<select v-model="status" class="workspace-input" @change="page = 1"><option value="">All statuses</option><option>active</option><option>suspended</option><option>removed</option></select></label>
-                <button class="workspace-button">Search</button>
+            <form class="workspace-panel my-5 flex flex-wrap items-end gap-3" @submit.prevent="page = 1; applied = search.trim()">
+                <label class="grow text-xs font-medium text-[var(--gf-text-secondary)]">{{ $t('ui.searchMembers') }}<input v-model="search" class="workspace-input" type="search" :placeholder="$t('ui.nameOrEmail')" /></label>
+                <label class="text-xs font-medium text-[var(--gf-text-secondary)]">{{ $t('ui.roleFilter') }}<select v-model="role" class="workspace-input" @change="page = 1"><option value="">{{ $t('ui.allRoles') }}</option><option v-for="value in projectRoles" :key="value" :value="value">{{ formatRoleLabel(value) }}</option></select></label>
+                <label class="text-xs font-medium text-[var(--gf-text-secondary)]">{{ $t('ui.statusFilter') }}<select v-model="status" class="workspace-input" @change="page = 1"><option value="">{{ $t('ui.allStatuses') }}</option><option value="active">{{ $t('ui.active') }}</option><option value="suspended">{{ $t('ui.suspended') }}</option><option value="removed">{{ $t('ui.removed') }}</option></select></label>
+                <button class="workspace-button">{{ $t('ui.search') }}</button>
             </form>
             <ResourceState :loading="membersLoading" :error="membersError" @retry="loadMembers">
-                <p v-if="directory && !directory.data.length" class="workspace-panel">No project members match these filters.</p>
-                <ul v-if="directory" aria-label="Project members" class="space-y-3">
+                <p v-if="directory && !directory.data.length" class="workspace-panel text-sm text-[var(--gf-text-muted)]">{{ $t('ui.noProjectMembersMatchTheseFilters') }}</p>
+                <ul v-if="directory" :aria-label="$t('ui.projectMembers')" class="space-y-3">
                     <li v-for="member in directory.data" :key="member.userId" class="workspace-panel flex flex-wrap items-center justify-between gap-4">
-                        <div class="min-w-0 break-words"><h2 class="font-semibold">{{ member.displayName }}</h2><p class="break-all text-sm text-slate-400">{{ member.email }}</p><p class="mt-2">{{ member.role }} · {{ member.status }}</p><p class="text-sm text-slate-400">Joined {{ new Date(member.joinedAt).toLocaleDateString() }} · Membership version {{ member.version }}</p></div>
+                        <div class="min-w-0 break-words">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <h2 class="text-sm font-semibold">{{ member.displayName }}</h2>
+                                <span class="rounded-full border border-[var(--gf-brand)]/40 bg-[var(--gf-brand-soft)] px-2 py-0.5 font-mono text-[11px] text-[var(--gf-brand)]">{{ formatRoleLabel(member.role) }}</span>
+                                <span class="rounded-full border border-[var(--gf-border)] bg-[var(--gf-elevated)] px-2 py-0.5 text-[11px] text-[var(--gf-text-secondary)]">{{ formatStatusLabel(member.status) }}</span>
+                            </div>
+                            <p class="mt-1 break-all font-mono text-xs text-[var(--gf-text-muted)]">{{ member.email }}</p>
+                            <p class="mt-1.5 text-xs text-[var(--gf-text-muted)]"><span>{{ formatRoleLabel(member.role) }} · {{ formatStatusLabel(member.status) }}</span> {{ $t('ui.joinedLabel') }} {{ formatLocaleDate(member.joinedAt) }} {{ $t('ui.membershipVersion') }} {{ member.version }}</p>
+                        </div>
                         <div class="flex flex-wrap gap-2">
-                            <button v-if="canManage(member)" class="workspace-button" :disabled="busy" @click="edit(member)">Change role</button>
-                            <button v-if="canManage(member) || (mutable && member.status === 'active' && member.userId === auth.user?.id)" class="workspace-button" :disabled="busy" @click="removing = member">{{ member.userId === auth.user?.id ? 'Leave project' : 'Remove member' }}</button>
+                            <button v-if="canManage(member)" class="workspace-button text-xs" :disabled="busy" @click="edit(member)">{{ $t('ui.changeRole') }}</button>
+                            <button v-if="canManage(member) || (mutable && member.status === 'active' && member.userId === auth.user?.id)" class="workspace-button text-xs text-[var(--gf-danger)]" :disabled="busy" @click="removing = member">{{ member.userId === auth.user?.id ? $t('feedback.leaveProject') : $t('feedback.removeMember') }}</button>
                         </div>
                     </li>
                 </ul>
                 <PageControls v-if="directory" :page="page" :total="directory.meta.totalCount" @change="page = $event" />
             </ResourceState>
-            <WorkspaceActionPanel v-if="editing" aria-label="Confirm role change">
-                <h2 class="text-xl font-semibold">Change role for {{ editing.displayName }}</h2>
-                <form class="mt-4 space-y-4" @submit.prevent="update"><label for="project-member-role" class="block">Project role</label><select id="project-member-role" v-model="editedRole" class="workspace-input"><option v-for="value in allowedRoles" :key="value">{{ value }}</option></select><p>Confirm this change to project authority. The server protects the last active owner.</p><button class="workspace-button" :disabled="busy">Confirm role change</button><button type="button" class="workspace-button ml-3" :disabled="busy" @click="editing = undefined">Cancel</button></form>
+            <WorkspaceActionPanel v-if="editing" :aria-label="$t('ui.confirmRoleChange')">
+                <h2 class="text-lg font-semibold">{{ $t('ui.changeRoleFor') }} {{ editing.displayName }}</h2>
+                <form class="mt-4 space-y-4" @submit.prevent="update"><label for="project-member-role" class="block text-xs font-medium text-[var(--gf-text-secondary)]">{{ $t('ui.projectRole') }}</label><select id="project-member-role" v-model="editedRole" class="workspace-input"><option v-for="value in allowedRoles" :key="value" :value="value">{{ formatRoleLabel(value) }}</option></select><p class="text-xs text-[var(--gf-text-muted)]">{{ $t('ui.confirmThisChangeToProjectAuthorityThe') }}</p><button class="gf-btn-primary" :disabled="busy">{{ $t('ui.confirmRoleChange') }}</button><button type="button" class="workspace-button ml-3" :disabled="busy" @click="editing = undefined">{{ $t('ui.cancel') }}</button></form>
             </WorkspaceActionPanel>
-            <WorkspaceActionPanel v-if="removing" aria-label="Confirm member removal">
-                <h2 class="text-xl font-semibold">Remove {{ removing.displayName }} from this project?</h2><p class="my-4">Project access is revoked immediately. Organization membership remains. The last active owner must transfer ownership first.</p><button class="workspace-button" :disabled="busy" @click="remove">Confirm removal</button><button class="workspace-button ml-3" :disabled="busy" @click="removing = undefined">Cancel</button>
+            <WorkspaceActionPanel v-if="removing" :aria-label="$t('ui.confirmMemberRemoval')">
+                <h2 class="text-lg font-semibold">{{ $t('ui.remove') }} {{ removing.displayName }} {{ $t('ui.fromThisProject') }}</h2><p class="my-3 text-sm text-[var(--gf-text-secondary)]">{{ $t('ui.projectAccessIsRevokedImmediatelyOrganizationMembership') }}</p><button class="workspace-button border-[var(--gf-danger)]/50 text-[var(--gf-danger)]" :disabled="busy" @click="remove">{{ $t('ui.confirmRemoval') }}</button><button class="workspace-button ml-3" :disabled="busy" @click="removing = undefined">{{ $t('ui.cancel') }}</button>
             </WorkspaceActionPanel>
         </template>
     </ResourceState>

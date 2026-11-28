@@ -1,0 +1,7 @@
+[gd_resource type="Resource" format=3 uid="uid://emberfall_stats"]
+
+[resource]
+max_health = 100
+stamina = 80
+base_attack = 18
+ember_resistance = 0.25

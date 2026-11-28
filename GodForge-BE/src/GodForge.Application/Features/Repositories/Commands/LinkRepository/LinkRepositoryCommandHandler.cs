@@ -12,24 +12,32 @@ namespace GodForge.Application.Features.Repositories.Commands.LinkRepository;
 
 public sealed class LinkRepositoryCommandHandler : IRequestHandler<LinkRepositoryCommand, Result<RepositoryDto>>
 {
+    private static readonly TimeSpan ActiveProvisionLeaseWindow = TimeSpan.FromMinutes(3);
+
     private readonly IGitRepositoryRepository _repositories;
     private readonly IAuthorizationService _authorization;
     private readonly IUnitOfWork _unitOfWork;
     private readonly IActivityWriter _activityWriter;
     private readonly IClock _clock;
+    private readonly IJobRepository? _jobs;
+    private readonly IHostedGitService? _hostedProvider;
 
     public LinkRepositoryCommandHandler(
         IGitRepositoryRepository repositories,
         IAuthorizationService authorization,
         IUnitOfWork unitOfWork,
         IActivityWriter activityWriter,
-        IClock clock)
+        IClock clock,
+        IJobRepository? jobs = null,
+        IHostedGitService? hostedProvider = null)
     {
         _repositories = repositories;
         _authorization = authorization;
         _unitOfWork = unitOfWork;
         _activityWriter = activityWriter;
         _clock = clock;
+        _jobs = jobs;
+        _hostedProvider = hostedProvider;
     }
 
     public async Task<Result<RepositoryDto>> Handle(
@@ -45,17 +53,54 @@ public sealed class LinkRepositoryCommandHandler : IRequestHandler<LinkRepositor
             return ApplicationError.Forbidden("SECURITY_FORBIDDEN", "You do not have permission to configure this repository.");
         }
 
-        if (await _repositories.GetByProjectIdAsync(request.ProjectId, cancellationToken) is not null)
-        {
-            return ApplicationError.Conflict("REPOSITORY_ALREADY_CONNECTED", "A repository is already connected to this project.");
-        }
-
         if (!EnumText.TryParseDefined<GitProvider>(request.Provider, out var provider) || provider == GitProvider.Forgejo)
         {
             return ApplicationError.Validation("REPOSITORY_PROVIDER_INVALID", "Use GitHub, GitLab, Bitbucket, or Generic for an external linked repository.");
         }
 
         var now = _clock.UtcNow;
+        var existing = await _repositories.GetByProjectIdAsync(request.ProjectId, cancellationToken);
+        if (existing is not null)
+        {
+            var canReplaceFailedHosted = existing.Mode == RepositoryMode.InternalHosted &&
+                existing.HostedRepositoryId is null &&
+                existing.GitRepositoryStatus is GitRepositoryStatus.ProvisioningFailed or GitRepositoryStatus.RecoveryRequired;
+
+            if (!canReplaceFailedHosted)
+            {
+                return ApplicationError.Conflict("REPOSITORY_ALREADY_CONNECTED", "A repository is already connected to this project.");
+            }
+
+            if (_jobs is not null && await _jobs.HasActiveHostedProvisionJobAsync(existing.Id, now.Subtract(ActiveProvisionLeaseWindow), cancellationToken))
+            {
+                return ApplicationError.Conflict("REPOSITORY_PROVISIONING_IN_PROGRESS", "A repository provisioning attempt is still active.");
+            }
+
+            if (_hostedProvider is { IsConfigured: true } && !string.IsNullOrWhiteSpace(existing.ProvisionIdentity))
+            {
+                try
+                {
+                    if (await _hostedProvider.FindOwnedRepositoryAsync(existing.ProvisionIdentity, cancellationToken) is not null)
+                    {
+                        existing.MarkRecoveryRequired("REPOSITORY_RECOVERY_REQUIRED", now);
+                        await _unitOfWork.SaveChangesAsync(cancellationToken);
+                        return ApplicationError.Conflict("REPOSITORY_RECOVERY_REQUIRED", "The hosted repository already exists on the provider and must be recovered instead of replaced.");
+                    }
+                }
+                catch (HostedGitException)
+                {
+                    // Provider unreachable during outage: allow switching away from the failed unprovisioned setup.
+                }
+            }
+
+            existing.AbandonFailedHostedSetup(now);
+            if (_jobs is not null)
+                await _jobs.CancelHostedProvisionJobsAsync(existing.Id, now, cancellationToken);
+
+            // Flush soft-delete before inserting replacement so partial unique index (deleted_at IS NULL) succeeds cleanly.
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+        }
+
         var repository = GitRepository.CreateLinked(
             request.ProjectId,
             request.RemoteUrl,

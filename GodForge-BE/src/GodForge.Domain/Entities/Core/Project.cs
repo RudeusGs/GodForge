@@ -117,6 +117,14 @@ public sealed class Project : BaseAuditableEntity, ISoftDeletable
         UpdatedAt = now;
     }
 
+    public void UpdateHealthScore(int score, DateTimeOffset now, string? godotVersion = null)
+    {
+        HealthScore = Math.Clamp(score, 0, 100);
+        if (!string.IsNullOrWhiteSpace(godotVersion))
+            GodotVersion = godotVersion.Trim();
+        UpdatedAt = now;
+    }
+
     private void EnsureMutable(long expectedVersion)
     {
         EnsureVersion(expectedVersion);

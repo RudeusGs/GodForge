@@ -26,6 +26,17 @@ public static class Permissions
     public const string ActivityRead = "activity.read";
     public const string NotificationsRead = "notifications.read";
     public const string SettingsUpdate = "settings.update";
+    public const string FindingsComment = "findings.comment";
+    public const string FindingsAssign = "findings.assign";
+    public const string FindingsResolve = "findings.resolve";
+    public const string FindingsSuppress = "findings.suppress";
+    public const string AssetsReadPublic = "assets.readPublic";
+    public const string AssetsReadProtected = "assets.readProtected";
+    public const string AssetsUpload = "assets.upload";
+    public const string AssetsManagePolicy = "assets.managePolicy";
+    public const string ReportsExport = "reports.export";
+    public const string ProjectAuditRead = "projectAudit.read";
+    public const string OrganizationAuditRead = "organizationAudit.read";
 
     public const string OrganizationsRead = "organizations.read";
     public const string OrganizationsUpdate = "organizations.update";

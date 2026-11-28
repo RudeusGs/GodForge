@@ -9,7 +9,7 @@ public sealed class GeminiSettings
     public string ApiKey { get; set; } = string.Empty;
 
     [MaxLength(100)]
-    public string Model { get; set; } = "gemini-2.5-flash";
+    public string Model { get; set; } = "gemini-3.8-flash";
 
     [MaxLength(500)]
     public string Endpoint { get; set; } = "https://generativelanguage.googleapis.com";

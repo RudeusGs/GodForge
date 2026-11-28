@@ -16,6 +16,7 @@ builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddIdentityInfrastructure(builder.Configuration);
 builder.Services.AddApiServices(builder.Configuration, builder.Environment);
+builder.Services.AddSignalR();
 builder.Services.AddHealthChecks()
     .AddCheck<DatabaseHealthCheck>("database", tags: ["ready"])
     .AddCheck<CacheHealthCheck>("cache", tags: ["ready"])
@@ -72,6 +73,7 @@ app.MapHealthChecks("/health", new HealthCheckOptions
     Predicate = registration => registration.Tags.Contains("ready")
 });
 app.MapControllers();
+app.MapHub<GodForge.Api.Hubs.WorkspaceHub>("/hubs/workspace");
 if (app.Environment.IsDevelopment())
 {
     app.MapGet("/", context =>

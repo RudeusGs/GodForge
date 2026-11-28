@@ -12,6 +12,7 @@ public sealed class AiAnalysisRun : BaseEntity
     public string Provider { get; private set; } = default!;
     public string Model { get; private set; } = default!;
     public string PromptVersion { get; private set; } = default!;
+    public string? OutputLocale { get; private set; }
     public string InputHash { get; private set; } = default!;
     public RunStatus Status { get; private set; }
     public string? Summary { get; private set; }
@@ -34,8 +35,12 @@ public sealed class AiAnalysisRun : BaseEntity
         string model,
         string promptVersion,
         string inputHash,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        string? outputLocale = OutputLocales.Default)
     {
+        if (outputLocale is not null && !OutputLocales.IsSupported(outputLocale))
+            throw new ArgumentException($"Unsupported AI output locale '{outputLocale}'.", nameof(outputLocale));
+
         return new AiAnalysisRun
         {
             Id = Guid.NewGuid(),
@@ -46,6 +51,7 @@ public sealed class AiAnalysisRun : BaseEntity
             Provider = provider,
             Model = model,
             PromptVersion = promptVersion,
+            OutputLocale = outputLocale,
             InputHash = inputHash,
             Status = RunStatus.Running,
             StartedAt = now

@@ -70,6 +70,7 @@ public abstract class BaseApiController : ControllerBase
             ErrorType.Unauthorized => Unauthorized(errorResponse),
             ErrorType.Forbidden => StatusCode(StatusCodes.Status403Forbidden, errorResponse),
             ErrorType.TooManyRequests => StatusCode(StatusCodes.Status429TooManyRequests, errorResponse),
+            ErrorType.ServiceUnavailable => StatusCode(StatusCodes.Status503ServiceUnavailable, errorResponse),
             _ => StatusCode(StatusCodes.Status500InternalServerError, errorResponse)
         };
     }

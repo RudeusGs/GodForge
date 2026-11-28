@@ -21,6 +21,7 @@ public static class DependencyInjection
         services.AddScoped<Features.Projects.IProjectLifecycleService, Features.Projects.ProjectLifecycleService>();
         services.AddScoped<Features.Projects.IProjectMembershipService, Features.Projects.ProjectMembershipService>();
         services.AddScoped<Features.Projects.IProjectSettingsService, Features.Projects.ProjectSettingsService>();
+        services.AddScoped<Common.Interfaces.IAutomaticGitIdentityEnqueuer, Features.Repositories.GitIdentity.AutomaticGitIdentityEnqueuer>();
 
         return services;
     }

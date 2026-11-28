@@ -1,38 +1,91 @@
-export type RepositoryMode = 'ExternalLinked' | 'InternalHosted'
-export type RepositoryStatus = 'Unconfigured' | 'Configured' | 'Cloning' | 'Ready' | 'Error' | 'Disabled'
-
 export interface RepositoryDto {
   id: string
   projectId: string
-  mode: RepositoryMode
+  mode: string
   provider: string
   cloneUrl: string
+  sshCloneUrl?: string | null
+  hostedName?: string | null
+  provisionGeneration?: number
   defaultBranch: string
-  status: RepositoryStatus
+  status: string
   autoAnalyzeEnabled: boolean
   currentCommitHash?: string | null
   repositorySizeBytes?: number | null
   lastSyncedAt?: string | null
   lastErrorCode?: string | null
+  accessRequestedAt?: string | null
+  accessReconciledAt?: string | null
+  accessErrorCode?: string | null
+  accessGeneration?: number
+  accessConfirmedGeneration?: number
+  webhookConfirmedAt?: string | null
 }
 
-export interface LinkRepositoryRequest {
-  remoteUrl: string
-  provider: 'GitHub' | 'GitLab' | 'Bitbucket' | 'Generic'
-  defaultBranch: string
-  externalRepositoryId?: string | null
-  autoAnalyzeEnabled: boolean
+export interface GitIdentityStatusDto {
+  automaticProvisioningEnabled: boolean
+  status: 'NotProvisioned' | 'Pending' | 'Provisioning' | 'Ready' | 'Failed' | 'Conflict' | 'Suspended' | 'Revoked' | string
+  source?: 'Automatic' | 'ManualLegacy' | string | null
+  username?: string | null
+  providerUrl?: string | null
+  lastErrorCode?: string | null
+  verifiedAt?: string | null
+  updatedAt?: string | null
+  canRetryProvisioning: boolean
 }
 
-export type AiAdvisoryMode = 'health_overview' | 'commit_review' | 'architecture_review'
-
-export interface TriggerRepositoryAnalysisRequest {
-  branch?: string | null
-  /** Legacy wire name: selects optional AI advisory intent, not a deterministic profile. */
-  analysisProfile: AiAdvisoryMode
-  includeAi: boolean
+export interface GitSshKeyDto {
+  id: number
+  title: string
+  fingerprint: string
+  keyType: string
+  createdAt: string
 }
 
-export interface JobAcceptedDto {
-  jobId: string
+export interface GitCredentialsDto {
+  username: string
+  password: string
+}
+
+export interface RecoverHostedRepositoryResult {
+  outcome: 'Recovering' | 'ConfirmedNotCreated' | string
+  jobId?: string | null
+}
+
+export interface RepositoryBranch {
+  name: string
+  commitSha: string
+  isDefault: boolean
+  isProtected: boolean
+}
+
+export interface RepositoryCommit {
+  sha: string
+  shortSha: string
+  message: string
+  author: string
+  timestamp: string
+  parentShas: string[]
+  treeSha: string
+  authorEmail: string
+}
+
+export interface RepositoryTreeEntry {
+  name: string
+  path: string
+  type: string
+  size: number
+  sha: string
+}
+
+export interface RepositoryTree {
+  commitSha: string
+  entries: RepositoryTreeEntry[]
+}
+
+export interface RepositoryBlob {
+  commitSha: string
+  path: string
+  content: string
+  size: number
 }

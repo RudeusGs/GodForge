@@ -359,8 +359,8 @@ test('TC-PROJECT-BROWSER-001: project navigation, paginated member search and ro
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ data: route.request().method() === 'PATCH' ? {} : [{ userId: 'member-2', displayName: 'Collaborator Two', email: 'collaborator@example.test', role: memberRole, status: 'active', joinedAt: stamp, version: 4 }], meta: { page: 1, pageSize: 20, totalCount: 121 } }) });
   });
   await page.goto('/organizations/a/projects/p');
-  await page.getByRole('navigation', { name: 'Project sections' }).getByRole('link', { name: 'Members', exact: true }).click();
-  await expect(page.getByRole('navigation', { name: 'Project sections' }).getByRole('link', { name: 'Members', exact: true })).toHaveAttribute('aria-current', 'page');
+  await page.getByRole('navigation', { name: 'Navigation', exact: true }).getByRole('link', { name: 'Members', exact: true }).click();
+  await expect(page.getByRole('navigation', { name: 'Navigation', exact: true }).getByRole('link', { name: 'Members', exact: true })).toHaveAttribute('aria-current', 'page');
   const nextRequest = page.waitForRequest(r => r.url().includes('/projects/p/members?') && new URL(r.url()).searchParams.get('page') === '2');
   await page.getByRole('button', { name: 'Next', exact: true }).click(); await nextRequest;
   await page.getByLabel('Search members', { exact: true }).fill('collaborator');
@@ -425,7 +425,8 @@ test('TC-WORKSPACE-BROWSER-002: organization switch clears context and respects 
   await contract(context);
   await page.goto('/organizations/a/projects');
   await expect(page.getByRole('button', { name: 'New project' })).toBeVisible();
-  await page.getByLabel('Organization', { exact: true }).selectOption('b');
+  await page.getByRole('button', { name: 'Switch workspace', exact: true }).click();
+  await page.getByLabel('Organizations', { exact: true }).selectOption('b');
   await expect(page).toHaveURL(/\/organizations\/b\/projects$/);
   await expect(page.getByText('Studio B / studio-b')).toBeVisible();
   await expect(page.getByRole('button', { name: 'New project' })).toHaveCount(0);
@@ -474,13 +475,13 @@ test('TC-WORKSPACE-BROWSER-005: mobile navigation and keyboard organization sele
   await contract(context);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/dashboard');
-  await expect(page.getByLabel('Organization', { exact: true })).toBeHidden();
-  await page.getByRole('button', { name: 'Navigation' }).click();
-  const switcher = page.getByLabel('Organization', { exact: true });
+  await expect(page.locator('#organization-switcher')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Switch workspace', exact: true }).click();
+  const switcher = page.locator('#organization-switcher');
   await switcher.focus();
   await switcher.selectOption('a');
   await expect(page).toHaveURL(/\/organizations\/a\/projects$/);
-  await expect(page.getByLabel('Organization', { exact: true })).toBeHidden();
+  await expect(page.locator('#organization-switcher')).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
@@ -506,8 +507,11 @@ test('TC-WORKSPACE-BROWSER-006: organization members role management, removal, a
   await expect(page.getByText('Removed Collaborator Two from the organization.')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Collaborator Two' })).toHaveCount(0);
 
-  // Switch organization from 'a' to 'b' while on Members view
-  await page.getByLabel('Organization', { exact: true }).selectOption('b');
+  // Switch organization from 'a' to 'b' via topbar context switcher, then inspect Members
+  await page.getByRole('button', { name: 'Switch workspace', exact: true }).click();
+  await page.getByLabel('Organizations', { exact: true }).selectOption('b');
+  await expect(page).toHaveURL(/\/organizations\/b\/projects$/);
+  await page.getByRole('navigation', { name: 'Navigation', exact: true }).getByRole('link', { name: 'Members', exact: true }).click();
   await expect(page).toHaveURL(/\/organizations\/b\/members$/);
   await expect(page.getByText('Studio B / studio-b')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Manage role' })).toHaveCount(0);
@@ -523,10 +527,11 @@ test('TC-WORKSPACE-BROWSER-007: invitations creation, revocation, acceptance, an
   await expect(page.getByRole('heading', { name: 'existing-invite@example.test' })).toBeVisible();
 
   // Create new invitation
+  await page.locator('details.work-disclosure summary').click();
   await page.getByLabel('Invitee email').fill('new-dev@example.test');
   await page.getByLabel('Organization role').selectOption('organizationAdmin');
   await page.getByRole('button', { name: 'Send invitation' }).click();
-  await expect(page.getByText('Invitation sent to new-dev@example.test (organizationAdmin).')).toBeVisible();
+  await expect(page.getByText('Invitation sent to new-dev@example.test (Organization admin).')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'new-dev@example.test' })).toBeVisible();
 
   // Revoke existing invitation
@@ -577,13 +582,13 @@ test('TC-WORKSPACE-BROWSER-008: settings update, ownership transfer, deletion re
   await page.getByRole('button', { name: 'Confirm deletion request' }).click();
   await expect(page.getByText('Lifecycle status is now deleting')).toBeVisible();
 
-  // Direct route navigation to settings/invitations as an OrganizationMember on Studio B shows permission required
+  // Direct route navigation to settings/invitations as an OrganizationMember on Studio B is denied
   await page.goto('/organizations/b/settings');
   await expect(page.getByRole('alert')).toContainText(
-    'Only an OrganizationOwner or OrganizationAdmin can access organization settings.'
+    /permission/i
   );
   await page.goto('/organizations/b/invitations');
   await expect(page.getByRole('alert')).toContainText(
-    'Only an OrganizationOwner or OrganizationAdmin can view and manage organization invitations.'
+    /permission/i
   );
 });

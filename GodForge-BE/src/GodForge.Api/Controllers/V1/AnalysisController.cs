@@ -50,13 +50,14 @@ public sealed class AnalysisController : BaseApiController
 
     [HttpGet("ai-advisory/latest")]
     [ProducesResponseType(typeof(ApiResponse<AiAdvisoryResponseDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> GetLatestAiAdvisory(Guid projectId, CancellationToken cancellationToken)
+    public async Task<IActionResult> GetLatestAiAdvisory(Guid projectId, [FromQuery] string? locale = null, CancellationToken cancellationToken = default)
     {
         var result = await _mediator.Send(
-            new GetAiAdvisoryQuery(projectId, RequireActorId(_currentUser)),
+            new GetAiAdvisoryQuery(projectId, RequireActorId(_currentUser), null, locale),
             cancellationToken);
         return HandleResult(result);
     }

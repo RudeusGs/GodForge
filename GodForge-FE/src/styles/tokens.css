@@ -1,0 +1,158 @@
+/* GodForge — Digital Blueprint Studio Design System Tokens
+   Cool-toned light-first technical blueprint palette paired with a graphite-blue dark studio workspace. */
+
+:root,
+html[data-theme="light"] {
+  --gf-bg: #EEF1F7;
+  --gf-canvas: #F6F8FC;
+  --gf-surface: #FFFFFF;
+  --gf-surface-raised: #FFFFFF;
+  --gf-surface-secondary: #E8EDF5;
+  --gf-elevated: #E8EDF5;
+  --gf-hover: #DDE4F0;
+
+  --gf-border: #DCE2ED;
+  --gf-border-strong: #BFCBDE;
+
+  --gf-text: #182238;
+  --gf-text-secondary: #475569;
+  --gf-text-muted: #64748B;
+
+  --gf-brand: #3459E6;
+  --gf-brand-hover: #2948C7;
+  --gf-brand-soft: #E8EDFF;
+  --gf-brand-contrast: #FFFFFF;
+
+  --gf-accent: #7C6DF0;
+  --gf-accent-soft: #EEEAFF;
+
+  --gf-success: #059669;
+  --gf-success-soft: #DCFCE7;
+
+  --gf-warning: #B45309;
+  --gf-warning-soft: #FEF3C7;
+
+  --gf-danger: #DC2626;
+  --gf-danger-soft: #FEE2E2;
+
+  --gf-info: #0369A1;
+  --gf-info-soft: #E0F2FE;
+
+  --gf-grid-line: #CBD5E5;
+  --gf-selection: #3459E6;
+  --gf-focus: #5277F5;
+
+  /* Semantic Graph Node Accents */
+  --gf-node-scene: #3459E6;
+  --gf-node-scene-soft: #E8EDFF;
+  --gf-node-script: #059669;
+  --gf-node-script-soft: #DCFCE7;
+  --gf-node-resource: #B45309;
+  --gf-node-resource-soft: #FEF3C7;
+  --gf-node-shader: #7C3AED;
+  --gf-node-shader-soft: #F3E8FF;
+  --gf-node-texture: #0891B2;
+  --gf-node-texture-soft: #CFFAFE;
+  --gf-node-audio: #BE123C;
+  --gf-node-audio-soft: #FFE4E6;
+  --gf-node-missing: #DC2626;
+  --gf-node-missing-soft: #FEE2E2;
+
+  /* Read-Only Syntax Highlighting Tokens */
+  --gf-syn-keyword: #2948C7;
+  --gf-syn-type: #0F766E;
+  --gf-syn-string: #047857;
+  --gf-syn-comment: #64748B;
+  --gf-syn-number: #B45309;
+  --gf-syn-section: #6D28D9;
+  --gf-syn-match-bg: #FEF08A;
+  --gf-syn-match-active: #F59E0B;
+
+  /* Restrained Blueprint Elevation & Geometry */
+  --gf-shadow-xs: 0 1px 2px rgba(24, 34, 56, 0.04);
+  --gf-shadow-sm: 0 1px 3px rgba(24, 34, 56, 0.06), 0 1px 2px rgba(24, 34, 56, 0.04);
+  --gf-shadow-md: 0 8px 24px rgba(24, 34, 56, 0.09);
+  --gf-shadow-float: 0 10px 30px rgba(24, 34, 56, 0.12), 0 1px 3px rgba(24, 34, 56, 0.06);
+
+  --gf-radius-xs: 4px;
+  --gf-radius-sm: 6px;
+  --gf-radius-md: 8px;
+  --gf-radius-lg: 10px;
+  --gf-radius-xl: 14px;
+
+  color-scheme: light;
+}
+
+html[data-theme="dark"] {
+  --gf-bg: #101522;
+  --gf-canvas: #141B2B;
+  --gf-surface: #181F30;
+  --gf-surface-raised: #222D42;
+  --gf-surface-secondary: #202A3D;
+  --gf-elevated: #202A3D;
+  --gf-hover: #29364F;
+
+  --gf-border: #293449;
+  --gf-border-strong: #43516C;
+
+  --gf-text: #E8EDF7;
+  --gf-text-secondary: #B7C3D9;
+  --gf-text-muted: #8D9BB5;
+
+  --gf-brand: #8CA3FF;
+  --gf-brand-hover: #A5B5FF;
+  --gf-brand-soft: #26365D;
+  --gf-brand-contrast: #0D1322;
+
+  --gf-accent: #A89CFF;
+  --gf-accent-soft: #302B52;
+
+  --gf-success: #34D399;
+  --gf-success-soft: #14362B;
+
+  --gf-warning: #FBBF24;
+  --gf-warning-soft: #3B2E14;
+
+  --gf-danger: #F87171;
+  --gf-danger-soft: #3F1C22;
+
+  --gf-info: #38BDF8;
+  --gf-info-soft: #153147;
+
+  --gf-grid-line: #34415C;
+  --gf-selection: #8CA3FF;
+  --gf-focus: #8CA3FF;
+
+  /* Semantic Graph Node Accents (Dark) */
+  --gf-node-scene: #8CA3FF;
+  --gf-node-scene-soft: #223055;
+  --gf-node-script: #34D399;
+  --gf-node-script-soft: #14362B;
+  --gf-node-resource: #FBBF24;
+  --gf-node-resource-soft: #3B2E14;
+  --gf-node-shader: #C4B5FD;
+  --gf-node-shader-soft: #2F2654;
+  --gf-node-texture: #22D3EE;
+  --gf-node-texture-soft: #133544;
+  --gf-node-audio: #FB7185;
+  --gf-node-audio-soft: #3E1C28;
+  --gf-node-missing: #F87171;
+  --gf-node-missing-soft: #3F1C22;
+
+  /* Read-Only Syntax Highlighting Tokens (Dark) */
+  --gf-syn-keyword: #93B4FF;
+  --gf-syn-type: #5EEAD4;
+  --gf-syn-string: #6EE7B7;
+  --gf-syn-comment: #7B8AA6;
+  --gf-syn-number: #FCD34D;
+  --gf-syn-section: #C4B5FD;
+  --gf-syn-match-bg: rgba(251, 191, 36, 0.28);
+  --gf-syn-match-active: rgba(251, 191, 36, 0.6);
+
+  --gf-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --gf-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.4);
+  --gf-shadow-md: 0 10px 28px rgba(0, 0, 0, 0.5);
+  --gf-shadow-float: 0 12px 32px rgba(0, 0, 0, 0.55), 0 1px 3px rgba(0, 0, 0, 0.35);
+
+  color-scheme: dark;
+}

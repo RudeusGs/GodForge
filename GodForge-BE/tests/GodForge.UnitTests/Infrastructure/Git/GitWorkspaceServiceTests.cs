@@ -103,4 +103,37 @@ public sealed class GitWorkspaceServiceTests
             provider => provider.AcquireAsync(It.IsAny<Guid>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()),
             Times.Once);
     }
+
+    [Theory]
+    [InlineData("http://evil.example.com/repo.git")]
+    [InlineData("http://user:pass@localhost:13000/org/repo.git")]
+    [InlineData("http://169.254.169.254/latest/meta-data")]
+    public async Task SyncHostedAsync_RejectsUnpinnedOrCredentialedUrls(string cloneUrl)
+    {
+        var repositoryLockProvider = new Mock<IRepositoryLockProvider>();
+        var settings = Options.Create(new RepositoryProcessingSettings
+        {
+            WorkspaceRoot = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")),
+            GitCommandTimeoutSeconds = 30
+        });
+        var forgejo = Options.Create(new ForgejoSettings
+        {
+            Enabled = true,
+            BaseUrl = "http://forgejo:3000",
+            PublicUrl = "http://localhost:13000",
+            AllowLocalHttp = true,
+            ApiToken = "test-token"
+        });
+        var service = new GitWorkspaceService(
+            settings,
+            repositoryLockProvider.Object,
+            NullLogger<GitWorkspaceService>.Instance,
+            forgejo);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => service.SyncHostedAsync(
+            Guid.NewGuid(),
+            cloneUrl,
+            "main",
+            CancellationToken.None));
+    }
 }
