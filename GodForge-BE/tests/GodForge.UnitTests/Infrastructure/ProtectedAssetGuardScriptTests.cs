@@ -286,19 +286,17 @@ public sealed class ProtectedAssetGuardScriptTests
     private static bool ShellAvailable() => ResolveShell() is not null;
 
     /// <summary>
-    /// Resolves a POSIX shell. On the Git server host this is <c>/bin/sh</c>. On a
-    /// Windows development machine it is the Git for Windows MSYS shell, which runs the
-    /// same POSIX semantics the guard relies on.
+    /// Resolves Bash, the interpreter selected by the generated hook shebang.
     /// </summary>
     private static string? ResolveShell()
     {
         if (!OperatingSystem.IsWindows())
-            return File.Exists("/bin/sh") ? "/bin/sh" : null;
+            return File.Exists("/bin/bash") ? "/bin/bash" : null;
 
         foreach (var candidate in new[]
         {
             @"C:\Program Files\Git\bin\bash.exe",
-            @"C:\Program Files\Git\usr\bin\sh.exe",
+            @"C:\Program Files\Git\usr\bin\bash.exe",
             @"C:\Program Files (x86)\Git\bin\bash.exe",
         })
         {
