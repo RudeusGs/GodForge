@@ -244,6 +244,38 @@ html[data-theme="dark"] {
     background-size: 16px 16px;
     background-position: 0 0, 0 8px, 8px -8px, -8px 0;
   }
+
+  /* Canvas zoom cluster: bottom-left so it never overlaps the minimap. */
+  .graph-zoom-cluster {
+    position: absolute;
+    left: 12px;
+    bottom: 12px;
+    z-index: 15;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: var(--gf-radius-md);
+    border: 1px solid var(--gf-border-strong);
+    background: var(--gf-surface);
+    box-shadow: var(--gf-shadow-sm);
+  }
+
+  .graph-zoom-value {
+    min-width: 3.25rem;
+    padding: 0 0.25rem;
+    border: 0;
+    background: transparent;
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--gf-text-secondary);
+    cursor: pointer;
+  }
+
+  .graph-zoom-value:hover {
+    color: var(--gf-text);
+  }
 }
 
 .godforge-bg {

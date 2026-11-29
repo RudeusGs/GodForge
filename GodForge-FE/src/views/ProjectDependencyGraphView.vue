@@ -75,7 +75,7 @@ const router = useRouter();
 const auth = useAuthStore();
 const { t } = useI18n();
 const focusMode = inject<Ref<boolean>>('studioFocusMode', ref(false));
-const { org, project, revisions, selectedCommit, loading, error, loadContext } = useProjectIntelligenceContext();
+const { org, project, revisions, selectedCommit, loading, error, loadContext, realtimeVersion } = useProjectIntelligenceContext();
 
 /**
  * Custom edge type that renders the localized relation name.
@@ -914,7 +914,7 @@ function onKeyUp(e: KeyboardEvent) {
     if (e.code === 'Space') spacePressed.value = false;
 }
 
-watch(selectedCommit, () => {
+watch([selectedCommit, realtimeVersion], () => {
     clearSourceWorkspace();
     selectedNode.value = null;
     inspectorOpen.value = false;
@@ -1124,7 +1124,7 @@ onUnmounted(() => {
                                 pannable
                                 zoomable
                                 position="bottom-right"
-                                class="!mb-12 !mr-3 !rounded-lg !border !border-[var(--gf-border-strong)] !bg-[var(--gf-surface)] !shadow-[var(--gf-shadow-sm)]"
+                                class="!mb-20 !mr-3 !rounded-lg !border !border-[var(--gf-border-strong)] !bg-[var(--gf-surface)] !shadow-[var(--gf-shadow-sm)]"
                                 node-color="var(--gf-brand)"
                                 mask-color="color-mix(in srgb, var(--gf-bg) 65%, transparent)"
                             />
@@ -1139,7 +1139,6 @@ onUnmounted(() => {
                             :snap-to-grid="snapToGrid"
                             :show-legend="showLegend"
                             :toast-message="toastMessage"
-                            :current-zoom-pct="currentZoomPct"
                             :graph-mode="graphMode"
                             :zoom-tier="zoomTier"
                             :health-only="healthOnlyFilter"
@@ -1153,12 +1152,40 @@ onUnmounted(() => {
                             @fit-view="fitView({ padding: 0.2, duration: 220 })"
                             @reset-layout="resetLayout"
                             @toggle-legend="showLegend = !showLegend"
-                            @zoom-in="zoomIn({ duration: 150 })"
-                            @zoom-out="zoomOut({ duration: 150 })"
-                            @zoom-preset="handleZoomPreset"
                             @change-mode="switchGraphMode"
                             @toggle-health-only="toggleHealthOnlyFilter"
                         />
+
+                        <!-- Zoom cluster lives bottom-LEFT so it can never overlap the minimap. -->
+                        <div class="graph-zoom-cluster" role="group" :aria-label="t('intelligence.graph.toolNavigationGroup')">
+                            <button
+                                type="button"
+                                class="gf-icon-btn"
+                                :aria-label="t('intelligence.graph.zoomOut')"
+                                :title="t('intelligence.graph.zoomOut')"
+                                @click="zoomOut({ duration: 150 })"
+                            >
+                                <i class="bi bi-dash-lg text-xs" aria-hidden="true" />
+                            </button>
+                            <button
+                                type="button"
+                                class="graph-zoom-value"
+                                :aria-label="t('intelligence.graph.zoomPreset')"
+                                :title="t('intelligence.graph.zoomPreset')"
+                                @click="handleZoomPreset('fit')"
+                            >
+                                {{ currentZoomPct }}%
+                            </button>
+                            <button
+                                type="button"
+                                class="gf-icon-btn"
+                                :aria-label="t('intelligence.graph.zoomIn')"
+                                :title="t('intelligence.graph.zoomIn')"
+                                @click="zoomIn({ duration: 150 })"
+                            >
+                                <i class="bi bi-plus-lg text-xs" aria-hidden="true" />
+                            </button>
+                        </div>
                     </div>
 
                     <template #side>

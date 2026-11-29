@@ -26,10 +26,16 @@ public sealed class UserStarConfiguration : IEntityTypeConfiguration<UserStar>
             @"(project_id IS NOT NULL AND repository_id IS NULL) OR 
               (project_id IS NULL AND repository_id IS NOT NULL)"));
 
-        // Unique constraint on user + resource combination
-        builder.HasIndex(x => new { x.UserId, x.ProjectId, x.RepositoryId })
-            .HasDatabaseName("ux_user_stars_unique")
-            .IsUnique();
+        // Partial unique indexes so PostgreSQL enforces uniqueness even though the opposite FK is NULL
+        builder.HasIndex(x => new { x.UserId, x.ProjectId })
+            .HasDatabaseName("ux_user_stars_user_project")
+            .IsUnique()
+            .HasFilter("project_id IS NOT NULL");
+
+        builder.HasIndex(x => new { x.UserId, x.RepositoryId })
+            .HasDatabaseName("ux_user_stars_user_repo")
+            .IsUnique()
+            .HasFilter("repository_id IS NOT NULL");
 
         // Foreign keys
         builder.HasOne<User>()

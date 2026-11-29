@@ -405,7 +405,15 @@ const formatDate = (value: string) => formatLocaleDate(value);
                         <div>
                             <div class="flex flex-wrap items-center gap-2">
                                 <h2 class="text-base font-semibold">
-                                    {{ member.displayName }}
+                                    <router-link v-if="member.username" :to="{ name: 'userProfile', params: { username: member.username } }" class="text-[var(--gf-brand)] hover:underline">{{ member.displayName }}</router-link>
+                                    <span v-else>{{ member.displayName }}</span>
+                                    <router-link
+                                        v-if="member.username"
+                                        :to="{ name: 'userProfile', params: { username: member.username } }"
+                                        class="ml-1.5 font-mono text-xs font-normal text-[var(--gf-text-muted)] hover:text-[var(--gf-brand)]"
+                                    >
+                                        @{{ member.username }}
+                                    </router-link>
                                     <span
                                         v-if="auth.user?.id === member.userId"
                                         class="ml-2 rounded-full border border-[var(--gf-brand)]/40 bg-[var(--gf-brand-soft)] px-2 py-0.5 text-[11px] text-[var(--gf-brand)]"

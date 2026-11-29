@@ -41,6 +41,12 @@ public sealed class GitRepositoryConfiguration : IEntityTypeConfiguration<GitRep
         builder.Property(r => r.RepoSizeBytes).HasColumnName("repo_size_bytes").HasColumnType("bigint");
         builder.Property(r => r.CurrentCommitHash).HasColumnName("current_commit_hash").HasMaxLength(80);
         builder.Property(r => r.LastErrorCode).HasColumnName("last_error_code").HasMaxLength(100);
+        builder.Property(r => r.HistoryBackfillStatus).HasColumnName("history_backfill_status").HasMaxLength(32).HasDefaultValue("pending").IsRequired();
+        builder.Property(r => r.HistoryLastBackfilledAt).HasColumnName("history_last_backfilled_at").HasColumnType("timestamptz");
+        builder.Property(r => r.HistoryCheckpointBranch).HasColumnName("history_checkpoint_branch").HasMaxLength(150);
+        builder.Property(r => r.HistoryCheckpointPage).HasColumnName("history_checkpoint_page").HasDefaultValue(0).IsRequired();
+        builder.Property(r => r.HistoryIngestedCommitCount).HasColumnName("history_ingested_commit_count").HasDefaultValue(0).IsRequired();
+        builder.Property(r => r.HistoryIsComplete).HasColumnName("history_is_complete").HasDefaultValue(false).IsRequired();
         builder.Property(r => r.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz").IsRequired();
         builder.Property(r => r.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz").IsRequired();
         builder.Property(r => r.DeletedAt).HasColumnName("deleted_at").HasColumnType("timestamptz");

@@ -32,6 +32,12 @@ public sealed class GitRepository : BaseAuditableEntity, ISoftDeletable
     public long? RepoSizeBytes { get; private set; }
     public string? CurrentCommitHash { get; private set; }
     public string? LastErrorCode { get; private set; }
+    public string HistoryBackfillStatus { get; private set; } = "pending";
+    public DateTimeOffset? HistoryLastBackfilledAt { get; private set; }
+    public string? HistoryCheckpointBranch { get; private set; }
+    public int HistoryCheckpointPage { get; private set; }
+    public int HistoryIngestedCommitCount { get; private set; }
+    public bool HistoryIsComplete { get; private set; }
     public DateTimeOffset? DeletedAt { get; private set; }
 
     private GitRepository() { }
@@ -252,6 +258,40 @@ public sealed class GitRepository : BaseAuditableEntity, ISoftDeletable
         ArgumentException.ThrowIfNullOrWhiteSpace(errorCode);
         LastErrorCode = errorCode.Trim();
         GitRepositoryStatus = GitRepositoryStatus.Error;
+        UpdatedAt = now;
+    }
+
+    public void BeginHistoryBackfill(string branch, int checkpointPage, DateTimeOffset now)
+    {
+        HistoryBackfillStatus = "in_progress";
+        HistoryCheckpointBranch = string.IsNullOrWhiteSpace(branch) ? DefaultBranch : branch.Trim();
+        HistoryCheckpointPage = Math.Max(0, checkpointPage);
+        UpdatedAt = now;
+    }
+
+    public void AdvanceHistoryCheckpoint(string branch, int nextPage, int ingestedDelta, DateTimeOffset now)
+    {
+        HistoryBackfillStatus = "in_progress";
+        HistoryCheckpointBranch = string.IsNullOrWhiteSpace(branch) ? DefaultBranch : branch.Trim();
+        HistoryCheckpointPage = Math.Max(1, nextPage);
+        HistoryIngestedCommitCount = checked(HistoryIngestedCommitCount + Math.Max(0, ingestedDelta));
+        UpdatedAt = now;
+    }
+
+    public void CompleteHistoryBackfill(int totalIngestedCount, bool isComplete, DateTimeOffset now)
+    {
+        HistoryIngestedCommitCount = Math.Max(0, totalIngestedCount);
+        HistoryIsComplete = isComplete;
+        HistoryBackfillStatus = isComplete ? "completed" : "partial";
+        HistoryCheckpointBranch = null;
+        HistoryCheckpointPage = 0;
+        HistoryLastBackfilledAt = now;
+        UpdatedAt = now;
+    }
+
+    public void MarkHistoryBackfillFailed(DateTimeOffset now)
+    {
+        HistoryBackfillStatus = "failed";
         UpdatedAt = now;
     }
 

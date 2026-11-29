@@ -405,6 +405,15 @@ const EN_CATALOG: ErrorCatalog = {
         retryable: false,
         recommendedActions: ['Select an available branch from the branch selector.'],
     },
+    REPOSITORY_SYNC_FAILED: {
+        title: 'Could not synchronize repository',
+        description: 'GodForge could not fetch data from the configured Git URL. Make sure the repository is publicly accessible over HTTPS and contains at least one branch.',
+        retryable: true,
+        recommendedActions: [
+            'Verify the HTTPS repository URL is public and reachable, then retry.',
+            'Confirm the repository is not empty and check the default branch name.',
+        ],
+    },
     JOB_RETRY_EXHAUSTED: {
         title: 'Background job stopped after retries',
         description: 'The background worker could not finish this operation after multiple attempts.',
@@ -446,6 +455,66 @@ const EN_CATALOG: ErrorCatalog = {
         description: 'Your technical report is still processing in the background.',
         retryable: true,
         recommendedActions: ['Refresh status in a few seconds to download the finished report.'],
+    },
+    PROFILE_NOT_FOUND: {
+        title: 'Profile not found',
+        description: 'This user profile does not exist or is set to private.',
+        retryable: false,
+        recommendedActions: ['Check the username or return to your dashboard.'],
+    },
+    PROFILE_USERNAME_TAKEN: {
+        title: 'Username already taken',
+        description: 'Another GodForge member is already using this username.',
+        retryable: false,
+        recommendedActions: ['Try a different username.'],
+    },
+    PROFILE_USERNAME_RESERVED: {
+        title: 'Reserved username',
+        description: 'This username is reserved by GodForge.',
+        retryable: false,
+        recommendedActions: ['Choose a different username.'],
+    },
+    PROFILE_USERNAME_INVALID: {
+        title: 'Invalid username format',
+        description: 'Use 1–39 letters, numbers, or single hyphens starting and ending with a letter or number.',
+        retryable: false,
+        recommendedActions: ['Update the username format and try again.'],
+    },
+    PROFILE_USERNAME_IMMUTABLE: {
+        title: 'Username already set',
+        description: 'Your profile username has already been set and cannot be changed.',
+        retryable: false,
+        recommendedActions: ['Continue using your existing profile link.'],
+    },
+    PROFILE_SELF_FOLLOW_FORBIDDEN: {
+        title: 'Cannot follow yourself',
+        description: 'You cannot follow your own profile.',
+        retryable: false,
+        recommendedActions: ['Follow other studio teammates instead.'],
+    },
+    PROFILE_README_VERSION_CONFLICT: {
+        title: 'README changed in another tab',
+        description: 'A newer version of your profile README was saved elsewhere. Your current draft is preserved below.',
+        retryable: true,
+        recommendedActions: ['Copy your draft if needed, reload the latest version, and save again.'],
+    },
+    PROFILE_AVATAR_INVALID: {
+        title: 'Avatar image could not be uploaded',
+        description: 'Please upload a valid PNG, JPEG, WebP, or GIF image up to 2 MB.',
+        retryable: false,
+        recommendedActions: ['Choose a standard raster image (PNG, JPG, WebP, or GIF) under 2 MB.'],
+    },
+    PROFILE_PIN_INVALID: {
+        title: 'Pinned selection is invalid',
+        description: 'One or more selected pins are unavailable or exceed the maximum of 6 pinned items.',
+        retryable: false,
+        recommendedActions: ['Review your selected pins and try saving again.'],
+    },
+    PROFILE_YEAR_INVALID: {
+        title: 'Selected year is out of range',
+        description: 'Please choose an available year from your contribution history.',
+        retryable: false,
+        recommendedActions: ['Select Last 12 months or an available year button.'],
     },
 };
 
@@ -823,6 +892,15 @@ const VI_CATALOG: ErrorCatalog = {
         retryable: false,
         recommendedActions: ['Chọn một nhánh hợp lệ trong danh sách nhánh.'],
     },
+    REPOSITORY_SYNC_FAILED: {
+        title: 'Không thể đồng bộ kho mã nguồn',
+        description: 'GodForge chưa thể tải dữ liệu từ địa chỉ Git đã cung cấp. Hãy kiểm tra kho có công khai qua HTTPS và đã có ít nhất một nhánh.',
+        retryable: true,
+        recommendedActions: [
+            'Kiểm tra đường dẫn HTTPS công khai và thử nhấn Đồng bộ lại.',
+            'Đảm bảo kho mã nguồn không rỗng và có nhánh hợp lệ.',
+        ],
+    },
     JOB_RETRY_EXHAUSTED: {
         title: 'Tác vụ nền đã dừng sau nhiều lần thử',
         description: 'Hệ thống nền chưa thể hoàn tất tác vụ này sau khi đã thử lại tối đa số lần cho phép.',
@@ -865,6 +943,66 @@ const VI_CATALOG: ErrorCatalog = {
         retryable: true,
         recommendedActions: ['Làm mới trạng thái sau vài giây để tải báo cáo hoàn chỉnh.'],
     },
+    PROFILE_NOT_FOUND: {
+        title: 'Không tìm thấy hồ sơ',
+        description: 'Hồ sơ người dùng này không tồn tại hoặc đang để ở chế độ riêng tư.',
+        retryable: false,
+        recommendedActions: ['Kiểm tra lại tên người dùng hoặc quay về bảng điều khiển.'],
+    },
+    PROFILE_USERNAME_TAKEN: {
+        title: 'Tên người dùng đã được sử dụng',
+        description: 'Đã có thành viên khác sử dụng tên hồ sơ này.',
+        retryable: false,
+        recommendedActions: ['Vui lòng chọn một tên người dùng khác.'],
+    },
+    PROFILE_USERNAME_RESERVED: {
+        title: 'Tên người dùng thuộc danh sách hệ thống',
+        description: 'Tên này được hệ thống bảo lưu và không thể đăng ký.',
+        retryable: false,
+        recommendedActions: ['Vui lòng chọn một tên khác.'],
+    },
+    PROFILE_USERNAME_INVALID: {
+        title: 'Tên người dùng chưa hợp lệ',
+        description: 'Chỉ dùng 1–39 chữ cái, chữ số hoặc dấu gạch ngang (bắt đầu và kết thúc bằng chữ hoặc số).',
+        retryable: false,
+        recommendedActions: ['Kiểm tra lại định dạng rồi thử lại.'],
+    },
+    PROFILE_USERNAME_IMMUTABLE: {
+        title: 'Tên người dùng đã được cố định',
+        description: 'Bạn đã đặt tên người dùng hồ sơ trước đó và không thể đổi lại.',
+        retryable: false,
+        recommendedActions: ['Tiếp tục sử dụng đường dẫn hồ sơ hiện tại của bạn.'],
+    },
+    PROFILE_SELF_FOLLOW_FORBIDDEN: {
+        title: 'Không thể tự theo dõi chính mình',
+        description: 'Bạn không thể theo dõi hồ sơ của chính mình.',
+        retryable: false,
+        recommendedActions: ['Hãy theo dõi hồ sơ của các thành viên khác trong nhóm.'],
+    },
+    PROFILE_README_VERSION_CONFLICT: {
+        title: 'README vừa được cập nhật ở nơi khác',
+        description: 'Một phiên bản mới hơn của README hồ sơ đã được lưu ở tab khác. Bản nháp của bạn vẫn đang được giữ nguyên.',
+        retryable: true,
+        recommendedActions: ['Sao chép lại nội dung cần giữ, tải phiên bản mới nhất rồi lưu lại.'],
+    },
+    PROFILE_AVATAR_INVALID: {
+        title: 'Ảnh đại diện không hợp lệ',
+        description: 'Vui lòng chọn tệp ảnh PNG, JPEG, WebP hoặc GIF hợp lệ có dung lượng tối đa 2 MB.',
+        retryable: false,
+        recommendedActions: ['Chọn một ảnh PNG, JPG, WebP hoặc GIF nhỏ hơn 2 MB rồi thử lại.'],
+    },
+    PROFILE_PIN_INVALID: {
+        title: 'Danh sách ghim chưa hợp lệ',
+        description: 'Một hoặc nhiều mục đã chọn không khả dụng hoặc vượt quá giới hạn 6 mục ghim.',
+        retryable: false,
+        recommendedActions: ['Kiểm tra lại các mục đã chọn rồi lưu lại.'],
+    },
+    PROFILE_YEAR_INVALID: {
+        title: 'Năm được chọn không hợp lệ',
+        description: 'Vui lòng chọn một năm có trong lịch sử đóng góp của hồ sơ.',
+        retryable: false,
+        recommendedActions: ['Chọn 12 tháng gần đây hoặc một năm hợp lệ trên thanh chọn năm.'],
+    },
 };
 
 const CODE_ALIASES: Record<string, string> = {
@@ -881,7 +1019,6 @@ const CODE_ALIASES: Record<string, string> = {
     AUTH_TOKEN_REVOKED: 'UNAUTHORIZED',
     AUTH_SESSION_EXPIRED: 'UNAUTHORIZED',
     REPOSITORY_PROVISION_OBSOLETE: 'CONCURRENCY_CONFLICT',
-    REPOSITORY_SYNC_FAILED: 'FORGEJO_UNAVAILABLE',
 };
 
 function catalogFor(locale: ErrorLocale): ErrorCatalog {

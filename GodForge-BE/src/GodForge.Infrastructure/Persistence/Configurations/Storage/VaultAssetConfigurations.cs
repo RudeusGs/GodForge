@@ -16,6 +16,7 @@ public sealed class VaultAssetConfiguration : IEntityTypeConfiguration<VaultAsse
         builder.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
         builder.Property(x => x.LicenseSpdx).HasMaxLength(100);
         builder.Property(x => x.Description).HasMaxLength(1000);
+        builder.HasOne<GodForge.Domain.Entities.Repo.GitRepository>().WithMany().HasForeignKey(x => x.RepositoryId).OnDelete(DeleteBehavior.Restrict);
         builder.Property(x => x.Version).IsConcurrencyToken();
         builder.HasIndex(x => new { x.ProjectId, x.LogicalPath }).IsUnique().HasFilter("deleted_at IS NULL");
         builder.HasIndex(x => new { x.ProjectId, x.Visibility });

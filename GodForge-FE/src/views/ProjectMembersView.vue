@@ -7,15 +7,25 @@ import { projectsApi } from '@/api/workspace/projects.api';
 import type { OrganizationMember, ProjectMember, ProjectRole } from '@/api/workspace/workspace.models';
 import { projectRoles, useProjectWorkspace } from '@/features/workspace/projectWorkspace';
 import { useResource } from '@/features/workspace/workspaceState';
+import { useProjectPermissions } from '@/features/workspace/useProjectPermissions';
 import { useAuthStore } from '@/stores/auth.store';
 import ProjectMemberPicker from '@/components/workspace/ProjectMemberPicker.vue';
 import PageControls from '@/components/workspace/PageControls.vue';
 import ResourceState from '@/components/workspace/ResourceState.vue';
 import WorkspaceActionPanel from '@/components/workspace/WorkspaceActionPanel.vue';
 
-const { data, loading, error, load, id, identity, busy, actionError, success, manager, owner, mutable, mutate, captureContext } = useProjectWorkspace();
+const { data, loading, error, load, id, identity, busy, actionError, success, owner, mutable, mutate, captureContext } = useProjectWorkspace();
 const auth = useAuthStore();
 const router = useRouter();
+
+// Centralized authorization: adding, updating and removing project members requires
+// `projectMembers.add` / `projectMembers.updateRole` / `projectMembers.remove`
+// (maintainer and project owner only). The role-ownership guard below stays explicit
+// because it is a per-target rule, not a role-capability rule.
+const permissions = useProjectPermissions({
+    role: () => data.value?.project.currentUserRole,
+    mutable: () => mutable.value,
+});
 const page = ref(1);
 const search = ref('');
 const applied = ref('');
@@ -40,11 +50,11 @@ watch(identity, () => {
 watch([() => data.value?.project.id, page, applied, role, status], () => { if (data.value) void loadMembers(); });
 watch([candidate, newRole], () => { addKey = ''; });
 function canManage(member: ProjectMember) {
-    return mutable.value && manager.value && member.status === 'active' && (owner.value || member.role !== 'projectOwner');
+    return permissions.canManageMembers.value && member.status === 'active' && (owner.value || member.role !== 'projectOwner');
 }
 function edit(member: ProjectMember) { editing.value = { ...member }; editedRole.value = member.role; }
 async function add() {
-    if (!candidate.value || !mutable.value || !manager.value) return;
+    if (!candidate.value || !permissions.canManageMembers.value) return;
     addKey ||= crypto.randomUUID();
     const input = { userId: candidate.value.userId, role: newRole.value };
     await mutate(projectId => projectsApi.addMember(projectId, input, addKey), messageCatalog.global.t('feedback.projectMemberAdded'), async () => { adding.value = false; candidate.value = undefined; await loadMembers(); });
@@ -77,11 +87,11 @@ async function remove() {
                     <h1 class="break-words text-2xl font-semibold tracking-tight">{{ data.project.name }} {{ $t('ui.membersLabel') }}</h1>
                     <p class="mt-1 text-xs text-[var(--gf-text-secondary)]">{{ $t('ui.projectStatus') }} {{ formatStatusLabel(data.project.status) }}{{ $t('ui.projectAccessRequiresActiveOrganizationMembership') }}</p>
                 </div>
-                <button v-if="manager && mutable" class="gf-btn-primary" :disabled="busy" @click="adding = !adding; candidate = undefined">{{ $t('ui.addMember') }}</button>
+                <button v-if="permissions.canManageMembers.value" class="gf-btn-primary" :disabled="busy" @click="adding = !adding; candidate = undefined">{{ $t('ui.addMember') }}</button>
             </div>
             <p v-if="actionError" role="alert" class="my-4 rounded-lg border border-[var(--gf-danger)]/40 bg-[var(--gf-danger-soft)] px-4 py-2.5 text-sm text-[var(--gf-danger)]">{{ actionError }}</p>
             <p v-if="success" role="status" class="my-4 rounded-lg border border-[var(--gf-success)]/40 bg-[var(--gf-success-soft)] px-4 py-2.5 text-sm text-[var(--gf-success)]">{{ success }}</p>
-            <WorkspaceActionPanel v-if="adding && manager && mutable" :aria-label="$t('ui.addProjectMember')">
+            <WorkspaceActionPanel v-if="adding && permissions.canManageMembers.value" :aria-label="$t('ui.addProjectMember')">
                 <h2 class="text-lg font-semibold">{{ $t('ui.addOrganizationMember') }}</h2>
                 <p class="my-2 text-xs text-[var(--gf-text-secondary)]">{{ $t('ui.selectAnActiveOrganizationMemberExternalCollaborators') }} <router-link class="text-[var(--gf-brand)] underline" :to="{ name: 'organizationOverview', params: { organizationId: data.org.id } }">{{ $t('ui.organizationInvitationLabel') }}</router-link>.</p>
                 <ProjectMemberPicker :key="identity" :organization-id="data.org.id" :project-id="id" source="organization" @select="candidate = $event" />
@@ -104,7 +114,11 @@ async function remove() {
                     <li v-for="member in directory.data" :key="member.userId" class="workspace-panel flex flex-wrap items-center justify-between gap-4">
                         <div class="min-w-0 break-words">
                             <div class="flex flex-wrap items-center gap-2">
-                                <h2 class="text-sm font-semibold">{{ member.displayName }}</h2>
+                                <h2 class="text-sm font-semibold">
+                                    <router-link v-if="member.username" :to="{ name: 'userProfile', params: { username: member.username } }" class="text-[var(--gf-brand)] hover:underline">{{ member.displayName }}</router-link>
+                                    <span v-else>{{ member.displayName }}</span>
+                                </h2>
+                                <router-link v-if="member.username" :to="{ name: 'userProfile', params: { username: member.username } }" class="font-mono text-xs text-[var(--gf-text-muted)] hover:text-[var(--gf-brand)]">@{{ member.username }}</router-link>
                                 <span class="rounded-full border border-[var(--gf-brand)]/40 bg-[var(--gf-brand-soft)] px-2 py-0.5 font-mono text-[11px] text-[var(--gf-brand)]">{{ formatRoleLabel(member.role) }}</span>
                                 <span class="rounded-full border border-[var(--gf-border)] bg-[var(--gf-elevated)] px-2 py-0.5 text-[11px] text-[var(--gf-text-secondary)]">{{ formatStatusLabel(member.status) }}</span>
                             </div>

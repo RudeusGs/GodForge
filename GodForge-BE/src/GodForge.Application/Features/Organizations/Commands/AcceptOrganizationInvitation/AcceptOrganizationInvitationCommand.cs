@@ -6,4 +6,4 @@ namespace GodForge.Application.Features.Organizations.Commands.AcceptOrganizatio
 
 public sealed record AcceptOrganizationInvitationCommand(
     Guid ActorId,
-    string Token) : IRequest<Result<OrganizationInvitationAcceptanceDto>>;
+    string Token, Guid? OrganizationId = null, Guid? InvitationId = null) : IRequest<Result<OrganizationInvitationAcceptanceDto>>;

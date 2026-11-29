@@ -27,7 +27,7 @@ function select(mode: GraphMode) {
     <div
         role="group"
         :aria-label="t('intelligence.graph.modes.selectorLabel')"
-        class="inline-flex items-center gap-0.5 rounded-md border border-[var(--gf-border-strong)] bg-[var(--gf-surface-secondary)] p-0.5"
+        class="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-md border border-[var(--gf-border-strong)] bg-[var(--gf-surface-secondary)] p-0.5"
     >
         <button
             v-for="mode in GRAPH_MODES"

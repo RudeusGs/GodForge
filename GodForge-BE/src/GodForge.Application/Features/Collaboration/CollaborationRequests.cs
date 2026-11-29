@@ -47,7 +47,7 @@ public sealed class AssignFindingCommandHandler(
     IAuditWriter audit,
     IActivityWriter activity,
     IUnitOfWork unitOfWork,
-    IClock clock) : IRequestHandler<AssignFindingCommand, Result<FindingDetailDto>>
+    IClock clock, IWorkspaceRealtimePublisher? realtime = null) : IRequestHandler<AssignFindingCommand, Result<FindingDetailDto>>
 {
     public async Task<Result<FindingDetailDto>> Handle(AssignFindingCommand r, CancellationToken ct)
     {
@@ -67,15 +67,17 @@ public sealed class AssignFindingCommandHandler(
         }
 
         var now = clock.UtcNow;
+        var previousAssignee = state.AssigneeUserId;
         state.Assign(r.AssigneeUserId, r.Priority, r.DueDate, now);
+        var notifyAssignee = r.AssigneeUserId.HasValue && r.AssigneeUserId.Value != r.ActorId && r.AssigneeUserId != previousAssignee;
 
-        if (r.AssigneeUserId.HasValue && r.AssigneeUserId.Value != r.ActorId)
+        if (notifyAssignee)
         {
             await store.AddNotificationAsync(Notification.Create(
-                r.AssigneeUserId.Value, r.ProjectId, "finding_assigned",
-                $"Assigned finding: {state.RuleCode}",
-                $"You were assigned finding {state.RuleCode} ({state.FilePath ?? "project"}).",
-                null, now), ct);
+                r.AssigneeUserId!.Value, r.ProjectId, "finding_assigned",
+                "Finding assigned",
+                "A team member assigned a finding to you.",
+                $"/projects/{r.ProjectId}/findings/{Uri.EscapeDataString(state.StableFindingKey)}", now), ct);
         }
 
         await audit.WriteAuditAsync(r.ActorId, r.ProjectId, "finding.assigned", "finding", state.Id, "succeeded",
@@ -83,6 +85,8 @@ public sealed class AssignFindingCommandHandler(
         await activity.WriteAsync(r.ProjectId, r.ActorId, "finding.assigned", "finding", state.StableFindingKey, ActivityStatus.Succeeded, r.CorrelationId, null, ct);
         await unitOfWork.SaveChangesAsync(ct);
 
+        if (notifyAssignee && realtime is not null)
+            await realtime.PublishAsync(new WorkspaceRealtimeEvent("notification.created", UserId: r.AssigneeUserId), ct);
         return (await store.GetFindingDetailAsync(r.ProjectId, r.FindingKey, ct))!;
     }
 }
@@ -138,7 +142,7 @@ public sealed class AddFindingCommentCommandHandler(
     IAuthorizationService auth,
     IActivityWriter activity,
     IUnitOfWork unitOfWork,
-    IClock clock) : IRequestHandler<AddFindingCommentCommand, Result<FindingDetailDto>>
+    IClock clock, IWorkspaceRealtimePublisher? realtime = null) : IRequestHandler<AddFindingCommentCommand, Result<FindingDetailDto>>
 {
     public async Task<Result<FindingDetailDto>> Handle(AddFindingCommentCommand r, CancellationToken ct)
     {
@@ -160,14 +164,16 @@ public sealed class AddFindingCommentCommandHandler(
         {
             await store.AddNotificationAsync(Notification.Create(
                 state.AssigneeUserId.Value, r.ProjectId, "finding_commented",
-                $"New comment on {state.RuleCode}",
-                $"A team member commented on finding {state.RuleCode}.",
-                null, now), ct);
+                "New finding comment",
+                "A team member commented on your finding.",
+                $"/projects/{r.ProjectId}/findings/{Uri.EscapeDataString(state.StableFindingKey)}", now), ct);
         }
 
         await activity.WriteAsync(r.ProjectId, r.ActorId, "finding.commented", "finding", state.StableFindingKey, ActivityStatus.Succeeded, r.CorrelationId, null, ct);
         await unitOfWork.SaveChangesAsync(ct);
 
+        if (state.AssigneeUserId.HasValue && state.AssigneeUserId.Value != r.ActorId && realtime is not null)
+            await realtime.PublishAsync(new WorkspaceRealtimeEvent("notification.created", UserId: state.AssigneeUserId), ct);
         return (await store.GetFindingDetailAsync(r.ProjectId, r.FindingKey, ct))!;
     }
 }

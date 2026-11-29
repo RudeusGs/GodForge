@@ -10,7 +10,7 @@ using MediatR;
 
 namespace GodForge.Application.Features.Repositories.Commands.SynchronizeRepository;
 
-public sealed record SynchronizeRepositoryCommand(Guid ProjectId, Guid ActorId, string CorrelationId) : IRequest<Result<Guid>>;
+public sealed record SynchronizeRepositoryCommand(Guid ProjectId, Guid ActorId, string CorrelationId, bool FullBackfill = false) : IRequest<Result<Guid>>;
 public sealed class SynchronizeRepositoryCommandHandler(IGitRepositoryRepository repositories, IProjectRepository projects,
     IAuthorizationService authorization, IJobRepository jobs, IOutboxWriter outbox, IUnitOfWork unitOfWork, IClock clock)
     : IRequestHandler<SynchronizeRepositoryCommand, Result<Guid>>
@@ -46,6 +46,7 @@ public sealed class SynchronizeRepositoryCommandHandler(IGitRepositoryRepository
                 OrganizationId = project!.OrganizationId,
                 ProjectId = request.ProjectId,
                 Branch = repository.DefaultBranch,
+                FullBackfill = request.FullBackfill,
                 InputHash = key,
                 CorrelationId = request.CorrelationId,
                 CreatedAt = now

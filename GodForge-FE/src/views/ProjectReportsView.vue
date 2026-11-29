@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { useJobMonitor } from '@/features/intelligence/useJobMonitor';
+import { useRealtimeSubscription } from '@/features/realtime/workspaceRealtime';
+import { workspaceError } from '@/features/workspace/workspaceState';
 import { collaborationApi, type ReportExportItem } from '@/api/collaboration.api';
 import { intelligenceApi } from '@/api/intelligence.api';
 import { downloadAuthorizedFile } from '@/utils/fileDownload';
@@ -15,7 +18,7 @@ import GfEmptyState from '@/components/ui/GfEmptyState.vue';
 type LocalePreference = 'follow' | AppLocale;
 
 const { t, locale } = useI18n();
-const { org, project, revisions, loading, error, loadContext } = useProjectIntelligenceContext();
+const { org, project, revisions, loading, error, loadContext, selectedCommit, canAnalyze, canExport } = useProjectIntelligenceContext();
 const reports = ref<ReportExportItem[]>([]);
 const format = ref<'pdf' | 'json' | 'csv'>('pdf');
 const headSha = ref('');
@@ -27,7 +30,12 @@ const queueingAi = ref(false);
 const generating = ref(false);
 const notice = ref('');
 const errorNotice = ref('');
-let pollTimer: ReturnType<typeof setInterval> | null = null;
+const aiMonitor = useJobMonitor();
+const exportMonitor = useJobMonitor();
+const trackedReportId = ref('');
+let disposed = false;
+let pollTimer: ReturnType<typeof setTimeout> | null = null;
+let listGeneration = 0;
 
 const effectiveReportLocale = computed<AppLocale>(() =>
     reportLocalePreference.value === 'follow' ? (locale.value as AppLocale) : reportLocalePreference.value,
@@ -41,34 +49,75 @@ const effectiveReportLanguageShort = computed(() =>
 
 function stopPolling() {
     if (pollTimer) {
-        clearInterval(pollTimer);
+        clearTimeout(pollTimer);
         pollTimer = null;
     }
 }
 
-function ensurePolling() {
-    const hasInFlight = reports.value.some(r => r.status === 'Processing' || r.status === 'Pending' || r.status === 'Queued');
-    if (hasInFlight && !pollTimer) {
-        pollTimer = setInterval(() => { void loadReports(); }, 2000);
-    } else if (!hasInFlight) {
-        stopPolling();
+/**
+ * Explicit user-triggered refresh. The `announceReady` flag is intentionally NOT set
+ * here: a manual refresh while a tracked export is still running must not make a
+ * pending job look finished.
+ */
+function refreshReports() {
+    void loadReports();
+}
+
+function pending(status: string) {
+    return ['Processing', 'Pending', 'Queued', 'Running'].includes(status);
+}
+
+async function loadReports(announceReady = false) {
+    if (!project.value || disposed) return;
+    stopPolling();
+    const gen = ++listGeneration;
+    const projectId = project.value.id;
+    try {
+        const result = await collaborationApi.listReports(projectId);
+        const id = trackedReportId.value;
+        const tracked = id ? (await collaborationApi.getReport(projectId, id)).data : null;
+        if (disposed || gen !== listGeneration) return;
+        reports.value = tracked ? [tracked, ...result.data.filter(r => r.id !== tracked.id)] : result.data;
+        if (tracked && !pending(tracked.status)) {
+            trackedReportId.value = '';
+            if (tracked.status === 'Failed') {
+                errorNotice.value = formatStatusLabel(tracked.status);
+                notice.value = '';
+            } else if (announceReady && ['Ready', 'Completed'].includes(tracked.status)) {
+                // The "generated" confirmation replaces the "queued" message only once
+                // the tracking path observed the terminal state. An incidental list
+                // refresh right after queueing must not make a running job look finished.
+                notice.value = t('feedback.reportGeneratedReady', { format: tracked.format.toUpperCase() });
+            }
+        }
+    } catch (cause) {
+        if (!disposed && gen === listGeneration) errorNotice.value = workspaceError(cause);
+    }
+    if (!disposed && gen === listGeneration && (trackedReportId.value || reports.value.some(r => pending(r.status)))) {
+        pollTimer = setTimeout(() => { void loadReports(true); }, 2500);
     }
 }
 
-async function loadReports() {
-    if (!project.value) return;
-    try {
-        reports.value = (await collaborationApi.listReports(project.value.id)).data ?? [];
-        ensurePolling();
-    } catch {
-        reports.value = [];
-    }
-}
+useRealtimeSubscription({
+    projectId: () => project.value?.id,
+    eventTypes: ['report.updated', 'job.updated', 'analysis.completed'],
+    debounceMs: 150,
+    onEvent: event => {
+        if (!project.value) return;
+        if (event.eventType === 'analysis.completed') {
+            void probeMatchingAiAdvisory();
+        }
+        if (event.eventType === 'report.updated' || trackedReportId.value || reports.value.some(r => pending(r.status))) {
+            void loadReports(true);
+        }
+    },
+});
 
 let aiProbeGeneration = 0;
 async function probeMatchingAiAdvisory() {
     if (!project.value) return;
     const gen = ++aiProbeGeneration;
+    matchingAiAvailable.value = null;
     try {
         const res = await intelligenceApi.getAiAdvisory(
             project.value.id,
@@ -83,7 +132,7 @@ async function probeMatchingAiAdvisory() {
 }
 
 async function queueMatchingAiAdvisory() {
-    if (!project.value || queueingAi.value) return;
+    if (!project.value || !canAnalyze.value || !headSha.value || aiMonitor.jobId.value || queueingAi.value) return;
     queueingAi.value = true;
     notice.value = '';
     errorNotice.value = '';
@@ -94,15 +143,20 @@ async function queueMatchingAiAdvisory() {
             { analysisProfile: 'health_overview', outputLocale: effectiveReportLocale.value },
         );
         notice.value = t('feedback.aiJobQueued', { jobId: res.data.jobId.slice(0, 8) });
-    } catch {
-        errorNotice.value = t('feedback.aiPolicyDisabledError');
+        aiMonitor.track(project.value.id, res.data.jobId, async () => { notice.value = ''; await probeMatchingAiAdvisory(); }, message => { notice.value = ''; errorNotice.value = message; });
+    } catch (cause) {
+        errorNotice.value = workspaceError(cause);
     } finally {
         queueingAi.value = false;
     }
 }
 
 async function generateReport() {
-    if (!project.value || generating.value) return;
+    // A report for the latest analyzed revision is valid: the backend resolves the
+    // current revision when no explicit commit is supplied. Requiring a pre-selected
+    // revision here made the primary "Generate report" action unusable on a fresh
+    // project.
+    if (!project.value || !canExport.value || generating.value || trackedReportId.value) return;
     generating.value = true;
     notice.value = '';
     errorNotice.value = '';
@@ -118,9 +172,18 @@ async function generateReport() {
         notice.value = status === 'Ready' || status === 'Completed'
             ? t('feedback.reportGeneratedReady', { format: format.value.toUpperCase() })
             : t('feedback.reportQueuedWorker', { format: format.value.toUpperCase(), id: res.data.id.slice(0, 8) });
+        if (pending(status)) {
+            trackedReportId.value = res.data.id;
+            if (res.data.jobId) exportMonitor.track(project.value.id, res.data.jobId, () => loadReports(true), message => {
+                errorNotice.value = message;
+                notice.value = '';
+                trackedReportId.value = '';
+                void loadReports();
+            });
+        }
         await loadReports();
-    } catch {
-        errorNotice.value = t('workspace.reports.requiresAnalysis');
+    } catch (cause) {
+        errorNotice.value = workspaceError(cause);
     } finally {
         generating.value = false;
     }
@@ -155,13 +218,13 @@ function parseProvenance(provenanceJson?: string | null): { sha256Checksum?: str
 async function init() {
     const ctx = await loadContext();
     if (!ctx) return;
-    headSha.value = ctx.revisions[0]?.commitSha ?? '';
+    headSha.value = selectedCommit.value;
     await Promise.all([loadReports(), probeMatchingAiAdvisory()]);
 }
 
 watch([headSha, effectiveReportLocale], () => { void probeMatchingAiAdvisory(); });
 onMounted(() => { void init(); });
-onBeforeUnmount(stopPolling);
+onBeforeUnmount(() => { disposed = true; stopPolling(); });
 </script>
 
 <template>
@@ -173,7 +236,7 @@ onBeforeUnmount(stopPolling);
             <p v-if="notice" role="status" class="mb-4 rounded-lg border border-[var(--gf-brand)]/40 bg-[var(--gf-brand-soft)] px-4 py-2.5 text-sm text-[var(--gf-text)]">{{ notice }}</p>
             <p v-if="errorNotice" role="alert" class="mb-4 rounded-lg border border-[var(--gf-danger)]/40 bg-[var(--gf-danger-soft)] px-4 py-2.5 text-sm text-[var(--gf-danger)]">{{ errorNotice }}</p>
 
-            <details class="work-disclosure" open>
+            <details v-if="canExport" class="work-disclosure" open>
                 <summary>{{ t('common.shell.createReport') }}</summary>
                 <h2 class="text-sm font-semibold text-[var(--gf-text)]">{{ t('workspace.reports.queueHeading') }}</h2>
                 <p class="mt-1 text-xs text-[var(--gf-text-secondary)]">{{ t('workspace.reports.queueDesc') }}</p>
@@ -197,7 +260,7 @@ onBeforeUnmount(stopPolling);
                             <option value="">{{ t('workspace.reports.singleRevision') }}</option>
                             <option v-for="r in revisions" :key="r.commitSha" :value="r.commitSha">{{ t('workspace.reports.compareVs', { sha: r.shortSha }) }}</option>
                         </select>
-                        <button type="submit" class="gf-btn-primary text-xs" :disabled="generating">
+                        <button type="submit" class="gf-btn-primary text-xs" :disabled="generating || !!trackedReportId">
                             {{ generating ? t('workspace.reports.queueing') : t('workspace.reports.generateBtn') }}
                         </button>
                     </div>
@@ -209,7 +272,7 @@ onBeforeUnmount(stopPolling);
                         </label>
                         <div v-if="includeAiAdvisory && matchingAiAvailable === false" class="flex flex-wrap items-center gap-2 text-[var(--gf-warning)]">
                             <span>{{ t('workspace.reports.aiMissingForLocale', { language: effectiveReportLanguageShort }) }}</span>
-                            <button type="button" class="workspace-button min-h-7 px-2.5 py-1 text-[11px]" :disabled="queueingAi" @click="queueMatchingAiAdvisory">
+                            <button type="button" v-if="canAnalyze" class="workspace-button min-h-7 px-2.5 py-1 text-[11px]" :disabled="queueingAi || !!aiMonitor.jobId.value" @click="queueMatchingAiAdvisory">
                                 <i class="bi bi-stars" aria-hidden="true" />
                                 {{ t('workspace.reports.generateAiFirstBtn', { language: effectiveReportLanguageShort }) }}
                             </button>
@@ -227,7 +290,7 @@ onBeforeUnmount(stopPolling);
             <section v-else class="workspace-panel space-y-3">
                 <div class="flex items-center justify-between">
                     <h2 class="text-sm font-semibold text-[var(--gf-text)]">{{ t('workspace.reports.historyHeading', { count: reports.length }) }}</h2>
-                    <button type="button" class="workspace-button text-xs" @click="loadReports">{{ t('workspace.reports.refreshStatus') }}</button>
+                    <button type="button" class="workspace-button text-xs" @click="refreshReports">{{ t('workspace.reports.refreshStatus') }}</button>
                 </div>
                 <article v-for="r in reports" :key="r.id" class="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--gf-border)] py-3">
                     <div class="min-w-0">

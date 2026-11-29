@@ -124,6 +124,17 @@ public sealed class RepositoriesController : BaseApiController
         return result.IsSuccess ? Accepted(new ApiResponse<object> { Data = new { jobId = result.Value }, Meta = new ApiMeta { CorrelationId = CorrelationId } }) : HandleResult(result);
     }
 
+    /// <summary>
+    /// Enqueues a durable asynchronous historical Git commit backfill for an already-connected repository.
+    /// </summary>
+    [HttpPost("/api/v1/projects/{projectId:guid}/repository/backfill-history")]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status202Accepted)]
+    public async Task<IActionResult> BackfillHistory(Guid projectId, CancellationToken cancellationToken)
+    {
+        var result = await _mediator.Send(new GodForge.Application.Features.Repositories.Commands.SynchronizeRepository.SynchronizeRepositoryCommand(projectId, ActorId, CorrelationId, FullBackfill: true), cancellationToken);
+        return result.IsSuccess ? Accepted(new ApiResponse<object> { Data = new { jobId = result.Value }, Meta = new ApiMeta { CorrelationId = CorrelationId } }) : HandleResult(result);
+    }
+
     [HttpGet("/api/v1/projects/{projectId:guid}/repository/branch-protection")]
     public async Task<IActionResult> Protection(Guid projectId, string branch, CancellationToken cancellationToken)
         => HandleResult(await _mediator.Send(new BranchProtectionRequest(projectId, ActorId, branch, null), cancellationToken));

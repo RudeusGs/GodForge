@@ -213,6 +213,25 @@ public sealed class User : BaseAuditableEntity, ISoftDeletable
         Touch(now);
     }
 
+    public void UpdateAvatarUrl(string? avatarUrl, DateTimeOffset now)
+    {
+        ThrowIfDeleted();
+
+        string? normalized = null;
+        if (!string.IsNullOrWhiteSpace(avatarUrl))
+        {
+            normalized = avatarUrl.Trim();
+            if (normalized.Length > 2048)
+                throw new ArgumentException("AvatarUrl cannot exceed 2048 characters.", nameof(avatarUrl));
+        }
+
+        if (string.Equals(AvatarUrl, normalized, StringComparison.Ordinal))
+            return;
+
+        AvatarUrl = normalized;
+        Touch(now);
+    }
+
     // ------------------------------------------------------------------------
     // Email
     // ------------------------------------------------------------------------

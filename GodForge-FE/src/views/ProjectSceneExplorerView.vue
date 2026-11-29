@@ -13,7 +13,7 @@ import GfBadge from '@/components/ui/GfBadge.vue';
 import GfEmptyState from '@/components/ui/GfEmptyState.vue';
 
 const { t } = useI18n();
-const { org, project, revisions, selectedCommit, loading, error, loadContext } = useProjectIntelligenceContext();
+const { org, project, revisions, selectedCommit, loading, error, loadContext, realtimeVersion } = useProjectIntelligenceContext();
 
 const treeOpen = ref(true);
 const inspectOpen = ref(false);
@@ -148,7 +148,7 @@ async function init() {
     await loadContext();
 }
 
-watch(selectedCommit, () => { void loadScenesAndScripts(); });
+watch([selectedCommit, realtimeVersion], () => { void loadScenesAndScripts(); });
 onMounted(() => { void init(); });
 </script>
 

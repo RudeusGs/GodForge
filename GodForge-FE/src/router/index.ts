@@ -19,6 +19,7 @@ const router = createRouter({
             children: [
                 { path: '/my-projects', name: 'myProjects', component: () => import('../views/MyProjectsView.vue') },
                 { path: '/organizations', name: 'organizations', component: () => import('../views/DashboardView.vue') },
+                { path: '/profile', name: 'accountProfile', component: () => import('../views/UserProfileView.vue') },
                 { path: '/account/preferences', name: 'accountPreferences', component: () => import('../views/AccountPreferencesView.vue') },
                 { path: '/account/sessions', name: 'accountSessions', component: () => import('../views/AccountSessionsView.vue') },
                 { path: '', name: 'dashboard', component: () => import('../views/DashboardView.vue') },
@@ -30,6 +31,7 @@ const router = createRouter({
                 { path: '/organizations/:organizationId/projects/:projectId/health', name: 'projectHealth', component: () => import('../views/ProjectHealthView.vue') },
                 { path: '/organizations/:organizationId/projects/:projectId/graph', name: 'projectDependencyGraph', component: () => import('../views/ProjectDependencyGraphView.vue') },
                 { path: '/organizations/:organizationId/projects/:projectId/scenes', name: 'projectScenes', component: () => import('../views/ProjectSceneExplorerView.vue') },
+                { path: '/organizations/:organizationId/projects/:projectId/code-intelligence', name: 'projectCodeIntelligence', component: () => import('../views/ProjectCodeIntelligenceView.vue') },
                 { path: '/organizations/:organizationId/projects/:projectId/assets', name: 'projectAssets', component: () => import('../views/ProjectAssetExplorerView.vue') },
                 { path: '/organizations/:organizationId/projects/:projectId/ai-advisory', name: 'projectAiAdvisory', component: () => import('../views/ProjectAiAdvisoryView.vue') },
                 { path: '/organizations/:organizationId/projects/:projectId/findings', name: 'projectFindings', component: () => import('../views/ProjectFindingsView.vue') },
@@ -42,6 +44,13 @@ const router = createRouter({
                 { path: '/organizations/:organizationId/invitations', name: 'organizationInvitations', component: () => import('../views/OrganizationInvitationsView.vue') },
                 { path: '/organizations/:organizationId/settings', name: 'organizationSettings', component: () => import('../views/OrganizationSettingsView.vue') },
                 { path: '/organization-invitations/accept', name: 'organizationInvitationAccept', component: () => import('../views/OrganizationInvitationAcceptView.vue') },
+            ]
+        },
+        {
+            path: '/u',
+            component: () => import('../layouts/PublicProfileLayout.vue'),
+            children: [
+                { path: ':username', name: 'userProfile', component: () => import('../views/UserProfileView.vue') },
             ]
         },
         {

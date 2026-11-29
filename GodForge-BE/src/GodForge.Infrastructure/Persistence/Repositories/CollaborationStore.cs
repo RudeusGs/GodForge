@@ -5,100 +5,87 @@ using GodForge.Application.Features.Jobs.DTOs;
 using GodForge.Domain.Entities.Collab;
 using GodForge.Domain.Entities.Storage;
 using GodForge.Domain.Enums;
-using GodForge.Infrastructure.Analysis;
 using Microsoft.EntityFrameworkCore;
 
 namespace GodForge.Infrastructure.Persistence.Repositories;
 
 public sealed class CollaborationStore(GodForgeDbContext context) : ICollaborationStore
 {
-    public async Task<PagedResult<FindingWorkflowDto>> GetProjectFindingsAsync(
+    private sealed record IssueMetadata(string Key, string Severity, string Category, string Message, string? Recommendation);
+
+    public Task<PagedResult<FindingWorkflowDto>> GetProjectFindingsAsync(
         Guid projectId, string? status, string? severity, Guid? assigneeId, string? search, int page, int pageSize, CancellationToken ct = default)
+        => QueryFindingsAsync(projectId, null, status, severity, assigneeId, search, page, pageSize, ct);
+
+    private async Task<PagedResult<FindingWorkflowDto>> QueryFindingsAsync(
+        Guid projectId, string? key, string? status, string? severity, Guid? assigneeId, string? search, int page, int pageSize, CancellationToken ct)
     {
-        var states = await context.FindingStates.AsNoTracking()
-            .Where(f => f.ProjectId == projectId)
-            .OrderByDescending(f => f.UpdatedAt)
-            .ToListAsync(ct);
-
-        var latestReport = await context.HealthReports.AsNoTracking()
-            .Where(r => r.ProjectId == projectId)
-            .OrderByDescending(r => r.CreatedAt)
-            .FirstOrDefaultAsync(ct);
-
-        var latestIssuesByKey = new Dictionary<string, (string Severity, string Category, string Message, string? Recommendation)>(StringComparer.Ordinal);
-        if (latestReport is not null)
-        {
-            var issues = await context.HealthIssues.AsNoTracking().Where(i => i.ReportId == latestReport.Id).ToListAsync(ct);
-            foreach (var i in issues)
-            {
-                var key = DeterministicHealthEngine.ComputeStableKey(i.IssueType, i.FilePath, i.NodePath, i.Message);
-                string category = "maintainability";
-                string? recommendation = null;
-                if (!string.IsNullOrWhiteSpace(i.DetailsJson))
-                {
-                    try
-                    {
-                        using var doc = JsonDocument.Parse(i.DetailsJson);
-                        if (doc.RootElement.TryGetProperty("stableFindingKey", out var k) && k.ValueKind == JsonValueKind.String) key = k.GetString()!;
-                        if (doc.RootElement.TryGetProperty("category", out var c) && c.ValueKind == JsonValueKind.String) category = c.GetString()!;
-                        if (doc.RootElement.TryGetProperty("recommendation", out var rec) && rec.ValueKind == JsonValueKind.String) recommendation = rec.GetString();
-                    }
-                    catch (JsonException) { }
-                }
-                latestIssuesByKey[key] = (i.Severity, category, i.Message, recommendation);
-            }
-        }
-
-        var commentCounts = await context.Comments.AsNoTracking()
-            .Where(c => c.ProjectId == projectId && c.TargetType == "finding" && c.DeletedAt == null)
-            .GroupBy(c => c.TargetId)
-            .Select(g => new { g.Key, Count = g.Count() })
-            .ToDictionaryAsync(x => x.Key, x => x.Count, StringComparer.Ordinal, ct);
-
-        var assigneeIds = states.Where(s => s.AssigneeUserId.HasValue).Select(s => s.AssigneeUserId!.Value).Distinct().ToList();
-        var userNames = assigneeIds.Count == 0
-            ? new Dictionary<Guid, string>()
-            : await context.Users.AsNoTracking().Where(u => assigneeIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.DisplayName, ct);
-
-        var items = states.Select(s =>
-        {
-            var hasMeta = latestIssuesByKey.TryGetValue(s.StableFindingKey, out var meta);
-            var sev = hasMeta ? meta.Severity : (s.Priority == "critical" ? "critical" : s.Priority == "high" ? "warning" : "info");
-            return new FindingWorkflowDto(
-                s.Id, s.StableFindingKey, s.RuleCode, sev, hasMeta ? meta.Category : "maintainability",
-                s.FilePath, s.NodePath, hasMeta ? meta.Message : $"{s.RuleCode} in {s.FilePath ?? "project"}",
-                hasMeta ? meta.Recommendation : null, FindingState.ToApiString(s.Status), s.Priority,
-                s.AssigneeUserId, s.AssigneeUserId.HasValue ? userNames.GetValueOrDefault(s.AssigneeUserId.Value) : null,
-                s.DueDate, s.ResolutionCommitSha, s.ResolutionReason, s.FirstSeenCommitSha, s.LastSeenCommitSha,
-                s.Version, commentCounts.GetValueOrDefault(s.StableFindingKey), s.UpdatedAt);
-        }).AsEnumerable();
-
+        var states = context.FindingStates.AsNoTracking().Where(f => f.ProjectId == projectId);
+        if (key is not null)
+            states = states.Where(f => f.StableFindingKey == key);
         if (!string.IsNullOrWhiteSpace(status))
         {
-            var stNorm = status.Trim().ToLowerInvariant().Replace("-", "_");
-            items = items.Where(f => f.Status == stNorm);
+            FindingWorkflowStatus parsed;
+            try { parsed = FindingState.ParseStatus(status); }
+            catch (ArgumentException) { return new([], page, pageSize, 0); }
+            states = states.Where(f => f.Status == parsed);
         }
-        if (!string.IsNullOrWhiteSpace(severity))
-            items = items.Where(f => f.Severity.Equals(severity.Trim(), StringComparison.OrdinalIgnoreCase));
         if (assigneeId.HasValue)
-            items = items.Where(f => f.AssigneeUserId == assigneeId.Value);
+            states = states.Where(f => f.AssigneeUserId == assigneeId);
+
+        // Older reports lack the persisted key. Match their original SHA-256 prefix in PostgreSQL.
+        var metadata = context.Database.SqlQuery<IssueMetadata>($"""
+            SELECT DISTINCT ON (key)
+                COALESCE(details->>'stableFindingKey', left(encode(sha256(convert_to(
+                    concat(issue_type, '|', file_path, '|', node_path, '|', message), 'UTF8')), 'hex'), 16)) AS key,
+                severity AS severity, COALESCE(details->>'category', 'maintainability') AS category,
+                message AS message, details->>'recommendation' AS recommendation
+            FROM analysis.health_issues
+            WHERE report_id = (SELECT id FROM analysis.health_reports WHERE project_id = {projectId}
+                               ORDER BY created_at DESC, id DESC LIMIT 1)
+            ORDER BY key, id
+            """);
+        var rows = from state in states
+                   join issue in metadata on state.StableFindingKey equals issue.Key into matches
+                   from issue in matches.DefaultIfEmpty()
+                   select new
+                   {
+                       State = state,
+                       Severity = issue.Severity ?? (state.Priority == "critical" ? "critical" : state.Priority == "high" ? "warning" : "info"),
+                       Category = issue.Category ?? "maintainability",
+                       Message = issue.Message ?? (state.RuleCode + " in " + (state.FilePath ?? "project")),
+                       issue.Recommendation
+                   };
+        if (!string.IsNullOrWhiteSpace(severity))
+        {
+            var normalized = severity.Trim().ToLowerInvariant();
+            rows = rows.Where(row => row.Severity.ToLower() == normalized);
+        }
         if (!string.IsNullOrWhiteSpace(search))
         {
-            var term = search.Trim();
-            items = items.Where(f =>
-                f.RuleCode.Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                f.Message.Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                (f.FilePath is not null && f.FilePath.Contains(term, StringComparison.OrdinalIgnoreCase)));
+            var term = search.Trim().ToLowerInvariant();
+            rows = rows.Where(row => row.Message.ToLower().Contains(term) || row.State.RuleCode.ToLower().Contains(term)
+                || (row.State.FilePath != null && row.State.FilePath.ToLower().Contains(term)));
         }
 
-        var list = items.ToList();
-        return new PagedResult<FindingWorkflowDto>(list.Skip((page - 1) * pageSize).Take(pageSize).ToList(), page, pageSize, list.Count);
+        var total = await rows.CountAsync(ct);
+        var items = await rows.OrderByDescending(row => row.State.UpdatedAt).ThenBy(row => row.State.Id)
+            .Skip((page - 1) * pageSize).Take(pageSize)
+            .Select(row => new FindingWorkflowDto(
+                row.State.Id, row.State.StableFindingKey, row.State.RuleCode, row.Severity, row.Category,
+                row.State.FilePath, row.State.NodePath, row.Message, row.Recommendation, FindingState.ToApiString(row.State.Status),
+                row.State.Priority, row.State.AssigneeUserId, context.Users.Where(u => u.Id == row.State.AssigneeUserId)
+                    .Select(u => u.DisplayName).FirstOrDefault(), row.State.DueDate, row.State.ResolutionCommitSha,
+                row.State.ResolutionReason, row.State.FirstSeenCommitSha, row.State.LastSeenCommitSha, row.State.Version,
+                context.Comments.Count(c => c.ProjectId == projectId && c.TargetType == "finding" &&
+                    c.TargetId == row.State.StableFindingKey && c.DeletedAt == null), row.State.UpdatedAt)).ToListAsync(ct);
+        return new(items, page, pageSize, total);
     }
 
     public async Task<FindingDetailDto?> GetFindingDetailAsync(Guid projectId, string findingKey, CancellationToken ct = default)
     {
-        var all = await GetProjectFindingsAsync(projectId, null, null, null, null, 1, 1000, ct);
-        var finding = all.Items.FirstOrDefault(f => f.StableFindingKey.Equals(findingKey, StringComparison.OrdinalIgnoreCase));
+        var result = await QueryFindingsAsync(projectId, findingKey.ToLowerInvariant(), null, null, null, null, 1, 1, ct);
+        var finding = result.Items.SingleOrDefault();
         if (finding is null) return null;
 
         var comments = await context.Comments.AsNoTracking()
@@ -137,7 +124,8 @@ public sealed class CollaborationStore(GodForgeDbContext context) : ICollaborati
         if (unreadOnly) query = query.Where(n => !n.IsRead);
         var total = await query.CountAsync(ct);
         var items = await query.OrderByDescending(n => n.CreatedAt).Skip((page - 1) * pageSize).Take(pageSize)
-            .Select(n => new NotificationItemDto(n.Id, n.ProjectId, n.Type, n.Title, n.Message, n.Link, n.IsRead, n.CreatedAt))
+            .Select(n => new NotificationItemDto(n.Id, n.ProjectId, n.Type, n.Type == "finding_assigned" ? "Finding assigned" : n.Type == "finding_commented" ? "New finding comment" : n.Title,
+                n.Type == "finding_assigned" || n.Type == "finding_commented" ? "Open the project to see details." : n.Message, n.Link, n.IsRead, n.CreatedAt))
             .ToListAsync(ct);
         return new PagedResult<NotificationItemDto>(items, page, pageSize, total);
     }

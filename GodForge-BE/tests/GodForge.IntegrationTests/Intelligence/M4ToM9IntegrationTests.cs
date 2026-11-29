@@ -11,6 +11,7 @@ using GodForge.Application.Features.Collaboration;
 using GodForge.Domain.Entities.Analysis;
 using GodForge.Domain.Entities.Core;
 using GodForge.Domain.Entities.Identity;
+using GodForge.Domain.Entities.Metadata;
 using GodForge.Domain.Entities.Ops;
 using GodForge.Domain.Entities.Repo;
 using GodForge.Domain.Enums;
@@ -37,6 +38,141 @@ public sealed class M4ToM9IntegrationTests
     public M4ToM9IntegrationTests(PostgresPersistenceFixture fixture)
     {
         _fixture = fixture;
+    }
+
+    [Fact]
+    public async Task ScopedIntelligence_PagesLateModulesAndCountsReferencesBeforePaging()
+    {
+        var env = await SeedProjectAsync();
+        var sha = new string('d', 40);
+        await using var ctx = _fixture.CreateContext();
+        var repo = GitRepository.CreateHosted(env.ProjectId, "http://localhost:13000/org/game.git", Guid.NewGuid().ToString("N"), "main", false, _now);
+        var snap = RepositorySnapshot.Create(repo.Id, sha, "main", _now);
+        var run = AnalysisRun.Create(env.ProjectId, repo.Id, snap.Id, null, null, _now,
+            GodotParserEngine.CurrentParserVersion, DeterministicHealthEngine.CurrentRuleSetVersion, "current-default-v1", "full", "hash-ci");
+        var meta = MetadataRun.Create(env.ProjectId, repo.Id, snap.Id, null, "full", _now);
+        meta.MarkAsCompleted(1057, 0, 0, 1057, 0, 55, _now);
+        run.AttachMetadataRun(meta.Id);
+        run.MarkAsCompleted(_now);
+        var graph = DependencyGraphSnapshot.Create(env.ProjectId, repo.Id, snap.Id, run.Id, new string('a', 64), 1057, 55, 0, _now);
+        ctx.AddRange(repo, snap, run, meta, graph);
+        string Player(int i) => $"game/z/Player/{i:D3}.gd";
+        string Noise(int i) => $"game/a/Noise/{i:D4}.gd";
+        const string inventory = "game/z/Inventory/inventory.gd";
+        foreach (var path in Enumerable.Range(0, 1000).Select(Noise).Concat(Enumerable.Range(0, 56).Select(Player)).Append(inventory))
+            ctx.Add(DependencyGraphNode.Create(graph.Id, $"res://{path}", "script", path, Path.GetFileName(path), "{}"));
+        for (var i = 0; i < 55; i++)
+            ctx.Add(DependencyGraphEdge.Create(graph.Id, $"res://{Player(0)}", $"res://{Noise(i)}", "preload", 1m));
+        ctx.AddRange(
+            CodeModule.Create(repo.Id, snap.Id, meta.Id, "z/Player", "Player", "directory_structure", 56, 0, 56, 0, 0, 1, 1018, "game"),
+            CodeModule.Create(repo.Id, snap.Id, meta.Id, "z/Inventory", "Inventory", "directory_structure", 1, 0, 1, 0, 0, 3, 0, "game"));
+        CodeSymbol Symbol(string id, string path, string kind, string module) => CodeSymbol.Create(repo.Id, snap.Id, meta.Id, id, path, "game", kind, id, id, null, "root", null, null, 1, 1, 1, 2, 1, 1, 1, 2, true, null, module, "test");
+        ctx.AddRange(Symbol("caller", Player(0), CodeSymbolKinds.Function, "z/Player"),
+            Symbol("callee", inventory, CodeSymbolKinds.Function, "z/Inventory"),
+            Symbol("gold", inventory, CodeSymbolKinds.MemberVariable, "z/Inventory"),
+            Symbol("inferred", inventory, CodeSymbolKinds.Function, "z/Inventory"));
+        var ordinal = 0;
+        void Ref(string source, string target, string sourceId, string targetId, string kind, string module, string status = CodeResolutionStatuses.Resolved)
+        {
+            ordinal++;
+            ctx.Add(CodeReference.Create(repo.Id, snap.Id, meta.Id, $"ref-{ordinal}", source, sourceId, targetId, target, targetId,
+                kind, status, null, 1, ordinal, 1, ordinal, 2, ordinal, 1, ordinal, 2, module, "test"));
+        }
+        // Distractors sort before the intended target and exceed the old 800-reference pre-cap.
+        for (var i = 0; i < 1000; i++) Ref(Player(0), Noise(i), "caller", $"noise-{i}", CodeReferenceKinds.ResourceLoad, "z/Player");
+        for (var i = 0; i < 10; i++) Ref(Player(0), inventory, "caller", "callee", CodeReferenceKinds.MethodCall, "z/Player");
+        for (var i = 0; i < 5; i++) Ref(Player(0), inventory, "caller", "gold", CodeReferenceKinds.PropertyRead, "z/Player");
+        for (var i = 0; i < 3; i++) Ref(Player(0), inventory, "caller", "gold", CodeReferenceKinds.PropertyWrite, "z/Player");
+        Ref(Player(0), inventory, "caller", "inferred", CodeReferenceKinds.MethodCall, "z/Player", CodeResolutionStatuses.Inferred);
+        Ref(inventory, Player(0), "callee", "caller", CodeReferenceKinds.MethodCall, "z/Inventory");
+        // Many same-symbol usages: the variable page must preserve exact totals.
+        for (var i = 0; i < 102; i++) Ref(inventory, inventory, "callee", "gold", CodeReferenceKinds.PropertyReadWrite, "z/Inventory");
+        for (var i = 0; i < 12; i++) ctx.Add(Symbol($"signal-{i:D2}", inventory, CodeSymbolKinds.Signal, "z/Inventory"));
+        for (var i = 0; i < 105; i++) Ref(inventory, inventory, "callee", "signal-00", CodeReferenceKinds.SignalEmit, "z/Inventory");
+        await ctx.SaveChangesAsync();
+        var store = new ProjectIntelligenceStore(ctx);
+
+        var first = await store.GetFeatureGraphAsync(env.ProjectId, sha, "z/Player", 1, null, 1);
+        Assert.NotNull(first);
+        Assert.Equal(56, first!.TotalFiles);
+        Assert.Equal(50, first.Files.Count);
+        Assert.All(first.Files, n => Assert.StartsWith("game/z/Player/", n.FilePath));
+        Assert.Equal(55, first.TotalRelationships);
+        Assert.Equal(50, first.Edges.Count);
+        var edges2 = await store.GetFeatureGraphAsync(env.ProjectId, sha, "z/Player", 1, first.FocusNodeKey, 2);
+        Assert.Equal(5, edges2!.Edges.Count);
+        Assert.Equal(55, edges2.TotalRelationships);
+        var files2 = await store.GetFeatureGraphAsync(env.ProjectId, sha, "z/Player", 2, null, 1);
+        Assert.Equal(6, files2!.Files.Count);
+        Assert.Empty(first.Files.Select(n => n.NodeKey).Intersect(files2.Files.Select(n => n.NodeKey)));
+        Assert.Null(await store.GetFeatureGraphAsync(Guid.NewGuid(), sha, "z/Player", 1, null, 1));
+
+        var evidence = await store.GetModuleRelationshipEvidenceAsync(env.ProjectId, sha, "z/Player", "z/Inventory");
+        Assert.NotNull(evidence);
+        Assert.Equal(18, evidence!.TotalReferenceCount);
+        Assert.Equal(1, evidence.TotalFilePairs);
+        Assert.Equal(3, evidence.FileRelationshipCount);
+        Assert.Equal(10, evidence.KindCounts.Single(k => k.RelationKind == CodeReferenceKinds.MethodCall).ReferenceCount);
+        Assert.Equal(5, evidence.KindCounts.Single(k => k.RelationKind == CodeReferenceKinds.PropertyRead).ReferenceCount);
+        Assert.Equal(3, evidence.KindCounts.Single(k => k.RelationKind == CodeReferenceKinds.PropertyWrite).ReferenceCount);
+        Assert.Equal(18, evidence.FileRelationships.Sum(e => e.ReferenceCount));
+        var exact = await store.GetRelationshipEvidenceAsync(env.ProjectId, sha, Player(0), inventory, kind: CodeReferenceKinds.MethodCall, resolvedOnly: true);
+        Assert.Equal(10, exact!.ReferenceCount);
+        Assert.All(exact.References, e => Assert.Equal(Player(0), e.SourceFilePath));
+        var reverse = await store.GetRelationshipEvidenceAsync(env.ProjectId, sha, inventory, Player(0));
+        Assert.Equal(1, reverse!.ReferenceCount);
+
+        var hierarchy = await store.GetCallHierarchyAsync(env.ProjectId, sha, "caller", 2);
+        Assert.NotNull(hierarchy);
+        Assert.Equal(CodeResolutionStatuses.Resolved, hierarchy!.Callees.Single(c => c.SymbolId == "callee").ResolutionStatus);
+        Assert.Equal(CodeResolutionStatuses.Inferred, hierarchy.Callees.Single(c => c.SymbolId == "inferred").ResolutionStatus);
+        var usage = await store.GetVariableUsageAsync(env.ProjectId, sha, "gold");
+        Assert.Equal(110, usage!.TotalCount);
+        Assert.Equal(5, usage.ReadCount);
+        Assert.Equal(3, usage.WriteCount);
+        Assert.Equal(102, usage.ReadWriteCount);
+        Assert.Equal(100, usage.Reads.Count + usage.Writes.Count + usage.ReadWrites.Count);
+        var usage2 = await store.GetVariableUsageAsync(env.ProjectId, sha, "gold", page: 2);
+        Assert.Equal(10, usage2!.Reads.Count + usage2.Writes.Count + usage2.ReadWrites.Count);
+        var signals = await store.GetSignalRelationshipsAsync(env.ProjectId, sha, null);
+        Assert.Equal(12, signals.TotalItems);
+        Assert.Equal(10, signals.Items.Count);
+        var signal = signals.Items.Single(s => s.DeclaringSymbolId == "signal-00");
+        Assert.Equal(105, signal.EmissionCount);
+        Assert.Equal(100, signal.Emissions.Count);
+        Assert.True(signal.IsTruncated);
+        var signals2 = await store.GetSignalRelationshipsAsync(env.ProjectId, sha, null, page: 2);
+        Assert.Equal(2, signals2.Items.Count);
+
+        // Real HTTP routing and project authorization, including slash-containing module keys.
+        using var factory = new PostgresWebApplicationFactory(_fixture.ConnectionString);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Add(TestAuthHandler.UserIdHeader, env.OwnerId.ToString());
+        var url = $"/api/v1/projects/{env.ProjectId}/code-intelligence/relationships/modules?commitSha={sha}&sourceModuleKey=z%2FPlayer&targetModuleKey=z%2FInventory";
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync(url)).StatusCode);
+        client.DefaultRequestHeaders.Remove(TestAuthHandler.UserIdHeader);
+        client.DefaultRequestHeaders.Add(TestAuthHandler.UserIdHeader, env.OutsiderId.ToString());
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(url)).StatusCode);
+    }
+
+    [Fact]
+    public async Task FindingDetailAndFilteredPageIncludeOldestFindingInLargeProject()
+    {
+        var env = await SeedProjectAsync();
+        await using var ctx = _fixture.CreateContext();
+        for (var i = 0; i <= 1000; i++)
+        {
+            ctx.FindingStates.Add(GodForge.Domain.Entities.Collab.FindingState.Create(env.ProjectId,
+                $"key-{i}", "RULE", $"scene/{i}.tscn", null, null, "high", _now.AddSeconds(i)));
+        }
+        await ctx.SaveChangesAsync();
+        var store = new CollaborationStore(ctx);
+        var detail = await store.GetFindingDetailAsync(env.ProjectId, "KEY-0");
+        Assert.Equal("key-0", detail?.Finding.StableFindingKey);
+        var page = await store.GetProjectFindingsAsync(env.ProjectId, "open", "warning", null, "SCENE/", 101, 10);
+        Assert.Equal(1001, page.TotalItems);
+        Assert.Equal("key-0", Assert.Single(page.Items).StableFindingKey);
+        Assert.Null(await store.GetFindingDetailAsync(Guid.NewGuid(), "key-0"));
     }
 
     [Fact]

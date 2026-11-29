@@ -4,6 +4,7 @@ using GodForge.Application.Common.Interfaces.Repositories;
 using GodForge.Application.Common.Models;
 using GodForge.Application.Common.Security;
 using GodForge.Application.Common.Text;
+using GodForge.Application.Features.Profiles;
 using GodForge.Application.Features.Projects.DTOs;
 using GodForge.Domain.Entities.Core;
 using GodForge.Domain.Entities.Ops;
@@ -15,6 +16,7 @@ public sealed class ProjectMembershipService : ProjectOperationServiceBase, IPro
 {
     private readonly IUserRepository _users;
     private readonly IIdempotencyRepository _idempotency;
+    private readonly IProfileUsernameLookup? _usernames;
 
     public ProjectMembershipService(
         IProjectRepository projects,
@@ -24,11 +26,13 @@ public sealed class ProjectMembershipService : ProjectOperationServiceBase, IPro
         IAuditWriter auditWriter,
         IClock clock,
         IUnitOfWork unitOfWork,
-        IIdempotencyRepository idempotency)
+        IIdempotencyRepository idempotency,
+        IProfileUsernameLookup? usernames = null)
         : base(projects, members, organizationMembers, auditWriter, clock, unitOfWork)
     {
         _users = users;
         _idempotency = idempotency;
+        _usernames = usernames;
     }
 
     public async Task<Result<ProjectOwnershipTransferDto>> TransferOwnershipAsync(Guid actorId, Guid projectId, Guid newOwnerUserId, string retainCurrentOwnerAs, long version, CancellationToken cancellationToken)
@@ -101,11 +105,15 @@ public sealed class ProjectMembershipService : ProjectOperationServiceBase, IPro
         if (!string.IsNullOrWhiteSpace(status) && !EnumText.TryParseDefined<MembershipStatus>(status, out _))
             return ApplicationError.Validation("VALIDATION_ERROR", "Membership status is invalid.");
         var members = await _members.GetForProjectAsync(projectId, page, pageSize, role, status, search, cancellationToken);
-        var users = await _users.GetByIdsAsync(members.Items.Select(member => member.UserId).Distinct().ToArray(), cancellationToken);
+        var memberUserIds = members.Items.Select(member => member.UserId).Distinct().ToArray();
+        var users = await _users.GetByIdsAsync(memberUserIds, cancellationToken);
         var usersById = users.ToDictionary(user => user.Id);
+        var usernameMap = _usernames is not null
+            ? await _usernames.GetUsernamesByUserIdsAsync(memberUserIds, cancellationToken)
+            : new Dictionary<Guid, string>();
         var items = members.Items
             .Where(member => usersById.ContainsKey(member.UserId))
-            .Select(member => ProjectMemberDto.From(member, usersById[member.UserId]))
+            .Select(member => ProjectMemberDto.From(member, usersById[member.UserId], usernameMap.GetValueOrDefault(member.UserId)))
             .ToList();
         return new PagedResult<ProjectMemberDto>(items, members.Page, members.PageSize, members.TotalItems);
     }

@@ -179,7 +179,7 @@ test.describe('Frontend Architecture Invariants (Shell Persistence, Scroll Isola
 
     // Navigate across multiple project tools via unified sidebar
     const nav = page.getByRole('navigation', { name: 'Navigation', exact: true });
-    await nav.getByRole('link', { name: 'Dependency Canvas', exact: true }).click();
+    await page.getByRole('main').getByRole('link', { name: 'Open Dependency Canvas', exact: true }).click();
     await expect(page).toHaveURL(/\/graph$/);
     await expect(page.locator('.vue-flow__node')).toHaveCount(3);
 

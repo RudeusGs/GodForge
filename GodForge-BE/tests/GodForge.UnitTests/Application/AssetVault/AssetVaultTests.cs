@@ -53,7 +53,7 @@ public sealed class AssetVaultTests
         // Owner-only asset
         Assert.True(await VaultAccessPolicy.CanReadAssetAsync(ownerAsset, ownerId, ProjectRole.Developer, true, fakeStore, Now, CancellationToken.None));
         Assert.False(await VaultAccessPolicy.CanReadAssetAsync(ownerAsset, otherMemberId, ProjectRole.Developer, true, fakeStore, Now, CancellationToken.None));
-        Assert.True(await VaultAccessPolicy.CanReadAssetAsync(ownerAsset, otherMemberId, ProjectRole.ProjectOwner, true, fakeStore, Now, CancellationToken.None));
+        Assert.False(await VaultAccessPolicy.CanReadAssetAsync(ownerAsset, otherMemberId, ProjectRole.ProjectOwner, true, fakeStore, Now, CancellationToken.None));
 
         // Selected users asset
         Assert.True(await VaultAccessPolicy.CanReadAssetAsync(selectedAsset, grantedUserId, ProjectRole.Viewer, true, fakeStore, Now, CancellationToken.None));
@@ -95,6 +95,37 @@ public sealed class AssetVaultTests
         Assert.Equal(Now.AddSeconds(120), signed.ExpiresAt);
     }
 
+    /// <summary>
+    /// The asset payload is part of the public API contract. The quarantine state of
+    /// the CURRENT version must travel with the asset: the client uses it to decide
+    /// whether the bytes may be previewed or downloaded, and it cannot be re-derived
+    /// from any other field the asset carries. A client that reads a field the API
+    /// never sends silently compares against <c>undefined</c> and renders a
+    /// quarantined asset as previewable.
+    /// </summary>
+    [Fact]
+    public void VaultAssetDto_CarriesTheCurrentVersionQuarantineStatus()
+    {
+        var assetId = Guid.NewGuid();
+        var projectId = Guid.NewGuid();
+        var ownerId = Guid.NewGuid();
+        var now = Now;
+
+        var asset = VaultAsset.Create(projectId, "res://assets/sprites/hero.png", "hero.png", "owner", ownerId, null, null, now);
+        var version = VaultAssetVersion.Create(asset.Id, 1, "vault/p1/a1/v1.png", new string('a', 64), "image/png", 2048,
+            VaultAssetQuarantineStatus.Quarantined, ownerId, now);
+
+        var dto = new VaultAssetDto(
+            asset.Id, asset.ProjectId, asset.LogicalPath, asset.DisplayName, asset.Visibility, asset.OwnerUserId,
+            asset.CurrentVersionNumber, asset.Status.ToString(), asset.LicenseSpdx, asset.Description,
+            version.Sha256Hash, version.MimeType, version.SizeBytes, version.QuarantineStatus.ToString(),
+            asset.Version, asset.CreatedAt, asset.UpdatedAt);
+
+        Assert.Equal("Quarantined", dto.LatestQuarantineStatus);
+        Assert.Equal("image/png", dto.LatestMimeType);
+        Assert.Equal(2048, dto.LatestSizeBytes);
+    }
+
     private sealed class FixedClock(DateTimeOffset now) : IClock
     {
         public DateTimeOffset UtcNow => now;
@@ -102,6 +133,8 @@ public sealed class AssetVaultTests
 
     private sealed class StubVaultStore(IReadOnlyList<VaultAssetPermission> grants) : IVaultAssetStore
     {
+        public Task<(IReadOnlyList<VaultAsset> Items, int Total)> GetReadablePageAsync(Guid projectId, Guid actorId, bool hasProjectRole,
+            DateTimeOffset now, string? visibility, string? search, int page, int pageSize, CancellationToken ct) => throw new NotSupportedException();
         public Task<IReadOnlyList<VaultAsset>> GetProjectAssetsAsync(Guid projectId, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<VaultAsset>>([]);
         public Task<VaultAsset?> GetAssetByIdAsync(Guid projectId, Guid assetId, CancellationToken ct = default) => Task.FromResult<VaultAsset?>(null);
         public Task<VaultAsset?> GetAssetByLogicalPathAsync(Guid projectId, string logicalPath, CancellationToken ct = default) => Task.FromResult<VaultAsset?>(null);

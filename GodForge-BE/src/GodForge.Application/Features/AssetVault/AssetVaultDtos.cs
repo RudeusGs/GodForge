@@ -35,6 +35,10 @@ public sealed record VaultAssetDto(
     string? LatestSha256,
     string? LatestMimeType,
     long LatestSizeBytes,
+    // The quarantine state of the CURRENT version. The client must not guess this:
+    // a quarantined version may not be previewed or downloaded, so it has to travel
+    // with the asset instead of being re-derived from a field the API never sent.
+    string? LatestQuarantineStatus,
     int Version,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt);
@@ -74,6 +78,8 @@ public sealed record AssetManifestValidationDto(
 
 public interface IVaultAssetStore
 {
+    Task<(IReadOnlyList<VaultAsset> Items, int Total)> GetReadablePageAsync(Guid projectId, Guid actorId, bool hasProjectRole,
+        DateTimeOffset now, string? visibility, string? search, int page, int pageSize, CancellationToken ct);
     Task<IReadOnlyList<VaultAsset>> GetProjectAssetsAsync(Guid projectId, CancellationToken ct = default);
     Task<VaultAsset?> GetAssetByIdAsync(Guid projectId, Guid assetId, CancellationToken ct = default);
     Task<VaultAsset?> GetAssetByLogicalPathAsync(Guid projectId, string logicalPath, CancellationToken ct = default);

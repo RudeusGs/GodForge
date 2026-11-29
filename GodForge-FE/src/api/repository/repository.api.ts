@@ -34,6 +34,9 @@ export const repositoryApi = {
   synchronize(projectId: string): Promise<ApiResponse<{ jobId: string }>> {
     return axiosClient.post(`/projects/${projectId}/repository/sync`).then(r => r.data);
   },
+  backfillHistory(projectId: string): Promise<ApiResponse<{ jobId: string }>> {
+    return axiosClient.post(`/projects/${projectId}/repository/backfill-history`).then(r => r.data);
+  },
   link(projectId: string, body: { remoteUrl: string; provider: string; defaultBranch: string; autoAnalyzeEnabled: boolean }): Promise<ApiResponse<RepositoryDto>> {
     return axiosClient.post(`/projects/${projectId}/repository/link`, body).then(r => r.data);
   },

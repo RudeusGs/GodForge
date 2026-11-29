@@ -3,10 +3,27 @@ import { describe, expect, it, vi } from 'vitest';
 import CreateWorkspaceForm from './CreateWorkspaceForm.vue';
 
 async function fill(wrapper: ReturnType<typeof mount>, name = 'Game') {
-    await wrapper.find('input').setValue(name);
-    await wrapper.findAll('input')[1]!.setValue('game');
+    await wrapper.find('#workspace-name').setValue(name);
+    await wrapper.find('#workspace-slug').setValue('game');
 }
 describe('workspace creation forms', () => {
+    it('suggests a Vietnamese slug and preserves an explicitly edited slug', async () => {
+        const wrapper = mount(CreateWorkspaceForm, { props: { kind: 'project', submit: vi.fn() } });
+        await wrapper.find('#workspace-name').setValue('Đồ án Sơn Hà');
+        const slug = wrapper.find<HTMLInputElement>('#workspace-slug');
+        expect(slug.element.value).toBe('do-an-son-ha');
+        await slug.setValue('custom');
+        await wrapper.find('#workspace-name').setValue('New name');
+        expect(slug.element.value).toBe('custom');
+        expect(wrapper.find('option[value="public"]').exists()).toBe(false);
+    });
+    it('regenerates the slug from the name on request', async () => {
+        const wrapper = mount(CreateWorkspaceForm, { props: { kind: 'project', submit: vi.fn() } });
+        await wrapper.find('#workspace-name').setValue('Neon Dash');
+        await wrapper.find('#workspace-slug').setValue('custom-slug');
+        await wrapper.findAll('button[type="button"]')[0]!.trigger('click');
+        expect(wrapper.find<HTMLInputElement>('#workspace-slug').element.value).toBe('neon-dash');
+    });
     it('validates names/slugs without sending an invalid request', async () => {
         const submit = vi.fn();
         const wrapper = mount(CreateWorkspaceForm, { props: { kind: 'organization', submit } });
@@ -38,7 +55,7 @@ describe('workspace creation forms', () => {
         expect(wrapper.get('[role="alert"]').text()).toContain('retry');
         await wrapper.find('form').trigger('submit'); await flushPromises();
         expect(submit.mock.calls[1]![1]).toBe(submit.mock.calls[0]![1]);
-        await wrapper.find('input').setValue('Changed');
+        await wrapper.find('#workspace-name').setValue('Changed');
         await wrapper.find('form').trigger('submit'); await flushPromises();
         expect(submit.mock.calls[2]![1]).not.toBe(submit.mock.calls[0]![1]);
     });

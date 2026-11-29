@@ -22,16 +22,33 @@ public sealed class ProfilePinConfiguration : IEntityTypeConfiguration<ProfilePi
         builder.Property(x => x.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz").IsRequired();
         builder.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz").IsRequired();
 
-        // Constraints - either ProjectId or RepositoryId, not both
-        builder.ToTable(t => t.HasCheckConstraint(
-            "ck_profile_pins_xor_project_repo",
-            @"(project_id IS NOT NULL AND repository_id IS NULL) OR 
-              (project_id IS NULL AND repository_id IS NOT NULL)"));
+        // Constraints - either ProjectId or RepositoryId, not both; pin_order bounded [0..5]
+        builder.ToTable(t =>
+        {
+            t.HasCheckConstraint(
+                "ck_profile_pins_xor_project_repo",
+                @"(project_id IS NOT NULL AND repository_id IS NULL) OR
+              (project_id IS NULL AND repository_id IS NOT NULL)");
+            t.HasCheckConstraint(
+                "ck_profile_pins_order_range",
+                "pin_order >= 0 AND pin_order < 6");
+        });
 
         // Unique on user + order
         builder.HasIndex(x => new { x.UserId, x.PinOrder })
             .HasDatabaseName("ux_profile_pins_user_order")
             .IsUnique();
+
+        // Prevent pinning the same project or repository twice in different slots
+        builder.HasIndex(x => new { x.UserId, x.ProjectId })
+            .HasDatabaseName("ux_profile_pins_user_project")
+            .IsUnique()
+            .HasFilter("project_id IS NOT NULL");
+
+        builder.HasIndex(x => new { x.UserId, x.RepositoryId })
+            .HasDatabaseName("ux_profile_pins_user_repo")
+            .IsUnique()
+            .HasFilter("repository_id IS NOT NULL");
 
         // Foreign keys
         builder.HasOne<User>()

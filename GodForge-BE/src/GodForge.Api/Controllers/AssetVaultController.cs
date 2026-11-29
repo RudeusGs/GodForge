@@ -21,8 +21,17 @@ public sealed class AssetVaultController(
 {
     public sealed record UpdateAssetPolicyRequest(string Visibility, string? LicenseSpdx, string? Description, IReadOnlyList<Guid>? GrantedUserIds);
     public sealed record DownloadAssetRequest(int? VersionNumber);
+    public sealed record ConfigureAssetPolicyRequest(
+        bool Enabled,
+        string DefaultVisibility,
+        IReadOnlyList<string>? ProtectedPatterns,
+        IReadOnlyList<string>? ProtectedExtensions,
+        IReadOnlyList<string>? ExcludedPatterns);
     public sealed class UploadAssetFormRequest
     {
+        public Guid? RepositoryId { get; set; }
+        public Guid? ExpectedAssetId { get; set; }
+        public int? ExpectedVersionNumber { get; set; }
         public IFormFile? File { get; set; }
         public string? LogicalPath { get; set; }
         public string? DisplayName { get; set; }
@@ -63,7 +72,7 @@ public sealed class AssetVaultController(
         var path = string.IsNullOrWhiteSpace(form.LogicalPath) ? $"res://assets/{form.File.FileName}" : form.LogicalPath;
         var result = await mediator.Send(new UploadVaultAssetCommand(
             projectId, ActorId, path, form.DisplayName ?? form.File.FileName, form.Visibility, form.LicenseSpdx, form.Description,
-            form.File.FileName, form.File.ContentType ?? "application/octet-stream", ms.ToArray(), CorrelationId), ct);
+            form.File.FileName, form.File.ContentType ?? "application/octet-stream", ms.ToArray(), CorrelationId, form.RepositoryId, form.ExpectedAssetId, form.ExpectedVersionNumber), ct);
 
         return result.IsSuccess
             ? Created($"/api/v1/projects/{projectId}/assets/{result.Value.Id}", new ApiResponse<VaultAssetDto> { Data = result.Value, Meta = new ApiMeta { CorrelationId = CorrelationId } })
@@ -111,6 +120,11 @@ public sealed class AssetVaultController(
         return result.IsSuccess ? NoContent() : HandleResult(result);
     }
 
+    [HttpGet("repository/asset-manifest")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> GetRevisionManifest(Guid projectId, [FromQuery] string commitSha, CancellationToken ct)
+        => HandleResult(await mediator.Send(new GetRevisionAssetManifestQuery(projectId, ActorId, commitSha), ct));
+
     [HttpGet("asset-manifest")]
     public async Task<IActionResult> GetManifest(Guid projectId, CancellationToken ct)
         => HandleResult(await mediator.Send(new GetAssetManifestQuery(projectId, ActorId), ct));
@@ -118,4 +132,19 @@ public sealed class AssetVaultController(
     [HttpPost("asset-manifest/validate")]
     public async Task<IActionResult> ValidateManifest(Guid projectId, CancellationToken ct)
         => HandleResult(await mediator.Send(new ValidateAssetManifestCommand(projectId, ActorId), ct));
+
+    [HttpGet("repository/asset-policy")]
+    public async Task<IActionResult> GetAssetPolicy(Guid projectId, CancellationToken ct)
+        => HandleResult(await mediator.Send(new GetRepositoryAssetPolicyQuery(projectId, ActorId), ct));
+
+    [HttpPut("repository/asset-policy")]
+    public async Task<IActionResult> ConfigureAssetPolicy(Guid projectId, [FromBody] ConfigureAssetPolicyRequest request, CancellationToken ct)
+        => HandleResult(await mediator.Send(new ConfigureRepositoryAssetPolicyCommand(
+            projectId, ActorId, request.Enabled, request.DefaultVisibility,
+            request.ProtectedPatterns ?? [], request.ProtectedExtensions ?? [], request.ExcludedPatterns ?? [],
+            CorrelationId), ct));
+
+    [HttpPost("repository/asset-policy/enforcement")]
+    public async Task<IActionResult> ApplyAssetEnforcement(Guid projectId, CancellationToken ct)
+        => HandleResult(await mediator.Send(new ApplyRepositoryAssetEnforcementCommand(projectId, ActorId, CorrelationId), ct));
 }

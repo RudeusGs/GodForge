@@ -136,4 +136,16 @@ public sealed class GitWorkspaceServiceTests
             "main",
             CancellationToken.None));
     }
+
+    [Theory]
+    [InlineData("ref: refs/heads/master\tHEAD\n0123456789abcdef0123456789abcdef01234567\tHEAD\n", "master")]
+    [InlineData("ref: refs/heads/release/4.3\tHEAD\r\n", "release/4.3")]
+    [InlineData("0123456789abcdef0123456789abcdef01234567\tHEAD\n", null)]
+    [InlineData("ref: refs/heads/../escape\tHEAD\n", null)]
+    [InlineData("", null)]
+    public void ParseRemoteHeadBranch_ResolvesValidSymrefOnly(string lsRemoteOutput, string? expected)
+    {
+        var actual = GitWorkspaceService.ParseRemoteHeadBranch(lsRemoteOutput);
+        Assert.Equal(expected, actual);
+    }
 }

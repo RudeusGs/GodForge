@@ -24,7 +24,8 @@ export interface VaultAssetItem {
 export interface VaultAssetVersionItem {
     id: string;
     versionNumber: number;
-    fileSizeBytes: number;
+    /** The API exposes the stored byte count as `sizeBytes`. */
+    sizeBytes: number;
     mimeType: string;
     sha256Hash: string;
     quarantineStatus: string;
@@ -43,7 +44,8 @@ export interface VaultAssetPermissionItem {
 
 export interface VaultDownloadAuditItem {
     id: string;
-    userId: string;
+    /** The API exposes the acting user as `actorUserId`. */
+    actorUserId: string;
     outcome: string;
     reason?: string | null;
     createdAt: string;
@@ -52,7 +54,8 @@ export interface VaultDownloadAuditItem {
 export interface VaultAssetDetail {
     asset: VaultAssetItem;
     versions: VaultAssetVersionItem[];
-    permissions: VaultAssetPermissionItem[];
+    /** The API exposes per-asset access grants as `grants`. */
+    grants: VaultAssetPermissionItem[];
     recentDownloads: VaultDownloadAuditItem[];
 }
 
@@ -98,6 +101,9 @@ export const vaultApi = {
     },
     remove(projectId: string, assetId: string) {
         return baseApi.delete(`/projects/${projectId}/assets/${assetId}`);
+    },
+    getRevisionManifest(projectId: string, commitSha: string) {
+        return baseApi.get<ApiResponse<VaultManifestEntry[]>>('/projects/' + projectId + '/repository/asset-manifest', { params: { commitSha } });
     },
     getManifest(projectId: string) {
         return baseApi.get<ApiResponse<VaultManifestEntry[]>>(`/projects/${projectId}/asset-manifest`);

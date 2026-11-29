@@ -12,7 +12,7 @@ import GfBadge from '@/components/ui/GfBadge.vue';
 import GfEmptyState from '@/components/ui/GfEmptyState.vue';
 
 const { t, locale } = useI18n();
-const { org, project, revisions, selectedCommit, loading, error, loadContext } = useProjectIntelligenceContext();
+const { org, project, revisions, selectedCommit, loading, error, loadContext, realtimeVersion } = useProjectIntelligenceContext();
 
 const validation = ref<RevisionValidation | null>(null);
 const validationLoading = ref(false);
@@ -22,28 +22,35 @@ const comparison = ref<RevisionComparison | null>(null);
 const comparing = ref(false);
 const compareError = ref('');
 
+let validationGeneration = 0;
+let comparisonGeneration = 0;
 async function loadValidation(commitSha: string) {
+    const gen = ++validationGeneration;
+    validation.value = null;
     if (!project.value || !commitSha) { validation.value = null; return; }
     validationLoading.value = true;
     try {
-        validation.value = (await intelligenceApi.getValidation(project.value.id, commitSha)).data;
+        const result = (await intelligenceApi.getValidation(project.value.id, commitSha)).data;
+        if (gen === validationGeneration) validation.value = result;
     } catch {
-        validation.value = null;
+        if (gen === validationGeneration) validation.value = null;
     } finally {
-        validationLoading.value = false;
+        if (gen === validationGeneration) validationLoading.value = false;
     }
 }
 
 async function runCompare() {
-    if (!project.value || !baseSha.value || !headSha.value) return;
+    if (!project.value || !baseSha.value || !headSha.value || headSha.value === baseSha.value) return;
+    const gen = ++comparisonGeneration;
     comparing.value = true;
     compareError.value = '';
     try {
-        comparison.value = (await intelligenceApi.compareRevisions(project.value.id, baseSha.value, headSha.value)).data;
+        const result = (await intelligenceApi.compareRevisions(project.value.id, baseSha.value, headSha.value)).data;
+        if (gen === comparisonGeneration) comparison.value = result;
     } catch {
-        compareError.value = messageCatalog.global.t('feedback.couldNotCompareTheSelectedRevisions');
+        if (gen === comparisonGeneration) compareError.value = messageCatalog.global.t('feedback.couldNotCompareTheSelectedRevisions');
     } finally {
-        comparing.value = false;
+        if (gen === comparisonGeneration) comparing.value = false;
     }
 }
 
@@ -52,7 +59,11 @@ async function init() {
     if (!ctx) return;
     if (ctx.revisions.length >= 2) {
         headSha.value = ctx.commitSha;
-        baseSha.value = ctx.revisions[ctx.revisions.length - 1]!.commitSha;
+        // The base is the OLDEST analyzed revision other than the head. Selecting the
+        // oldest revision is what makes the comparison meaningful: it spans the whole
+        // seeded history instead of only the most recent adjacent commit.
+        const older = ctx.revisions.filter(r => r.commitSha !== ctx.commitSha);
+        baseSha.value = (older.length ? older[older.length - 1]! : ctx.revisions[0]!).commitSha;
     } else if (ctx.revisions.length === 1) {
         headSha.value = ctx.commitSha;
         baseSha.value = ctx.revisions[0]!.commitSha;
@@ -60,7 +71,8 @@ async function init() {
 
 }
 
-watch(selectedCommit, (sha) => { if (sha) void loadValidation(sha); });
+watch([baseSha, headSha], () => { comparisonGeneration++; comparing.value = false; comparison.value = null; compareError.value = ''; });
+watch([selectedCommit, realtimeVersion], ([sha]) => { if (sha) void loadValidation(sha); });
 onMounted(() => { void init(); });
 
 const statusTone = (status?: string | null) => status === 'valid' ? 'success' : status === 'warning' ? 'warning' : status === 'invalid' || status === 'suspicious' ? 'danger' : 'neutral';
@@ -97,7 +109,7 @@ const statusTone = (status?: string | null) => status === 'valid' ? 'success' : 
                                 <option v-for="rev in revisions" :key="rev.commitSha" :value="rev.commitSha">{{ rev.shortSha }}{{ rev.branch ? ` (${rev.branch})` : '' }} — {{ rev.overallHealthScore ?? '—' }}</option>
                             </select>
                         </label>
-                        <button type="button" class="gf-btn-primary text-xs" :disabled="comparing || !baseSha || !headSha" @click="runCompare">
+                        <button type="button" class="gf-btn-primary text-xs" :disabled="comparing || !baseSha || !headSha || baseSha === headSha" @click="runCompare">
                             <i class="bi bi-arrow-left-right" aria-hidden="true" />
                             <span>{{ comparing ? t('workspace.revisions.comparing') : t('workspace.revisions.compareBtn') }}</span>
                         </button>

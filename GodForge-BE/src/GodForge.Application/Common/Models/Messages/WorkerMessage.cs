@@ -18,6 +18,7 @@ public abstract record WorkerMessage
 
 public sealed record RepositoryAnalysisJobMessage : WorkerMessage
 {
+    public string? TargetCommitSha { get; init; }
     public string Branch { get; init; } = "main";
     public string AnalysisProfile { get; init; } = "health_overview";
     public bool IncludeAi { get; init; }
@@ -41,7 +42,12 @@ public sealed record ForgejoIdentityProvisionJobMessage : WorkerMessage
 }
 
 public sealed record HostedRepositoryReconcileJobMessage : WorkerMessage;
-public sealed record RepositorySyncJobMessage : WorkerMessage { public string Branch { get; init; } = "main"; public bool IsDeletion { get; init; } }
+public sealed record RepositorySyncJobMessage : WorkerMessage
+{
+    public string Branch { get; init; } = "main";
+    public bool IsDeletion { get; init; }
+    public bool FullBackfill { get; init; }
+}
 public sealed record ReportExportJobMessage : WorkerMessage
 {
     public Guid ReportExportId { get; init; }

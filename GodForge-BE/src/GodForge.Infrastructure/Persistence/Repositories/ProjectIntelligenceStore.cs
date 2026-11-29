@@ -10,11 +10,12 @@ using GodForge.Domain.Entities.Search;
 using GodForge.Domain.Entities.Storage;
 using GodForge.Domain.Enums;
 using GodForge.Infrastructure.Analysis;
+using GodForge.Infrastructure.Analysis.Gdscript;
 using Microsoft.EntityFrameworkCore;
 
 namespace GodForge.Infrastructure.Persistence.Repositories;
 
-public sealed class ProjectIntelligenceStore(
+public sealed partial class ProjectIntelligenceStore(
     GodForgeDbContext context,
     IObjectStorageService? objectStorage = null) : IProjectIntelligenceStore
 {
@@ -145,6 +146,21 @@ public sealed class ProjectIntelligenceStore(
                 cancellationToken);
         }
 
+        // 5b. Canonical code intelligence: symbols, references, modules and
+        //     aggregated module relationships.
+        //
+        //     This is the single authoritative source of the semantic analysis.
+        //     Every downstream view (architecture graph, inspector, search,
+        //     navigation) is derived from these rows, so no view can disagree
+        //     with another about the architecture of the revision.
+        await PersistCodeIntelligenceAsync(
+            repositoryId,
+            snapshotId,
+            metadataRun.Id,
+            parseResult,
+            now,
+            cancellationToken);
+
         foreach (var diag in parseResult.Diagnostics)
         {
             await context.ParserDiagnostics.AddAsync(
@@ -206,6 +222,100 @@ public sealed class ProjectIntelligenceStore(
         project?.UpdateHealthScore(healthResult.OverallScore, now);
 
         return metadataRun.Id;
+    }
+
+    /// <summary>
+    /// Persists the canonical code intelligence of a revision.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The symbol table, the reference table, the module projection and the
+    /// aggregated module relationships are all produced by the same
+    /// deterministic pipeline. They are written together so the persisted
+    /// revision is internally consistent: a reference never points at a
+    /// symbol that was not written in the same run.
+    /// </para>
+    /// <para>
+    /// Every row is bound to the snapshot, so the graph, the source and the
+    /// symbols always describe the same immutable revision.
+    /// </para>
+    /// </remarks>
+    private async Task PersistCodeIntelligenceAsync(
+        Guid repositoryId,
+        Guid snapshotId,
+        Guid metadataRunId,
+        GodotParseResult parseResult,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var projectRootPath = parseResult.ProjectRootPath;
+
+        // 1. Modules. They are written first so every symbol and reference can
+        //    be attributed to the module it belongs to.
+        var moduleKeys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var module in parseResult.Modules ?? [])
+        {
+            moduleKeys.Add(module.ModuleKey);
+            await context.CodeModules.AddAsync(
+                CodeModule.Create(
+                    repositoryId, snapshotId, metadataRunId,
+                    module.ModuleKey, module.Label, module.DetectionBasis,
+                    module.FileCount, module.SceneCount, module.ScriptCount,
+                    module.ResourceCount, module.AssetCount, module.SymbolCount,
+                    module.ReferenceCount, projectRootPath),
+                cancellationToken);
+        }
+
+        // 2. Symbol declarations.
+        foreach (var symbol in parseResult.Symbols ?? [])
+        {
+            var moduleKey = CodeModuleProjection.ModuleKeyFor(symbol.FilePath, projectRootPath);
+            await context.CodeSymbols.AddAsync(
+                CodeSymbol.Create(
+                    repositoryId, snapshotId, metadataRunId,
+                    symbol.SymbolId, symbol.FilePath, projectRootPath,
+                    symbol.Kind, symbol.Name, symbol.QualifiedName,
+                    symbol.ParentSymbolId, symbol.ScopePath,
+                    symbol.DeclaredType, symbol.Signature,
+                    symbol.DeclarationRange.StartLine, symbol.DeclarationRange.StartColumn,
+                    symbol.DeclarationRange.EndLine, symbol.DeclarationRange.EndColumn,
+                    symbol.IdentifierRange.StartLine, symbol.IdentifierRange.StartColumn,
+                    symbol.IdentifierRange.EndLine, symbol.IdentifierRange.EndColumn,
+                    symbol.IsDefinition, symbol.ContainerHash, moduleKey,
+                    parseResult.ParserVersion),
+                cancellationToken);
+        }
+
+        // 3. Symbol references.
+        foreach (var reference in parseResult.References ?? [])
+        {
+            var moduleKey = CodeModuleProjection.ModuleKeyFor(reference.SourceFilePath, projectRootPath);
+            await context.CodeReferences.AddAsync(
+                CodeReference.Create(
+                    repositoryId, snapshotId, metadataRunId,
+                    reference.ReferenceId, reference.SourceFilePath,
+                    reference.SourceSymbolId, reference.TargetSymbolId,
+                    reference.TargetFilePath, reference.TargetName,
+                    reference.ReferenceKind, reference.ResolutionStatus,
+                    reference.EvidenceJson, reference.CandidateCount,
+                    reference.Range.StartLine, reference.Range.StartColumn,
+                    reference.Range.EndLine, reference.Range.EndColumn,
+                    reference.IdentifierRange.StartLine, reference.IdentifierRange.StartColumn,
+                    reference.IdentifierRange.EndLine, reference.IdentifierRange.EndColumn,
+                    moduleKey, parseResult.ResolverVersion),
+                cancellationToken);
+        }
+
+        // 4. Aggregated module relationships.
+        foreach (var edge in parseResult.ModuleEdges ?? [])
+        {
+            await context.CodeModuleEdges.AddAsync(
+                CodeModuleEdge.Create(
+                    repositoryId, snapshotId, metadataRunId,
+                    edge.SourceModuleKey, edge.TargetModuleKey, edge.RelationKind,
+                    edge.ReferenceCount, edge.FileEdgeCount),
+                cancellationToken);
+        }
     }
 
     public async Task<GodotParseResult?> LoadParsedMetadataAsync(
@@ -602,6 +712,74 @@ public sealed class ProjectIntelligenceStore(
         var list = projected.ToList();
         var paged = list.Skip((page - 1) * pageSize).Take(pageSize).ToList();
         return new PagedResult<ProjectAssetDto>(paged, page, pageSize, list.Count);
+    }
+
+    public async Task<FeatureGraphDto?> GetFeatureGraphAsync(Guid projectId, string? commitSha, string moduleKey,
+        int filePage, string? focusNodeKey, int relationshipPage, CancellationToken cancellationToken = default)
+    {
+        const int filePageSize = 50, relationshipPageSize = 50;
+        filePage = Math.Clamp(filePage, 1, int.MaxValue / filePageSize);
+        relationshipPage = Math.Clamp(relationshipPage, 1, int.MaxValue / relationshipPageSize);
+        var snap = await ResolveSnapshotAsync(projectId, commitSha, cancellationToken);
+        if (snap is null) return null;
+        var meta = await ResolveLatestMetadataRunAsync(projectId, snap.CommitHash, cancellationToken);
+        if (meta is null || snap.Id != meta.SnapshotId) return null;
+        var module = await context.CodeModules.AsNoTracking().FirstOrDefaultAsync(m => m.MetadataRunId == meta.Id && m.ModuleKey == moduleKey, cancellationToken);
+        if (module is null) return null;
+        var graph = await context.DependencyGraphSnapshots.AsNoTracking()
+            .Where(g => g.ProjectId == projectId && g.SnapshotId == snap.Id)
+            .OrderByDescending(g => g.CreatedAt).FirstOrDefaultAsync(cancellationToken);
+        if (graph is null) return null;
+        var nodeQuery = context.DependencyGraphNodes.AsNoTracking().Where(n => n.GraphSnapshotId == graph.Id);
+        var keys = new List<string>(filePageSize);
+        var total = 0;
+        // Only stream identity/path columns. Keep one page in memory; never take a global graph sample.
+        await foreach (var n in nodeQuery.OrderBy(n => n.NodeKey).Select(n => new { n.NodeKey, n.FilePath })
+            .AsAsyncEnumerable().WithCancellation(cancellationToken))
+        {
+            if (n.FilePath is null || CodeModuleProjection.ModuleKeyFor(n.FilePath, module.ProjectRootPath) != moduleKey) continue;
+            if (total >= (filePage - 1) * filePageSize && keys.Count < filePageSize) keys.Add(n.NodeKey);
+            total++;
+        }
+        var files = await nodeQuery.Where(n => keys.Contains(n.NodeKey)).OrderBy(n => n.NodeKey).ToListAsync(cancellationToken);
+        // A focus is valid only on the current module page. No cross-scope arbitrary key.
+        var focus = files.FirstOrDefault(n => n.NodeKey == focusNodeKey) ?? files.FirstOrDefault(n => n.NodeType == "script") ?? files.FirstOrDefault();
+        var edges = new List<DependencyGraphEdge>();
+        var related = new List<DependencyGraphNode>();
+        var relationshipCount = 0;
+        if (focus is not null)
+        {
+            var query = context.DependencyGraphEdges.AsNoTracking().Where(e => e.GraphSnapshotId == graph.Id &&
+                (e.SourceNodeKey == focus.NodeKey || e.TargetNodeKey == focus.NodeKey));
+            relationshipCount = await query.CountAsync(cancellationToken);
+            edges = await query.OrderBy(e => e.SourceNodeKey).ThenBy(e => e.TargetNodeKey).ThenBy(e => e.Relation).ThenBy(e => e.Id)
+                .Skip((relationshipPage - 1) * relationshipPageSize).Take(relationshipPageSize).ToListAsync(cancellationToken);
+            var relatedKeys = edges.SelectMany(e => new[] { e.SourceNodeKey, e.TargetNodeKey }).Distinct().ToArray();
+            related = await nodeQuery.Where(n => relatedKeys.Contains(n.NodeKey)).ToListAsync(cancellationToken);
+        }
+        return new FeatureGraphDto(snap.CommitHash, moduleKey, filePage, filePageSize, total, focus?.NodeKey,
+            relationshipPage, relationshipPageSize, relationshipCount, files.Select(ToFeatureNode).ToList(),
+            related.Concat(files).DistinctBy(n => n.NodeKey).Select(ToFeatureNode).ToList(),
+            edges.Select(e => new GraphEdgeItemDto(e.SourceNodeKey, e.TargetNodeKey, e.Relation, e.Weight)).ToList());
+    }
+
+    private static GraphNodeItemDto ToFeatureNode(DependencyGraphNode n)
+    {
+        int incoming = 0, outgoing = 0;
+        bool missing = false, cycle = false;
+        if (!string.IsNullOrWhiteSpace(n.MetricsJson))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(n.MetricsJson);
+                if (doc.RootElement.TryGetProperty("inDegree", out var i)) incoming = i.GetInt32();
+                if (doc.RootElement.TryGetProperty("outDegree", out var o)) outgoing = o.GetInt32();
+                if (doc.RootElement.TryGetProperty("isMissing", out var m)) missing = m.GetBoolean();
+                if (doc.RootElement.TryGetProperty("inCycle", out var c)) cycle = c.GetBoolean();
+            }
+            catch (JsonException) { }
+        }
+        return new GraphNodeItemDto(n.NodeKey, n.NodeType, n.FilePath ?? n.NodeKey, n.Label, incoming, outgoing, missing, cycle);
     }
 
     public async Task<BoundedDependencyGraphDto?> GetDependencyGraphAsync(

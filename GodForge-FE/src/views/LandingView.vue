@@ -114,8 +114,8 @@ function tokenClass(kind: string): string {
     <div class="min-h-screen bg-[var(--gf-bg)] text-[var(--gf-text)]">
         <!-- Minimal Editorial Studio Header -->
         <header class="sticky top-0 z-30 border-b border-[var(--gf-border)] bg-[var(--gf-surface)]/95 backdrop-blur-md">
-            <div class="mx-auto flex h-15 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
-                <router-link to="/" :aria-label="$t('ui.godforgeHome')">
+            <div class="mx-auto flex min-h-15 max-w-7xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2 sm:px-6 lg:px-8">
+                <router-link to="/" :aria-label="$t('ui.godforgeHome')" class="min-w-0 shrink-0">
                     <GodForgeMark studio />
                 </router-link>
 
@@ -126,14 +126,14 @@ function tokenClass(kind: string): string {
                     <a href="#principles" class="transition hover:text-[var(--gf-brand)]">{{ t('public.landing.navPrinciples') }}</a>
                 </nav>
 
-                <div class="flex items-center gap-2">
+                <div class="flex shrink-0 items-center gap-2">
                     <StudioLanguageSwitcher compact />
                     <GfThemeToggle />
                     <router-link v-if="!isAuthenticated" to="/login" class="workspace-button min-h-8 px-3 text-xs">
                         {{ t('common.actions.signIn') }}
                     </router-link>
                     <router-link :to="isAuthenticated ? '/dashboard' : '/register'" class="gf-btn-primary min-h-8 px-3.5 text-xs">
-                        {{ isAuthenticated ? t('common.actions.openDashboard') : t('common.actions.getStarted') }}
+                        <span class="truncate">{{ isAuthenticated ? t('common.actions.openDashboard') : t('common.actions.getStarted') }}</span>
                         <span aria-hidden="true">→</span>
                     </router-link>
                 </div>
@@ -191,15 +191,15 @@ function tokenClass(kind: string): string {
                                     {{ t('public.landing.preview.title') }}
                                 </h2>
                             </div>
-                            <div class="flex items-center gap-2">
+                            <div class="flex flex-wrap items-center gap-2">
                                 <GfBadge tone="brand">{{ t('public.landing.preview.badge') }}</GfBadge>
                                 <GfBadge tone="neutral">{{ t('public.landing.preview.readOnly') }}</GfBadge>
                             </div>
                         </div>
 
-                        <div class="grid xl:grid-cols-12">
+                        <div class="grid min-w-0 grid-cols-1 xl:grid-cols-12">
                             <!-- Interactive Sample Blueprint Canvas -->
-                            <div class="relative min-h-[300px] border-b border-[var(--gf-border)] p-4 gf-dot-grid lg:col-span-7 lg:border-b-0 lg:border-r">
+                            <div class="relative min-h-[300px] min-w-0 border-b border-[var(--gf-border)] p-4 gf-dot-grid lg:col-span-7 lg:border-b-0 lg:border-r">
                                 <p class="mb-3 text-xs text-[var(--gf-text-muted)]">{{ t('public.landing.preview.subtitle') }}</p>
 
                                 <!-- Illustrative SVG Connector Wires -->
@@ -245,7 +245,7 @@ function tokenClass(kind: string): string {
                             </div>
 
                             <!-- Sample Read-Only Source Inspector -->
-                            <div class="flex flex-col bg-[var(--gf-surface)] lg:col-span-5">
+                            <div class="flex min-w-0 flex-col bg-[var(--gf-surface)] lg:col-span-5">
                                 <div class="flex items-center justify-between border-b border-[var(--gf-border)] bg-[var(--gf-canvas)] px-3.5 py-2">
                                     <div class="min-w-0">
                                         <p class="truncate font-mono text-xs font-semibold text-[var(--gf-text)]">{{ selectedSample.path }}</p>

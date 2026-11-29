@@ -76,6 +76,12 @@ PostgreSQL is the durable source of GodForge business state. This document defin
 | `assets` | run, path, media type, size, hash, dimensions/duration | run+path, hash |
 | `dependencies` | run, source ID/path, target ID/path, edge type | run+source+target+type unique |
 | `parser_diagnostics` | run, rule/code, severity, path, location, evidence | run+severity/path |
+| `code_symbols` | snapshot, metadata run, stable symbol ID, file path, name, qualified name, parent symbol, scope path, kind, declared type, signature, declaration range, identifier range, module key | snapshot+stable ID unique; snapshot+file, snapshot+name, snapshot+qualified name, snapshot+kind, snapshot+module, snapshot+parent |
+| `code_references` | snapshot, metadata run, reference ID, source file/symbol, target symbol/name/file, kind, resolution status, evidence JSON, candidate count, range, identifier range, module key | snapshot+reference ID unique; snapshot+source file, snapshot+target symbol, snapshot+source symbol, snapshot+kind, snapshot+status, snapshot+module, snapshot+target name |
+| `code_modules` | snapshot, metadata run, module key, label, detection basis, file/scene/script/resource/asset/symbol/reference counts | snapshot+module key unique; snapshot+label |
+| `code_module_edges` | snapshot, metadata run, source/target module key, relation kind, reference count, file edge count | snapshot+source+target+kind unique; snapshot+source, snapshot+target |
+
+All four code-intelligence tables are **revision-bound**: every row carries both `snapshot_id` and `metadata_run_id`. A snapshot is immutable, so the code-intelligence model of a revision is reproducible and never mixes revisions. `code_symbols.stable_symbol_id` and `code_references.reference_id` are deterministic identities derived from the source content, so re-analyzing the same commit yields the same identifiers. The `code_module_edges` row is a *projection* of `code_references` — it stores the aggregated counts only, and the underlying file relationships are always re-derivable from `code_references`. The module edge aggregation is therefore reversible and never becomes a second source of truth.
 
 ### `analysis`
 

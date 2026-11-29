@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { i18n as messageCatalog } from '@/i18n';
-import { computed, onUnmounted, ref } from 'vue';
+import { resolveUserFacingError } from '@/i18n/errors';
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useAuthStore, RegistrationCompletedLoginFailedError } from '../../stores/auth.store';
@@ -8,7 +9,10 @@ import { authApi } from '../../api/auth/auth.api';
 import AuthInput from './AuthInput.vue';
 import { safeReturnTo } from '../../utils/safeReturnTo';
 
-type RegisterFieldErrors = Partial<Record<'displayName' | 'email' | 'otp' | 'password' | 'confirmPassword', string>>;
+type RegisterFieldName = 'displayName' | 'email' | 'otp' | 'password' | 'confirmPassword';
+type RegisterFieldErrors = Partial<Record<RegisterFieldName, string>>;
+
+const OTP_LENGTH = 6;
 
 const router = useRouter();
 const route = useRoute();
@@ -19,17 +23,20 @@ const displayName = ref('');
 const email = ref('');
 const password = ref('');
 const confirmPassword = ref('');
-const otp = ref('');
+const otpDigits = ref<string[]>(Array.from({ length: OTP_LENGTH }, () => ''));
+const otpInputRefs = ref<(HTMLInputElement | null)[]>([]);
 const loading = ref(false);
 const errorMsg = ref('');
 const statusMsg = ref('');
 const fieldErrors = ref<RegisterFieldErrors>({});
+const submittedAttempted = ref(false);
 const otpDestination = ref('');
 const sendingOtp = ref(false);
 const otpCooldown = ref(0);
 let cooldownTimer: number | undefined;
 
 const normalizedEmail = computed(() => email.value.trim().toLowerCase());
+const otp = computed(() => otpDigits.value.join(''));
 const otpReady = computed(() => Boolean(otpDestination.value && otpDestination.value === normalizedEmail.value));
 const passwordRules = computed(() => ({
     length: password.value.length >= 8,
@@ -37,7 +44,53 @@ const passwordRules = computed(() => ({
     lower: /[a-z]/.test(password.value),
     number: /[0-9]/.test(password.value),
 }));
+const caseSatisfied = computed(() => passwordRules.value.upper && passwordRules.value.lower);
 const strongPassword = computed(() => Object.values(passwordRules.value).every(Boolean));
+
+const setFieldError = (field: RegisterFieldName, message?: string) => {
+    const next = { ...fieldErrors.value };
+    if (message) next[field] = message;
+    else delete next[field];
+    fieldErrors.value = next;
+};
+
+watch(displayName, () => {
+    if (fieldErrors.value.displayName) setFieldError('displayName', undefined);
+});
+
+watch(email, () => {
+    if (fieldErrors.value.email) setFieldError('email', undefined);
+    if (otpDestination.value && normalizedEmail.value !== otpDestination.value) {
+        statusMsg.value = '';
+    }
+});
+
+watch(password, () => {
+    if (fieldErrors.value.password && strongPassword.value) {
+        setFieldError('password', undefined);
+    } else if (fieldErrors.value.password) {
+        setFieldError('password', undefined);
+    }
+    if (confirmPassword.value) {
+        if (confirmPassword.value !== password.value) {
+            setFieldError('confirmPassword', messageCatalog.global.t('feedback.passwordsDoNotMatch'));
+        } else {
+            setFieldError('confirmPassword', undefined);
+        }
+    }
+});
+
+watch(confirmPassword, () => {
+    if (!confirmPassword.value) {
+        if (fieldErrors.value.confirmPassword) setFieldError('confirmPassword', undefined);
+        return;
+    }
+    if (confirmPassword.value !== password.value) {
+        setFieldError('confirmPassword', messageCatalog.global.t('feedback.passwordsDoNotMatch'));
+    } else {
+        setFieldError('confirmPassword', undefined);
+    }
+});
 
 const startCooldown = (seconds: number) => {
     if (cooldownTimer) window.clearInterval(cooldownTimer);
@@ -52,32 +105,154 @@ onUnmounted(() => { if (cooldownTimer) window.clearInterval(cooldownTimer); });
 
 const isValidEmail = () => /^\S+@\S+\.\S+$/.test(normalizedEmail.value);
 
+const handleEmailBlur = () => {
+    if (normalizedEmail.value && !isValidEmail()) {
+        setFieldError('email', t('public.auth.login.errEmailInvalid'));
+    }
+};
+
+const setOtpInputRef = (el: unknown, index: number) => {
+    otpInputRefs.value[index] = el instanceof HTMLInputElement ? el : null;
+};
+
+const focusOtpBox = (index: number) => {
+    const clamped = Math.max(0, Math.min(OTP_LENGTH - 1, index));
+    otpInputRefs.value[clamped]?.focus();
+    otpInputRefs.value[clamped]?.select();
+};
+
+const clearOtpDigits = () => {
+    otpDigits.value = Array.from({ length: OTP_LENGTH }, () => '');
+};
+
+const fillOtpFrom = (startIndex: number, raw: string) => {
+    const digits = raw.replace(/\D/g, '');
+    if (!digits) {
+        otpDigits.value[startIndex] = '';
+        return;
+    }
+    const next = [...otpDigits.value];
+    const targetStart = digits.length >= OTP_LENGTH ? 0 : startIndex;
+    for (let i = 0; i < digits.length && targetStart + i < OTP_LENGTH; i++) {
+        next[targetStart + i] = digits[i] ?? '';
+    }
+    otpDigits.value = next;
+    if (fieldErrors.value.otp) setFieldError('otp', undefined);
+    const nextFocus = Math.min(OTP_LENGTH - 1, targetStart + digits.length);
+    nextTick(() => focusOtpBox(nextFocus));
+};
+
+const handleOtpInput = (index: number, event: Event) => {
+    const input = event.target as HTMLInputElement;
+    const digits = input.value.replace(/\D/g, '');
+    if (digits.length > 1) {
+        fillOtpFrom(index, digits);
+        return;
+    }
+    const digit = digits.slice(-1);
+    const next = [...otpDigits.value];
+    next[index] = digit;
+    otpDigits.value = next;
+    input.value = digit;
+    if (fieldErrors.value.otp) setFieldError('otp', undefined);
+    if (digit && index < OTP_LENGTH - 1) {
+        focusOtpBox(index + 1);
+    }
+};
+
+const handleOtpKeydown = (index: number, event: KeyboardEvent) => {
+    if (event.key === 'Backspace') {
+        if (otpDigits.value[index]) {
+            const next = [...otpDigits.value];
+            next[index] = '';
+            otpDigits.value = next;
+            event.preventDefault();
+        } else if (index > 0) {
+            const next = [...otpDigits.value];
+            next[index - 1] = '';
+            otpDigits.value = next;
+            event.preventDefault();
+            focusOtpBox(index - 1);
+        }
+    } else if (event.key === 'ArrowLeft' && index > 0) {
+        event.preventDefault();
+        focusOtpBox(index - 1);
+    } else if (event.key === 'ArrowRight' && index < OTP_LENGTH - 1) {
+        event.preventDefault();
+        focusOtpBox(index + 1);
+    }
+};
+
+const handleOtpPaste = (index: number, event: ClipboardEvent) => {
+    const pasted = event.clipboardData?.getData('text') ?? '';
+    if (!pasted) return;
+    event.preventDefault();
+    fillOtpFrom(index, pasted);
+};
+
+const mapServerFieldKey = (rawKey: string): RegisterFieldName | null => {
+    const normalized = rawKey.trim().toLowerCase();
+    if (normalized === 'displayname' || normalized === 'name') return 'displayName';
+    if (normalized === 'email') return 'email';
+    if (normalized === 'otp' || normalized === 'otpcode' || normalized === 'code') return 'otp';
+    if (normalized === 'password') return 'password';
+    if (normalized === 'confirmpassword') return 'confirmPassword';
+    return null;
+};
+
+const applyServerError = (error: unknown, context: 'sendOtp' | 'register') => {
+    const resolved = resolveUserFacingError(error);
+    const mapped: RegisterFieldErrors = {};
+
+    if (resolved.fieldErrors) {
+        for (const [key, message] of Object.entries(resolved.fieldErrors)) {
+            const field = mapServerFieldKey(key);
+            if (field && message) mapped[field] = message;
+        }
+    }
+
+    const code = resolved.code?.trim().toUpperCase();
+    if (code === 'AUTH_EMAIL_EXISTS') {
+        mapped.email = resolved.description;
+    } else if (code === 'AUTH_OTP_INVALID' || code === 'AUTH_OTP_EXPIRED') {
+        mapped.otp = resolved.description;
+    } else if (code === 'AUTH_RATE_LIMITED' && context === 'sendOtp') {
+        mapped.email = resolved.description;
+    }
+
+    if (Object.keys(mapped).length > 0) {
+        fieldErrors.value = { ...fieldErrors.value, ...mapped };
+        errorMsg.value = '';
+        return;
+    }
+
+    errorMsg.value = resolved.description || t('common.errors.generic');
+};
+
 const handleSendOtp = async () => {
     errorMsg.value = '';
     statusMsg.value = '';
     if (!normalizedEmail.value) {
-        fieldErrors.value = { ...fieldErrors.value, email: t('public.auth.login.errEmailRequired') };
+        setFieldError('email', t('public.auth.login.errEmailRequired'));
         return;
     }
     if (!isValidEmail()) {
-        fieldErrors.value = { ...fieldErrors.value, email: t('public.auth.login.errEmailInvalid') };
+        setFieldError('email', t('public.auth.login.errEmailInvalid'));
         return;
     }
-    fieldErrors.value = { ...fieldErrors.value, email: undefined };
+    setFieldError('email', undefined);
+    setFieldError('otp', undefined);
     try {
         sendingOtp.value = true;
         const response = await authApi.sendOtp(normalizedEmail.value);
         otpDestination.value = normalizedEmail.value;
-        otp.value = '';
+        clearOtpDigits();
         statusMsg.value = messageCatalog.global.t('feedback.a6DigitVerificationCodeWasSent');
         startCooldown(response.data.resendAfterSeconds);
+        await nextTick();
+        focusOtpBox(0);
     } catch (error: unknown) {
-        if (error instanceof RegistrationCompletedLoginFailedError) {
-            await router.push({ name: 'login', query: { email: error.email, registered: 'true' } });
-            return;
-        }
-        const err = error as { response?: { data?: { error?: { message?: string } } } };
-        errorMsg.value = err.response?.data?.error?.message || t('common.errors.generic');
+        applyServerError(error, 'sendOtp');
     } finally {
         sendingOtp.value = false;
     }
@@ -98,20 +273,61 @@ const validate = () => {
     return Object.keys(errors).length === 0;
 };
 
+const focusFirstInvalidField = () => {
+    const order: { field: RegisterFieldName; id: string }[] = [
+        { field: 'displayName', id: 'register-name' },
+        { field: 'email', id: 'register-email' },
+        { field: 'otp', id: 'register-otp' },
+        { field: 'password', id: 'register-password' },
+        { field: 'confirmPassword', id: 'register-confirm-password' },
+    ];
+    for (const item of order) {
+        if (fieldErrors.value[item.field]) {
+            document.getElementById(item.id)?.focus();
+            return;
+        }
+    }
+};
+
 const handleRegister = async () => {
     errorMsg.value = '';
     statusMsg.value = '';
-    if (!validate()) return;
+    submittedAttempted.value = true;
+    if (!validate()) {
+        focusFirstInvalidField();
+        return;
+    }
     try {
         loading.value = true;
-        await authStore.register({ email: normalizedEmail.value, displayName: displayName.value.trim(), password: password.value, otp: otp.value });
+        await authStore.register({
+            email: normalizedEmail.value,
+            displayName: displayName.value.trim(),
+            password: password.value,
+            otp: otp.value,
+        });
         await router.push(safeReturnTo(route.query.returnTo) ?? { name: 'dashboard' });
     } catch (error: unknown) {
-        const err = error as { response?: { data?: { error?: { message?: string } } } };
-        errorMsg.value = err.response?.data?.error?.message || t('common.errors.generic');
+        if (error instanceof RegistrationCompletedLoginFailedError) {
+            await router.push({ name: 'login', query: { email: error.email, registered: 'true' } });
+            return;
+        }
+        applyServerError(error, 'register');
+        focusFirstInvalidField();
     } finally {
         loading.value = false;
     }
+};
+
+const ruleToneClass = (passed: boolean) => {
+    if (passed) return 'font-semibold text-[var(--gf-success)]';
+    if (submittedAttempted.value) return 'font-medium text-[var(--gf-danger)]';
+    return 'text-[var(--gf-text-muted)]';
+};
+
+const ruleIconClass = (passed: boolean) => {
+    if (passed) return 'bi-check-circle-fill';
+    if (submittedAttempted.value) return 'bi-x-circle-fill';
+    return 'bi-circle';
 };
 </script>
 
@@ -133,26 +349,130 @@ const handleRegister = async () => {
         </div>
 
         <form class="flex flex-col gap-3.5" novalidate @submit.prevent="handleRegister">
-            <div class="grid gap-3.5 sm:grid-cols-2">
-                <AuthInput v-model="displayName" id="register-name" name="displayName" :label="t('public.auth.register.displayNameLabel')" :placeholder="t('public.auth.register.displayNamePlaceholder')" autocomplete="name" required :disabled="loading" :maxlength="120" :error="fieldErrors.displayName" />
-                <AuthInput v-model="email" id="register-email" name="email" :label="t('public.auth.register.emailLabel')" type="email" :placeholder="t('public.auth.register.emailPlaceholder')" autocomplete="email" inputmode="email" required :disabled="loading" :maxlength="255" :error="fieldErrors.email">
-                    <template #action>
-                        <button type="button" class="absolute right-1.5 rounded bg-[var(--gf-brand-soft)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--gf-brand)] transition hover:bg-[var(--gf-brand)] hover:text-[var(--gf-brand-contrast)] disabled:cursor-not-allowed disabled:opacity-50" :disabled="sendingOtp || otpCooldown > 0 || !email || loading" @click="handleSendOtp">
-                            {{ sendingOtp ? t('public.auth.register.sendingOtp') : otpCooldown > 0 ? `${otpCooldown}s` : otpReady ? t('public.auth.register.resendOtp') : t('public.auth.register.sendOtp') }}
-                        </button>
-                    </template>
-                </AuthInput>
-                <div class="sm:col-span-2">
-                    <AuthInput v-model="otp" id="register-otp" name="otp" :label="t('public.auth.register.otpLabel')" :placeholder="t('public.auth.register.otpPlaceholder')" autocomplete="one-time-code" inputmode="numeric" required :disabled="loading || !otpReady" :maxlength="6" :error="fieldErrors.otp" :hint="otpReady ? `Sent to ${otpDestination}` : undefined" />
+            <AuthInput
+                v-model="displayName"
+                id="register-name"
+                name="displayName"
+                :label="t('public.auth.register.displayNameLabel')"
+                :placeholder="t('public.auth.register.displayNamePlaceholder')"
+                autocomplete="name"
+                required
+                :disabled="loading"
+                :maxlength="120"
+                :error="fieldErrors.displayName"
+            />
+
+            <AuthInput
+                v-model="email"
+                id="register-email"
+                name="email"
+                :label="t('public.auth.register.emailLabel')"
+                type="email"
+                :placeholder="t('public.auth.register.emailPlaceholder')"
+                autocomplete="email"
+                inputmode="email"
+                required
+                :disabled="loading"
+                :maxlength="255"
+                :error="fieldErrors.email"
+                @blur="handleEmailBlur"
+            >
+                <template #action>
+                    <button
+                        type="button"
+                        class="whitespace-nowrap rounded bg-[var(--gf-brand-soft)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--gf-brand)] transition hover:bg-[var(--gf-brand)] hover:text-[var(--gf-brand-contrast)] disabled:cursor-not-allowed disabled:opacity-50"
+                        :disabled="sendingOtp || otpCooldown > 0 || !email.trim() || loading"
+                        @click="handleSendOtp"
+                    >
+                        {{ sendingOtp ? t('public.auth.register.sendingOtp') : otpCooldown > 0 ? `${otpCooldown}s` : otpReady ? t('public.auth.register.resendOtp') : t('public.auth.register.sendOtp') }}
+                    </button>
+                </template>
+            </AuthInput>
+
+            <div class="flex flex-col gap-1.5">
+                <label for="register-otp" class="text-xs font-semibold text-[var(--gf-text)]">
+                    {{ t('public.auth.register.otpLabel') }}
+                </label>
+                <div
+                    class="flex items-center gap-2"
+                    role="group"
+                    :aria-label="t('public.auth.register.otpLabel')"
+                    :aria-describedby="fieldErrors.otp ? 'register-otp-error' : 'register-otp-hint'"
+                >
+                    <input
+                        v-for="(_, index) in otpDigits"
+                        :key="index"
+                        :ref="(el) => setOtpInputRef(el, index)"
+                        :id="index === 0 ? 'register-otp' : `register-otp-${index}`"
+                        :name="index === 0 ? 'otp' : `otp-${index}`"
+                        type="text"
+                        inputmode="numeric"
+                        pattern="[0-9]*"
+                        :autocomplete="index === 0 ? 'one-time-code' : 'off'"
+                        :value="otpDigits[index]"
+                        :disabled="loading || !otpReady"
+                        :aria-label="t('public.auth.register.otpDigitAria', { index: index + 1 })"
+                        :aria-invalid="Boolean(fieldErrors.otp)"
+                        class="h-11 w-10 rounded-md border bg-[var(--gf-canvas)] text-center font-mono text-base font-bold text-[var(--gf-text)] outline-none transition focus:bg-[var(--gf-surface)] disabled:cursor-not-allowed disabled:opacity-50 sm:w-11"
+                        :class="fieldErrors.otp
+                            ? 'border-[var(--gf-danger)] focus:border-[var(--gf-danger)] focus:shadow-[0_0_0_3px_var(--gf-danger-soft)]'
+                            : 'border-[var(--gf-border-strong)] hover:border-[var(--gf-text-muted)] focus:border-[var(--gf-brand)] focus:shadow-[0_0_0_3px_var(--gf-brand-soft)]'"
+                        @input="handleOtpInput(index, $event)"
+                        @keydown="handleOtpKeydown(index, $event)"
+                        @paste="handleOtpPaste(index, $event)"
+                    />
                 </div>
-                <AuthInput v-model="password" id="register-password" name="password" :label="t('public.auth.register.passwordLabel')" type="password" :placeholder="t('public.auth.register.passwordPlaceholder')" autocomplete="new-password" required :disabled="loading" :maxlength="256" :error="fieldErrors.password" />
-                <AuthInput v-model="confirmPassword" id="register-confirm-password" name="confirmPassword" :label="t('public.auth.register.confirmPasswordLabel')" type="password" :placeholder="t('public.auth.register.confirmPasswordPlaceholder')" autocomplete="new-password" required :disabled="loading" :maxlength="256" :error="fieldErrors.confirmPassword" />
+                <p v-if="fieldErrors.otp" id="register-otp-error" role="alert" class="m-0 flex items-start gap-1.5 text-xs leading-snug text-[var(--gf-danger)]">
+                    <i class="bi bi-exclamation-circle-fill mt-0.5 shrink-0 text-[11px]" aria-hidden="true" />
+                    <span>{{ fieldErrors.otp }}</span>
+                </p>
+                <p v-else id="register-otp-hint" class="m-0 text-xs leading-snug text-[var(--gf-text-muted)]">
+                    {{ otpReady ? t('public.auth.register.otpSentTo', { email: otpDestination }) : t('public.auth.register.otpRequestHint') }}
+                </p>
             </div>
 
-            <div class="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-[var(--gf-text-muted)]" :aria-label="$t('ui.passwordRequirements')">
-                <span :class="{ 'font-semibold text-[var(--gf-brand)]': passwordRules.length }">{{ passwordRules.length ? '✓' : '·' }} {{ t('public.auth.register.ruleLength') }}</span>
-                <span :class="{ 'font-semibold text-[var(--gf-brand)]': passwordRules.upper && passwordRules.lower }">{{ passwordRules.upper && passwordRules.lower ? '✓' : '·' }} {{ t('public.auth.register.ruleCase') }}</span>
-                <span :class="{ 'font-semibold text-[var(--gf-brand)]': passwordRules.number }">{{ passwordRules.number ? '✓' : '·' }} {{ t('public.auth.register.ruleNumber') }}</span>
+            <div class="grid gap-3.5 sm:grid-cols-2">
+                <AuthInput
+                    v-model="password"
+                    id="register-password"
+                    name="password"
+                    :label="t('public.auth.register.passwordLabel')"
+                    type="password"
+                    :placeholder="t('public.auth.register.passwordPlaceholder')"
+                    autocomplete="new-password"
+                    required
+                    :disabled="loading"
+                    :maxlength="256"
+                    :error="fieldErrors.password"
+                />
+                <AuthInput
+                    v-model="confirmPassword"
+                    id="register-confirm-password"
+                    name="confirmPassword"
+                    :label="t('public.auth.register.confirmPasswordLabel')"
+                    type="password"
+                    :placeholder="t('public.auth.register.confirmPasswordPlaceholder')"
+                    autocomplete="new-password"
+                    required
+                    :disabled="loading"
+                    :maxlength="256"
+                    :error="fieldErrors.confirmPassword"
+                />
+            </div>
+
+            <div class="flex flex-wrap gap-x-4 gap-y-1.5 text-[11px]" :aria-label="$t('ui.passwordRequirements')">
+                <span class="inline-flex items-center gap-1.5 transition-colors" :class="ruleToneClass(passwordRules.length)">
+                    <i class="bi text-xs" :class="ruleIconClass(passwordRules.length)" aria-hidden="true" />
+                    <span>{{ t('public.auth.register.ruleLength') }}</span>
+                </span>
+                <span class="inline-flex items-center gap-1.5 transition-colors" :class="ruleToneClass(caseSatisfied)">
+                    <i class="bi text-xs" :class="ruleIconClass(caseSatisfied)" aria-hidden="true" />
+                    <span>{{ t('public.auth.register.ruleCase') }}</span>
+                </span>
+                <span class="inline-flex items-center gap-1.5 transition-colors" :class="ruleToneClass(passwordRules.number)">
+                    <i class="bi text-xs" :class="ruleIconClass(passwordRules.number)" aria-hidden="true" />
+                    <span>{{ t('public.auth.register.ruleNumber') }}</span>
+                </span>
             </div>
 
             <button type="submit" class="gf-btn-primary mt-1 min-h-10 w-full text-sm" :disabled="loading">

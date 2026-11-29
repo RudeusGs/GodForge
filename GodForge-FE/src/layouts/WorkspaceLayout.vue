@@ -5,12 +5,21 @@ import { useI18n } from 'vue-i18n';
 import { useAuthStore } from '@/stores/auth.store';
 import type { Organization, Project } from '@/api/workspace/workspace.models';
 import { createWorkspaceContext, workspaceContextKey } from '@/features/workspace/context';
-import { destinations, permitted } from '@/features/workspace/navigation';
+import { destinations, permitted, railedDestinations } from '@/features/workspace/navigation';
 import { workspaceError, workspaceRevision } from '@/features/workspace/workspaceState';
+import {
+    connectWorkspaceRealtime,
+    disconnectWorkspaceRealtime,
+    setRealtimeProjectScope,
+    useRealtimeSubscription,
+} from '@/features/realtime/workspaceRealtime';
 import OrganizationSwitcher from '@/features/workspace/OrganizationSwitcher.vue';
 import MyProjectList from '@/components/workspace/MyProjectList.vue';
 import GfCommandPalette from '@/components/ui/GfCommandPalette.vue';
 import GfNotificationsMenu from '@/components/ui/GfNotificationsMenu.vue';
+import IncomingInvitations from '@/components/workspace/IncomingInvitations.vue';
+import ProjectAssistant from '@/components/workspace/ProjectAssistant.vue';
+import { provideWorkspaceInbox } from '@/features/workspace/useWorkspaceInbox';
 import StudioLanguageSwitcher from '@/components/studio/StudioLanguageSwitcher.vue';
 import GfThemeToggle from '@/components/ui/GfThemeToggle.vue';
 import GodForgeMark from '@/components/auth/GodForgeMark.vue';
@@ -19,6 +28,7 @@ const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
 const { t } = useI18n();
+provideWorkspaceInbox();
 const context = createWorkspaceContext();
 provide(workspaceContextKey, context);
 const org = shallowRef<Organization>();
@@ -28,8 +38,40 @@ const projectId = computed(() => String(route.params.projectId ?? ''));
 const identity = computed(() => orgId.value + '/' + projectId.value);
 const scope = computed(() => String(route.meta.scope ?? 'global'));
 const current = computed(() => destinations.find(item => item.name === route.name));
-const links = computed(() => destinations.filter(item => item.scope === scope.value && permitted(item, org.value, project.value)));
-const groups = computed(() => [...new Set(links.value.map(item => item.group))]);
+// The rail only lists destinations that are (a) reachable in the current scope,
+// (b) permitted for the current actor and (c) given a permanent navigation slot.
+// Hidden destinations (AI Advisory, Protected Assets) stay routable and appear in
+// the command palette, but they do not compete for rail space.
+const links = computed(() => railedDestinations.filter(item => item.scope === scope.value && permitted(item, org.value, project.value)));
+const groups = computed(() => {
+    const order = ['workspace', 'project', 'explore', 'quality', 'manage', 'account'];
+    const present = [...new Set(links.value.map(item => item.group))];
+    return present.sort((a, b) => {
+        const ai = order.indexOf(a); const bi = order.indexOf(b);
+        return (ai === -1 ? order.length : ai) - (bi === -1 ? order.length : bi);
+    });
+});
+// Groups are expanded by default; the user may collapse them and the preference is
+// remembered per actor. The group holding the active route is always expanded so the
+// current location can never become invisible.
+const collapsedGroups = ref<Set<string>>(new Set());
+const activeGroup = computed(() => links.value.find(item => item.name === route.name)?.group);
+const groupOpen = (group: string) => group === activeGroup.value || !collapsedGroups.value.has(group);
+const groupKey = 'godforge:rail-groups:' + (auth.user?.id ?? 'anon');
+function toggleGroup(group: string) {
+    if (group === activeGroup.value) return;
+    const next = new Set(collapsedGroups.value);
+    if (next.has(group)) next.delete(group); else next.add(group);
+    collapsedGroups.value = next;
+    try { localStorage.setItem(groupKey, JSON.stringify([...next])); } catch { /* optional */ }
+}
+try {
+    const saved = localStorage.getItem(groupKey);
+    if (saved) {
+        const parsed: unknown = JSON.parse(saved);
+        if (Array.isArray(parsed)) collapsedGroups.value = new Set(parsed.filter(v => typeof v === 'string'));
+    }
+} catch { /* optional */ }
 const denied = computed(() => current.value && !permitted(current.value, org.value, project.value));
 const failure = ref('');
 const pending = ref(false);
@@ -47,12 +89,28 @@ async function resolveScope() {
         if (gen === generation) { org.value = undefined; project.value = undefined; failure.value = workspaceError(cause); }
     } finally { if (gen === generation) pending.value = false; }
 }
-watch([orgId, projectId], ([id], [previous]) => {
+watch([orgId, projectId], ([id, nextProjectId], [previous]) => {
     org.value = undefined;
     project.value = undefined;
     if (id !== previous) context.clear(); else context.clearProject();
+    setRealtimeProjectScope(nextProjectId || null);
     void resolveScope();
 }, { immediate: true, flush: 'sync' });
+watch(() => auth.isAuthenticated, authenticated => {
+    if (authenticated) {
+        void connectWorkspaceRealtime();
+    } else {
+        void disconnectWorkspaceRealtime();
+    }
+}, { immediate: true });
+useRealtimeSubscription({
+    projectId,
+    eventTypes: ['repository.updated', 'analysis.completed'],
+    debounceMs: 120,
+    onEvent: () => {
+        context.clearProject();
+    },
+});
 watch(workspaceRevision, () => { context.clear(); void resolveScope(); }, { flush: 'sync' });
 const focus = ref(false);
 provide('studioFocusMode', focus);
@@ -148,8 +206,21 @@ function escape() {
             <nav id="workspace-navigation" :aria-label="t('common.nav.navigation')" class="primary-rail">
                 <router-link v-if="scope !== 'global'" class="scope-back" :title="t(scope === 'project' ? 'common.nav.projects' : 'common.nav.workspace')" :to="scope === 'project' ? {name:'organizationProjects',params:{organizationId:orgId}} : scope === 'account' ? lastWorkspace : '/dashboard'"><i class="bi bi-arrow-left" /><span>{{ scope === 'project' ? org?.name || t('common.nav.projects') : t('common.nav.workspace') }}</span></router-link>
                 <section v-for="group in groups" :key="group" class="rail-group">
-                    <h2>{{ t('common.nav.' + group) }}</h2>
-                    <router-link v-for="item in links.filter(link => link.group === group)" :key="item.name" :to="{ name: item.name }" :title="t(item.label)" :aria-label="t(item.label)" class="rail-link" exact-active-class="selected"><i class="bi" :class="item.icon" /><span>{{ t(item.label) }}</span></router-link>
+                    <button
+                        type="button"
+                        class="rail-group-toggle"
+                        :aria-expanded="groupOpen(group)"
+                        :aria-controls="'rail-group-' + group"
+                        @click="toggleGroup(group)"
+                    >
+                        <span>{{ t('common.nav.' + group) }}</span>
+                        <i class="bi bi-chevron-down rail-group-caret" :class="{ collapsed: !groupOpen(group) }" aria-hidden="true" />
+                    </button>
+                    <ul v-show="groupOpen(group)" :id="'rail-group-' + group" class="rail-group-list">
+                        <li v-for="item in links.filter(link => link.group === group)" :key="item.name">
+                            <router-link :to="{ name: item.name }" :title="t(item.label)" :aria-label="t(item.label)" class="rail-link" exact-active-class="selected"><i class="bi" :class="item.icon" aria-hidden="true" /><span>{{ t(item.label) }}</span></router-link>
+                        </li>
+                    </ul>
                 </section>
             </nav>
             <main id="workspace-main" ref="main" tabindex="-1" :data-layout="route.meta.layout || 'management'" @wheel.passive="observer?.disconnect()" @touchstart.passive="observer?.disconnect()">
@@ -169,10 +240,14 @@ function escape() {
                         <i class="bi bi-shield-exclamation mt-0.5 text-base" aria-hidden="true" />
                         <p class="text-sm font-medium">{{ t('common.errors.forbidden') }}</p>
                     </div>
-                    <router-view v-else v-slot="{ Component }"><component :is="Component" :key="identity + ':' + String(route.name)" /></router-view>
+                    <template v-else>
+                        <IncomingInvitations v-if="route.name === 'dashboard' || route.name === 'organizations'" />
+                        <router-view v-slot="{ Component }"><component :is="Component" :key="identity + ':' + String(route.name)" /></router-view>
+                    </template>
                 </div>
             </main>
         </div>
+        <ProjectAssistant v-if="scope === 'project' && project && org && !pending && !failure && !denied" v-show="route.name !== 'projectAiAdvisory'" :key="identity" />
     </div>
 </template>
 <style src="../styles/shell.css"></style>

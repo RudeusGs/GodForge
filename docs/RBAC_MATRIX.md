@@ -131,3 +131,11 @@ provider ID is authoritative, never display name or email. Removed/suspended
 members and inactive scopes have no desired grants. Internal authorization is
 immediate; external access remains pending/degraded until verified reconciliation.
 Provider integration and revocation acceptance remain open.
+
+## User Profile & Social Authorization (`FR-28`)
+
+- Profile reads honor `public`, `authenticated`, and `private` visibility settings; unauthorized or private profiles return `404 PROFILE_NOT_FOUND` (including on follow/unfollow mutations so private account existence is never disclosed).
+- All project, repository, pin, star, and contribution projections delegate to the same canonical tenant invariants as `AuthorizationService`: active non-deleted user, active non-deleted organization, active organization membership, active project membership in that same organization, and non-deleted/non-deleting project status.
+- Revoking an organization membership immediately removes project/repository visibility and private contribution details even if a stale project membership row exists.
+- Private contribution aggregates (`ShowPrivateContributions = true`) return anonymous counts only with all resource identifiers (`projectId`, `organizationId`, `repositoryId`, names, SHAs) stripped to `null`.
+- All viewer-dependent profile endpoints emit `Cache-Control: private, no-store` and `Vary: Authorization`.

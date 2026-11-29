@@ -30,6 +30,7 @@ public sealed class RepositoryAnalysisPipelineHandler
     private readonly IClock _clock;
     private readonly ILogger<RepositoryAnalysisPipelineHandler> _logger;
     private readonly IJobOperationsStore? _operations;
+    private readonly IWorkspaceRealtimePublisher? _realtime;
 
     public RepositoryAnalysisPipelineHandler(
         IJobRepository jobs,
@@ -42,7 +43,8 @@ public sealed class RepositoryAnalysisPipelineHandler
         IServiceScopeFactory scopeFactory,
         IClock clock,
         ILogger<RepositoryAnalysisPipelineHandler> logger,
-        IJobOperationsStore? operations = null)
+        IJobOperationsStore? operations = null,
+        IWorkspaceRealtimePublisher? realtime = null)
     {
         _jobs = jobs;
         _repositories = repositories;
@@ -55,6 +57,7 @@ public sealed class RepositoryAnalysisPipelineHandler
         _clock = clock;
         _logger = logger;
         _operations = operations;
+        _realtime = realtime;
     }
 
     public async Task<JobExecutionResult> HandleAsync(
@@ -88,6 +91,8 @@ public sealed class RepositoryAnalysisPipelineHandler
             {
                 job.MarkDeadLettered("WORKER_MESSAGE_INVALID", "RepositoryId is required.", _clock.UtcNow);
                 await _unitOfWork.SaveChangesAsync(executionToken);
+                if (_realtime is not null)
+                    await _realtime.PublishAsync(new WorkspaceRealtimeEvent("job.updated", message.ProjectId, null, job.Id, "DeadLettered", ErrorCode: "WORKER_MESSAGE_INVALID"), CancellationToken.None);
                 return JobExecutionResult.DeadLetter();
             }
 
@@ -99,16 +104,21 @@ public sealed class RepositoryAnalysisPipelineHandler
                     "Repository was not found for this project.",
                     _clock.UtcNow);
                 await _unitOfWork.SaveChangesAsync(executionToken);
+                if (_realtime is not null)
+                    await _realtime.PublishAsync(new WorkspaceRealtimeEvent("job.updated", message.ProjectId, null, job.Id, "DeadLettered", ErrorCode: "REPOSITORY_NOT_CONNECTED"), CancellationToken.None);
                 return JobExecutionResult.DeadLetter();
             }
 
-            repository.MarkSyncStarted(repository.Id.ToString("N"), _clock.UtcNow);
+            if (string.IsNullOrWhiteSpace(message.TargetCommitSha))
+                repository.MarkSyncStarted(repository.Id.ToString("N"), _clock.UtcNow);
             if (_operations is not null)
             {
                 await _operations.AddAttemptAsync(JobAttempt.Create(job.Id, claimedAttempt, "GodForge.Worker", Environment.MachineName, _clock.UtcNow), executionToken);
                 await _operations.AddEventAsync(JobEvent.Create(job.Id, "stage_sync_and_validate", 10, "Synchronizing repository and running Godot validation.", null, _clock.UtcNow), executionToken);
             }
             await _unitOfWork.SaveChangesAsync(executionToken);
+            if (_realtime is not null)
+                await _realtime.PublishAsync(new WorkspaceRealtimeEvent("job.updated", message.ProjectId, null, job.Id, "Running", 10, "stage_sync_and_validate"), executionToken);
 
             var deterministicResult = await _deterministicStage.ExecuteAsync(
                 repository,
@@ -136,10 +146,15 @@ public sealed class RepositoryAnalysisPipelineHandler
                 executionToken);
             await ReportProgressAsync(job, 95, executionToken);
 
-            repository.MarkSynchronized(
-                deterministicResult.Sync.CommitSha,
-                deterministicResult.Sync.RepositorySizeBytes,
-                _clock.UtcNow);
+            if (string.IsNullOrWhiteSpace(message.TargetCommitSha) ||
+                string.IsNullOrWhiteSpace(repository.CurrentCommitHash) ||
+                string.Equals(repository.CurrentCommitHash, deterministicResult.Sync.CommitSha, StringComparison.OrdinalIgnoreCase))
+            {
+                repository.MarkSynchronized(
+                    deterministicResult.Sync.CommitSha,
+                    deterministicResult.Sync.RepositorySizeBytes,
+                    _clock.UtcNow);
+            }
 
             var result = JsonSerializer.Serialize(new
             {
@@ -170,6 +185,12 @@ public sealed class RepositoryAnalysisPipelineHandler
             if (_operations is not null)
                 await _operations.AddEventAsync(JobEvent.Create(job.Id, "job_completed", 100, "Repository analysis completed.", null, _clock.UtcNow), executionToken);
             await _unitOfWork.SaveChangesAsync(executionToken);
+            if (_realtime is not null)
+            {
+                await _realtime.PublishAsync(new WorkspaceRealtimeEvent("job.updated", message.ProjectId, null, job.Id, "Completed", 100, "job_completed"), CancellationToken.None);
+                await _realtime.PublishAsync(new WorkspaceRealtimeEvent("analysis.completed", message.ProjectId, null, job.Id, "Completed", 100), CancellationToken.None);
+                await _realtime.PublishAsync(new WorkspaceRealtimeEvent("repository.updated", message.ProjectId, null, job.Id, "Ready", 100), CancellationToken.None);
+            }
             return JobExecutionResult.Completed();
         }
         catch (JobCancellationRequestedException)
@@ -261,6 +282,8 @@ public sealed class RepositoryAnalysisPipelineHandler
     {
         job.UpdateProgress(progress, _clock.UtcNow);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
+        if (_realtime is not null)
+            await _realtime.PublishAsync(new WorkspaceRealtimeEvent("job.updated", job.ProjectId, null, job.Id, "Running", progress), cancellationToken);
 
         if (await _jobs.IsCancellationRequestedAsync(job.Id, cancellationToken))
             throw new JobCancellationRequestedException();
@@ -317,6 +340,8 @@ public sealed class RepositoryAnalysisPipelineHandler
 
             await EnqueueRetryAsync(failedJob, message, availableAt, now, cancellationToken);
             await _unitOfWork.SaveChangesAsync(cancellationToken);
+            if (_realtime is not null)
+                await _realtime.PublishAsync(new WorkspaceRealtimeEvent("job.updated", message.ProjectId, null, failedJob.Id, "Retrying", failedJob.Progress, ErrorCode: "JOB_TRANSIENT_FAILURE"), CancellationToken.None);
             return JobExecutionResult.Completed();
         }
 
@@ -325,6 +350,8 @@ public sealed class RepositoryAnalysisPipelineHandler
             "Repository analysis failed after the allowed attempts.",
             _clock.UtcNow);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
+        if (_realtime is not null)
+            await _realtime.PublishAsync(new WorkspaceRealtimeEvent("job.updated", message.ProjectId, null, failedJob.Id, "DeadLettered", failedJob.Progress, ErrorCode: "REPOSITORY_ANALYSIS_FAILED"), CancellationToken.None);
         return JobExecutionResult.DeadLetter();
     }
 

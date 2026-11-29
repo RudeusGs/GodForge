@@ -37,28 +37,33 @@ public sealed class AcceptOrganizationInvitationCommandHandler : OrganizationCom
 
     public async Task<Result<OrganizationInvitationAcceptanceDto>> Handle(AcceptOrganizationInvitationCommand request, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(request.Token))
+        var byId = request.OrganizationId.HasValue && request.InvitationId.HasValue;
+        if (!byId && string.IsNullOrWhiteSpace(request.Token))
             return ApplicationError.Unauthorized("INVITE_INVALID_OR_EXPIRED", "Invitation is invalid or expired.");
 
-        var tokenHash = _secretHash.Hash(request.Token);
-        var initialInvitation = await _invitations.GetByTokenHashAsync(tokenHash, cancellationToken);
-        if (initialInvitation is null)
+        var tokenHash = byId ? string.Empty : _secretHash.Hash(request.Token);
+        Task<GodForge.Domain.Entities.Identity.UserInvite?> LookupAsync() => byId
+            ? _invitations.GetByIdAsync(request.OrganizationId!.Value, request.InvitationId!.Value, cancellationToken)
+            : _invitations.GetByTokenHashAsync(tokenHash, cancellationToken);
+        var initialInvitation = await LookupAsync();
+        var initialUser = byId ? await _users.GetByIdAsync(request.ActorId, cancellationToken) : null;
+        if (initialInvitation is null || (byId && (initialUser is null || initialUser.Status != UserStatus.Active || initialUser.DeletedAt is not null || initialUser.EmailVerifiedAt is null || initialUser.NormalizedEmail != initialInvitation.NormalizedEmail)))
             return ApplicationError.Unauthorized("INVITE_INVALID_OR_EXPIRED", "Invitation is invalid or expired.");
 
         await BeginMembershipMutationAsync("organization-membership", initialInvitation.OrganizationId, cancellationToken);
         try
         {
-            var invitation = await _invitations.GetByTokenHashAsync(tokenHash, cancellationToken);
+            var invitation = await LookupAsync();
             var user = await _users.GetByIdAsync(request.ActorId, cancellationToken);
             var now = _clock.UtcNow;
 
-            if (invitation is null || !invitation.IsActive(now) || user is null || user.Status != UserStatus.Active || user.EmailVerifiedAt is null || user.NormalizedEmail != invitation.NormalizedEmail)
+            if (invitation is null || !invitation.IsActive(now) || user is null || user.Status != UserStatus.Active || user.DeletedAt is not null || user.EmailVerifiedAt is null || user.NormalizedEmail != invitation.NormalizedEmail)
                 return await RollbackAsync<OrganizationInvitationAcceptanceDto>(
                     ApplicationError.Unauthorized("INVITE_INVALID_OR_EXPIRED", "Invitation is invalid or expired."),
                     cancellationToken);
 
             var organization = await _organizations.GetByIdAsync(invitation.OrganizationId, cancellationToken);
-            if (organization is null || organization.Status != OrganizationStatus.Active)
+            if (organization is null || organization.Status != OrganizationStatus.Active || organization.DeletedAt is not null)
                 return await RollbackAsync<OrganizationInvitationAcceptanceDto>(
                     ApplicationError.Unauthorized("INVITE_INVALID_OR_EXPIRED", "Invitation is invalid or expired."),
                     cancellationToken);

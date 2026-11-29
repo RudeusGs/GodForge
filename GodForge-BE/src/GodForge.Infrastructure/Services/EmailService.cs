@@ -23,17 +23,30 @@ public sealed class EmailService : IEmailService
         if (_settings.Smtp.IsUnconfigured)
             throw new InvalidOperationException("SMTP is not configured.");
 
-        _logger.LogInformation("Attempting to send email via SMTP");
+        _logger.LogInformation(
+            "Attempting to send email via SMTP host {SmtpHost}:{SmtpPort} (EnableSsl={EnableSsl})",
+            _settings.Smtp.Host,
+            _settings.Smtp.Port,
+            _settings.Smtp.EnableSsl);
 
         using var client = new SmtpClient(_settings.Smtp.Host, _settings.Smtp.Port)
         {
-            Credentials = new NetworkCredential(_settings.Smtp.UserName, _settings.Smtp.Password),
-            EnableSsl = _settings.Smtp.EnableSsl
+            DeliveryMethod = SmtpDeliveryMethod.Network,
+            EnableSsl = _settings.Smtp.EnableSsl,
+            Timeout = 30_000,
         };
+
+        if (!string.IsNullOrWhiteSpace(_settings.Smtp.UserName))
+        {
+            client.UseDefaultCredentials = false;
+            client.Credentials = new NetworkCredential(
+                _settings.Smtp.UserName.Trim(),
+                (_settings.Smtp.Password ?? string.Empty).Trim());
+        }
 
         using var mailMessage = new MailMessage
         {
-            From = new MailAddress(_settings.Smtp.FromEmail, _settings.Smtp.FromName),
+            From = new MailAddress(_settings.Smtp.FromEmail.Trim(), _settings.Smtp.FromName.Trim()),
             Subject = subject,
             Body = body,
             IsBodyHtml = true
@@ -43,6 +56,6 @@ public sealed class EmailService : IEmailService
 
         await client.SendMailAsync(mailMessage, cancellationToken);
 
-        _logger.LogInformation("Email sent successfully via SMTP");
+        _logger.LogInformation("Email sent successfully via SMTP host {SmtpHost}", _settings.Smtp.Host);
     }
 }

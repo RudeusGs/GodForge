@@ -370,5 +370,42 @@ describe('ProjectDependencyGraphView visual explorer modes', () => {
         expect(repositoryApi.blob).not.toHaveBeenCalled();
         wrapper.unmount();
     });
+
+    it('renders a single unified canvas toolbar instead of overlapping floating toolbars', async () => {
+        const { wrapper } = await mountCanvas();
+        // Exactly ONE toolbar element exists, and the mode selector lives inside it.
+        expect(wrapper.findAll('.graph-toolbar')).toHaveLength(1);
+        expect(wrapper.findAll('[role="toolbar"]')).toHaveLength(1);
+        expect(wrapper.find('.graph-toolbar [data-graph-mode]').exists()).toBe(true);
+        // The legacy independent floating bars must not come back.
+        expect(wrapper.find('.graph-toolbar-layer .graph-toolbar-layer').exists()).toBe(false);
+        wrapper.unmount();
+    });
+
+    it('places the zoom cluster in the canvas and keeps it separate from the toolbar', async () => {
+        const { wrapper } = await mountCanvas();
+        const zoom = wrapper.get('.graph-zoom-cluster');
+        // Zoom controls are a distinct cluster, not a second toolbar competing for space.
+        expect(zoom.find('.graph-toolbar').exists()).toBe(false);
+        expect(zoom.findAll('button').length).toBeGreaterThanOrEqual(2);
+        // Zoom lives in the graph view, not inside the toolbar layer.
+        expect(wrapper.find('.graph-toolbar .graph-zoom-cluster').exists()).toBe(false);
+        wrapper.unmount();
+    });
+
+    it('exposes every display action through the toolbar More menu on narrow canvases', async () => {
+        const { wrapper } = await mountCanvas();
+        // wrapper.get() throws when the element is missing, so reaching this line proves it exists.
+        const more = wrapper.get('.graph-tool-more');
+        await more.find('button').trigger('click');
+        await wrapper.vm.$nextTick();
+        const items = wrapper.findAll('.graph-more-item');
+        // Grid, snap and legend remain reachable even when the inline group is hidden.
+        const labels = items.map(i => i.text());
+        expect(labels.some(l => l.includes('Toggle grid'))).toBe(true);
+        expect(labels.some(l => l.includes('Snap to grid'))).toBe(true);
+        expect(labels.some(l => l.includes('Legend'))).toBe(true);
+        wrapper.unmount();
+    });
 });
 

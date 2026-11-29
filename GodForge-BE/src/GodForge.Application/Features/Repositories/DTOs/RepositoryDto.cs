@@ -23,7 +23,10 @@ public sealed record RepositoryDto(
     DateTimeOffset? WebhookConfirmedAt = null,
     string? HostedName = null,
     long ProvisionGeneration = 1,
-    string? SshCloneUrl = null)
+    string? SshCloneUrl = null,
+    string HistoryBackfillStatus = "pending",
+    bool HistoryIsComplete = false,
+    int HistoryIngestedCommitCount = 0)
 {
     public static RepositoryDto From(GitRepository repository, string? sshCloneUrl = null)
         => new(
@@ -47,5 +50,8 @@ public sealed record RepositoryDto(
             repository.WebhookConfirmedAt,
             repository.HostedName,
             repository.ProvisionGeneration,
-            sshCloneUrl);
+            sshCloneUrl,
+            repository.HistoryBackfillStatus,
+            repository.HistoryIsComplete,
+            repository.HistoryIngestedCommitCount);
 }
