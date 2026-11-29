@@ -8,9 +8,11 @@ if [ -f "$BOOTSTRAP_FILE" ]; then
         key=$(printf '%s' "$key" | tr -d '\r')
         value=$(printf '%s' "$value" | tr -d '\r')
         case "$key" in
-            ''|'#'*) continue ;;
+            Forgejo__ApiToken) current_val=${Forgejo__ApiToken:-} ;;
+            ForgejoIdentityProvisioning__AdminApiToken) current_val=${ForgejoIdentityProvisioning__AdminApiToken:-} ;;
+            Forgejo__WebhookSecret) current_val=${Forgejo__WebhookSecret:-} ;;
+            *) continue ;;
         esac
-        eval "current_val=\${$key:-}"
         if [ -z "$current_val" ] && [ -n "$value" ]; then
             export "$key=$value"
         fi
