@@ -27,8 +27,7 @@ public sealed class ProfilePinConfiguration : IEntityTypeConfiguration<ProfilePi
         {
             t.HasCheckConstraint(
                 "ck_profile_pins_xor_project_repo",
-                @"(project_id IS NOT NULL AND repository_id IS NULL) OR
-              (project_id IS NULL AND repository_id IS NOT NULL)");
+                "(project_id IS NOT NULL AND repository_id IS NULL) OR \n              (project_id IS NULL AND repository_id IS NOT NULL)");
             t.HasCheckConstraint(
                 "ck_profile_pins_order_range",
                 "pin_order >= 0 AND pin_order < 6");

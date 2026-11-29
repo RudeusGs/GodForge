@@ -227,8 +227,8 @@ test('TC-WORKSPACE-LIVE-001: verified account signs in, creates organization/pro
   await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Create your first organization' })).toBeVisible();
-  await page.getByLabel('Name', { exact: true }).fill(`Acceptance studio ${suffix}`);
-  await page.getByLabel('Slug', { exact: true }).fill(`studio-${suffix}`);
+  await page.getByRole('textbox', { name: 'Organization name', exact: true }).fill(`Acceptance studio ${suffix}`);
+  await page.getByRole('textbox', { name: 'URL slug', exact: true }).fill(`studio-${suffix}`);
   const organizationCreated = page.waitForResponse(
     (response) => response.url() === `${api}/organizations` && response.request().method() === 'POST'
   );
@@ -245,8 +245,8 @@ test('TC-WORKSPACE-LIVE-001: verified account signs in, creates organization/pro
   await expect(page).toHaveURL(new RegExp(`/organizations/${org.id}/projects$`));
   await expect(page.getByRole('button', { name: 'Switch workspace', exact: true })).toContainText(`Acceptance studio ${suffix}`);
   await page.getByRole('button', { name: 'New project' }).click();
-  await page.getByLabel('Name', { exact: true }).fill(`Acceptance game ${suffix}`);
-  await page.getByLabel('Slug', { exact: true }).fill(`game-${suffix}`);
+  await page.getByRole('textbox', { name: 'Project name', exact: true }).fill(`Acceptance game ${suffix}`);
+  await page.getByRole('textbox', { name: 'URL slug', exact: true }).fill(`game-${suffix}`);
   await page.getByLabel('Description').fill('Real local browser-to-API workspace acceptance');
   const projectCreated = page.waitForResponse(
     (response) =>
@@ -306,8 +306,8 @@ test('TC-WORKSPACE-LIVE-002: end-to-end organization invitations via Mailpit, ro
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Create your first organization' })).toBeVisible();
 
-  await page.getByLabel('Name', { exact: true }).fill(`Collab Studio ${suffix}`);
-  await page.getByLabel('Slug', { exact: true }).fill(`collab-${suffix}`);
+  await page.getByRole('textbox', { name: 'Organization name', exact: true }).fill(`Collab Studio ${suffix}`);
+  await page.getByRole('textbox', { name: 'URL slug', exact: true }).fill(`collab-${suffix}`);
   const orgCreatedPromise = page.waitForResponse(
     (r) => r.url() === `${api}/organizations` && r.request().method() === 'POST'
   );
