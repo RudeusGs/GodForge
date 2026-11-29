@@ -16,6 +16,8 @@ Later milestone routes remain catalog entries until their detailed contract is a
 
 M2 repository contracts: [repository provisioning, identity, webhooks and browsing](05-api-contracts/repositories.md).
 
+Code Intelligence contracts: [deterministic code intelligence over an analyzed revision](05-api-contracts/code-intelligence.md).
+
 ## 5.2 Identity and sessions - M1
 
 ```http
@@ -113,6 +115,22 @@ GET  /projects/{projectId}/comparisons/{comparisonId}
 ```
 
 `GET .../ai-advisory?locale=` returns `200` with `matchedRequestedLocale: true` when a completed advisory exists for that commit and locale, `200` with `matchedRequestedLocale: false`, `advisory: null`, and labeled `alternateAdvisory`/`alternateFindings` when only another language or legacy run exists, `400 UNSUPPORTED_OUTPUT_LOCALE` for unsupported locales, and `404 ADVISORY_NOT_FOUND` when no advisory exists for the project/revision. `POST /projects/{projectId}/reports` accepts `{ format, baseCommitSha?, headCommitSha?, outputLocale?, includeAiAdvisory? }` and rejects unsupported locales with `400 UNSUPPORTED_OUTPUT_LOCALE`.
+
+## 5.6.1 Code Intelligence
+
+```http
+GET /projects/{projectId}/code-intelligence/architecture
+GET /projects/{projectId}/code-intelligence/symbols
+GET /projects/{projectId}/code-intelligence/symbols/definition
+GET /projects/{projectId}/code-intelligence/symbols/{symbolId}/references
+GET /projects/{projectId}/code-intelligence/relationships/evidence
+GET /projects/{projectId}/code-intelligence/relationships/modules/{sourceModuleKey}/{targetModuleKey}
+GET /projects/{projectId}/code-intelligence/call-hierarchy
+GET /projects/{projectId}/code-intelligence/signals
+GET /projects/{projectId}/code-intelligence/variables/{symbolId}/usage
+```
+
+Read-only, revision-bound projections of the deterministic code-intelligence model (exact UTF-16 ranges, scoped symbols, explainable resolution). Every endpoint requires the canonical `Permissions.AnalysisRead` and returns `404` — never `403` — when the actor lacks it. Source text is not returned here; it is read through `GET /projects/{projectId}/repository/blob` and correlated by the returned ranges. Full contract: [05-api-contracts/code-intelligence.md](05-api-contracts/code-intelligence.md).
 
 ## 5.7 Findings and collaboration
 

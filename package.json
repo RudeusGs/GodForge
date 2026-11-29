@@ -21,6 +21,8 @@
     "demo:verify": "node scripts/demo-env.mjs verify",
     "demo:stop": "node scripts/demo-env.mjs stop",
     "test:demo:e2e": "npx --prefix GodForge-E2E playwright test -c GodForge-E2E/playwright.demo.config.ts",
+    "test:guard:forgejo": "node scripts/probe-forgejo-custom-hook.mjs",
+    "test:guard:e2e": "node scripts/probe-godforge-guard-e2e.mjs",
     "docs:check": "node scripts/check-doc-links.mjs",
     "prepare": "husky"
   },

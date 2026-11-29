@@ -46,7 +46,7 @@ async function installAuthContract(context: BrowserContext) {
       state.authenticated = false;
       return reply(204);
     }
-    if (path.endsWith('/organizations')) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data: [], meta: { page: 1, pageSize: 20, totalCount: 0 } }) });
+    if (path.endsWith('/organizations') || path.endsWith('/organization-invitations/incoming')) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data: [], meta: { page: 1, pageSize: 20, totalCount: 0 } }) });
     if (path.endsWith('/notifications')) return reply(200, []);
     if (path.endsWith('/users/me/sessions')) return reply(state.sessionsFail ? 503 : 200, [session]);
     throw new Error(`Unexpected API request: ${route.request().method()} ${path}`);

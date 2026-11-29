@@ -6,6 +6,7 @@ namespace GodForge.Domain.Entities.Storage;
 public sealed class VaultAsset : BaseAuditableEntity, ISoftDeletable
 {
     public Guid ProjectId { get; private set; }
+    public Guid? RepositoryId { get; private set; }
     public string LogicalPath { get; private set; } = default!;
     public string DisplayName { get; private set; } = default!;
     public string Visibility { get; private set; } = "project"; // public | project | organization | selected | owner
@@ -21,7 +22,7 @@ public sealed class VaultAsset : BaseAuditableEntity, ISoftDeletable
 
     public static VaultAsset Create(
         Guid projectId, string logicalPath, string displayName,
-        string visibility, Guid ownerUserId, string? licenseSpdx, string? description, DateTimeOffset now)
+        string visibility, Guid ownerUserId, string? licenseSpdx, string? description, DateTimeOffset now, Guid? repositoryId = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(logicalPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(displayName);
@@ -29,6 +30,7 @@ public sealed class VaultAsset : BaseAuditableEntity, ISoftDeletable
         {
             Id = Guid.NewGuid(),
             ProjectId = projectId,
+            RepositoryId = repositoryId,
             LogicalPath = logicalPath.Trim(),
             DisplayName = displayName.Trim(),
             Visibility = NormalizeVisibility(visibility),

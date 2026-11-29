@@ -78,12 +78,14 @@ public sealed class RetryJobCommandHandler(
             var profile = "health_overview";
             var includeAi = false;
             var outputLocale = OutputLocales.Default;
+            string? targetCommitSha = null;
             if (!string.IsNullOrWhiteSpace(job.Payload))
             {
                 try
                 {
                     using var doc = JsonDocument.Parse(job.Payload);
                     if (doc.RootElement.TryGetProperty("branch", out var b) && b.ValueKind == JsonValueKind.String) branch = b.GetString() ?? "main";
+                    if (doc.RootElement.TryGetProperty("commitSha", out var sha) && sha.ValueKind == JsonValueKind.String) targetCommitSha = sha.GetString();
                     if (doc.RootElement.TryGetProperty("analysisProfile", out var p) && p.ValueKind == JsonValueKind.String) profile = p.GetString() ?? "health_overview";
                     if (doc.RootElement.TryGetProperty("includeAi", out var ai) && ai.ValueKind is JsonValueKind.True or JsonValueKind.False) includeAi = ai.GetBoolean();
                     if (doc.RootElement.TryGetProperty("outputLocale", out var loc) && loc.ValueKind == JsonValueKind.String) outputLocale = OutputLocales.NormalizeOrDefault(loc.GetString());
@@ -100,6 +102,7 @@ public sealed class RetryJobCommandHandler(
                 CorrelationId = correlationId,
                 InputHash = job.IdempotencyKey ?? $"retry:{job.Id:N}",
                 Branch = branch,
+                TargetCommitSha = targetCommitSha,
                 AnalysisProfile = profile,
                 IncludeAi = includeAi,
                 OutputLocale = outputLocale,

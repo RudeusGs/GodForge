@@ -2688,6 +2688,14 @@ namespace GodForge.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(50)")
                         .HasColumnName("attribution_source");
 
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasDefaultValue("git")
+                        .HasColumnName("category");
+
                     b.Property<string>("ContributionType")
                         .IsRequired()
                         .HasMaxLength(50)
@@ -2744,6 +2752,14 @@ namespace GodForge.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("UserId", "ProjectId")
                         .HasDatabaseName("ix_contributions_user_project");
+
+                    b.HasIndex("UserId", "Category", "OccurredAtUtc")
+                        .IsDescending(false, false, true)
+                        .HasDatabaseName("ix_contributions_user_cat_time");
+
+                    b.HasIndex("UserId", "SourceType", "SourceKey", "ContributionType")
+                        .IsUnique()
+                        .HasDatabaseName("ux_contributions_user_source_key");
 
                     b.ToTable("contributions", "identity");
                 });
@@ -2896,8 +2912,20 @@ namespace GodForge.Infrastructure.Persistence.Migrations
                         .IsUnique()
                         .HasDatabaseName("ux_profile_pins_user_order");
 
+                    b.HasIndex("UserId", "ProjectId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_profile_pins_user_project")
+                        .HasFilter("project_id IS NOT NULL");
+
+                    b.HasIndex("UserId", "RepositoryId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_profile_pins_user_repo")
+                        .HasFilter("repository_id IS NOT NULL");
+
                     b.ToTable("profile_pins", "identity", t =>
                         {
+                            t.HasCheckConstraint("ck_profile_pins_order_range", "pin_order >= 0 AND pin_order < 6");
+
                             t.HasCheckConstraint("ck_profile_pins_xor_project_repo", "(project_id IS NOT NULL AND repository_id IS NULL) OR \n              (project_id IS NULL AND repository_id IS NOT NULL)");
                         });
                 });
@@ -2927,6 +2955,7 @@ namespace GodForge.Infrastructure.Persistence.Migrations
                         .HasColumnName("user_id");
 
                     b.Property<long>("Version")
+                        .IsConcurrencyToken()
                         .ValueGeneratedOnAdd()
                         .HasColumnType("bigint")
                         .HasDefaultValue(1L)
@@ -2952,6 +2981,10 @@ namespace GodForge.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamptz")
                         .HasColumnName("created_at");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("updated_at");
 
                     b.Property<Guid>("UserId")
                         .HasColumnType("uuid")
@@ -2981,6 +3014,46 @@ namespace GodForge.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("ux_profile_usernames_normalized");
 
                     b.ToTable("profile_usernames", "identity");
+                });
+
+            modelBuilder.Entity("GodForge.Domain.Entities.Identity.ProfileUsernameHistory", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset>("ChangedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("changed_at");
+
+                    b.Property<string>("PreviousUsername")
+                        .IsRequired()
+                        .HasMaxLength(39)
+                        .HasColumnType("character varying(39)")
+                        .HasColumnName("previous_username");
+
+                    b.Property<string>("PreviousUsernameNormalized")
+                        .IsRequired()
+                        .HasMaxLength(39)
+                        .HasColumnType("character varying(39)")
+                        .HasColumnName("previous_username_normalized");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_profile_username_history");
+
+                    b.HasIndex("UserId")
+                        .HasDatabaseName("ix_profile_username_history_user");
+
+                    b.HasIndex("PreviousUsernameNormalized", "ChangedAt")
+                        .IsDescending(false, true)
+                        .HasDatabaseName("ix_profile_username_history_prev_time");
+
+                    b.ToTable("profile_username_history", "identity");
                 });
 
             modelBuilder.Entity("GodForge.Domain.Entities.Identity.RefreshToken", b =>
@@ -3602,9 +3675,15 @@ namespace GodForge.Infrastructure.Persistence.Migrations
                     b.HasIndex("RepositoryId")
                         .HasDatabaseName("ix_user_stars_repository_id");
 
-                    b.HasIndex("UserId", "ProjectId", "RepositoryId")
+                    b.HasIndex("UserId", "ProjectId")
                         .IsUnique()
-                        .HasDatabaseName("ux_user_stars_unique");
+                        .HasDatabaseName("ux_user_stars_user_project")
+                        .HasFilter("project_id IS NOT NULL");
+
+                    b.HasIndex("UserId", "RepositoryId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_user_stars_user_repo")
+                        .HasFilter("repository_id IS NOT NULL");
 
                     b.ToTable("user_stars", "identity", t =>
                         {
@@ -3745,6 +3824,463 @@ namespace GodForge.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("ix_asset_imports_asset_id");
 
                     b.ToTable("asset_imports", "metadata");
+                });
+
+            modelBuilder.Entity("GodForge.Domain.Entities.Metadata.CodeModule", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<int>("AssetCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("asset_count");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("DetectionBasis")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)")
+                        .HasColumnName("detection_basis");
+
+                    b.Property<int>("FileCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("file_count");
+
+                    b.Property<string>("Label")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("label");
+
+                    b.Property<Guid>("MetadataRunId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("metadata_run_id");
+
+                    b.Property<string>("ModuleKey")
+                        .IsRequired()
+                        .HasMaxLength(400)
+                        .HasColumnType("character varying(400)")
+                        .HasColumnName("module_key");
+
+                    b.Property<string>("ProjectRootPath")
+                        .HasMaxLength(800)
+                        .HasColumnType("character varying(800)")
+                        .HasColumnName("project_root_path");
+
+                    b.Property<int>("ReferenceCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("reference_count");
+
+                    b.Property<Guid>("RepositoryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("repository_id");
+
+                    b.Property<int>("ResourceCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("resource_count");
+
+                    b.Property<int>("SceneCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("scene_count");
+
+                    b.Property<int>("ScriptCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("script_count");
+
+                    b.Property<Guid>("SnapshotId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("snapshot_id");
+
+                    b.Property<int>("SymbolCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("symbol_count");
+
+                    b.HasKey("Id")
+                        .HasName("pk_code_modules");
+
+                    b.HasIndex("SnapshotId", "Label")
+                        .HasDatabaseName("ix_code_modules_snapshot_label");
+
+                    b.HasIndex("SnapshotId", "ModuleKey")
+                        .IsUnique()
+                        .HasDatabaseName("ux_code_modules_snapshot_module_key");
+
+                    b.ToTable("code_modules", "metadata");
+                });
+
+            modelBuilder.Entity("GodForge.Domain.Entities.Metadata.CodeModuleEdge", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<int>("FileEdgeCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("file_edge_count");
+
+                    b.Property<Guid>("MetadataRunId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("metadata_run_id");
+
+                    b.Property<int>("ReferenceCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("reference_count");
+
+                    b.Property<string>("RelationKind")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)")
+                        .HasColumnName("relation_kind");
+
+                    b.Property<Guid>("RepositoryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("repository_id");
+
+                    b.Property<Guid>("SnapshotId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("snapshot_id");
+
+                    b.Property<string>("SourceModuleKey")
+                        .IsRequired()
+                        .HasMaxLength(400)
+                        .HasColumnType("character varying(400)")
+                        .HasColumnName("source_module_key");
+
+                    b.Property<string>("TargetModuleKey")
+                        .IsRequired()
+                        .HasMaxLength(400)
+                        .HasColumnType("character varying(400)")
+                        .HasColumnName("target_module_key");
+
+                    b.HasKey("Id")
+                        .HasName("pk_code_module_edges");
+
+                    b.HasIndex("SnapshotId", "SourceModuleKey")
+                        .HasDatabaseName("ix_code_module_edges_snapshot_source");
+
+                    b.HasIndex("SnapshotId", "TargetModuleKey")
+                        .HasDatabaseName("ix_code_module_edges_snapshot_target");
+
+                    b.HasIndex("SnapshotId", "SourceModuleKey", "TargetModuleKey", "RelationKind")
+                        .IsUnique()
+                        .HasDatabaseName("ux_code_module_edges_snapshot_edge");
+
+                    b.ToTable("code_module_edges", "metadata");
+                });
+
+            modelBuilder.Entity("GodForge.Domain.Entities.Metadata.CodeReference", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<int>("CandidateCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("candidate_count");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("EvidenceJson")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("evidence");
+
+                    b.Property<int>("IdentifierEndColumn")
+                        .HasColumnType("integer")
+                        .HasColumnName("identifier_end_column");
+
+                    b.Property<int>("IdentifierEndLine")
+                        .HasColumnType("integer")
+                        .HasColumnName("identifier_end_line");
+
+                    b.Property<int>("IdentifierStartColumn")
+                        .HasColumnType("integer")
+                        .HasColumnName("identifier_start_column");
+
+                    b.Property<int>("IdentifierStartLine")
+                        .HasColumnType("integer")
+                        .HasColumnName("identifier_start_line");
+
+                    b.Property<Guid>("MetadataRunId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("metadata_run_id");
+
+                    b.Property<string>("ModuleKey")
+                        .HasMaxLength(400)
+                        .HasColumnType("character varying(400)")
+                        .HasColumnName("module_key");
+
+                    b.Property<int>("RangeEndColumn")
+                        .HasColumnType("integer")
+                        .HasColumnName("range_end_column");
+
+                    b.Property<int>("RangeEndLine")
+                        .HasColumnType("integer")
+                        .HasColumnName("range_end_line");
+
+                    b.Property<int>("RangeStartColumn")
+                        .HasColumnType("integer")
+                        .HasColumnName("range_start_column");
+
+                    b.Property<int>("RangeStartLine")
+                        .HasColumnType("integer")
+                        .HasColumnName("range_start_line");
+
+                    b.Property<string>("ReferenceId")
+                        .IsRequired()
+                        .HasMaxLength(600)
+                        .HasColumnType("character varying(600)")
+                        .HasColumnName("reference_id");
+
+                    b.Property<string>("ReferenceKind")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("reference_kind");
+
+                    b.Property<Guid>("RepositoryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("repository_id");
+
+                    b.Property<string>("ResolutionStatus")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("resolution_status");
+
+                    b.Property<string>("ResolverVersion")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("resolver_version");
+
+                    b.Property<Guid>("SnapshotId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("snapshot_id");
+
+                    b.Property<string>("SourceFilePath")
+                        .IsRequired()
+                        .HasMaxLength(800)
+                        .HasColumnType("character varying(800)")
+                        .HasColumnName("source_file_path");
+
+                    b.Property<string>("SourceSymbolId")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("source_symbol_id");
+
+                    b.Property<string>("TargetFilePath")
+                        .HasMaxLength(800)
+                        .HasColumnType("character varying(800)")
+                        .HasColumnName("target_file_path");
+
+                    b.Property<string>("TargetName")
+                        .HasMaxLength(600)
+                        .HasColumnType("character varying(600)")
+                        .HasColumnName("target_name");
+
+                    b.Property<string>("TargetSymbolId")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("target_symbol_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_code_references");
+
+                    b.HasIndex("SnapshotId", "ModuleKey")
+                        .HasDatabaseName("ix_code_references_snapshot_module");
+
+                    b.HasIndex("SnapshotId", "ReferenceId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_code_references_snapshot_reference_id");
+
+                    b.HasIndex("SnapshotId", "ReferenceKind")
+                        .HasDatabaseName("ix_code_references_snapshot_kind");
+
+                    b.HasIndex("SnapshotId", "ResolutionStatus")
+                        .HasDatabaseName("ix_code_references_snapshot_status");
+
+                    b.HasIndex("SnapshotId", "SourceFilePath")
+                        .HasDatabaseName("ix_code_references_snapshot_source_file");
+
+                    b.HasIndex("SnapshotId", "SourceSymbolId")
+                        .HasDatabaseName("ix_code_references_snapshot_source_symbol");
+
+                    b.HasIndex("SnapshotId", "TargetName")
+                        .HasDatabaseName("ix_code_references_snapshot_target_name");
+
+                    b.HasIndex("SnapshotId", "TargetSymbolId")
+                        .HasDatabaseName("ix_code_references_snapshot_target_symbol");
+
+                    b.ToTable("code_references", "metadata");
+                });
+
+            modelBuilder.Entity("GodForge.Domain.Entities.Metadata.CodeSymbol", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("ContainerHash")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("container_hash");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<int>("DeclarationEndColumn")
+                        .HasColumnType("integer")
+                        .HasColumnName("declaration_end_column");
+
+                    b.Property<int>("DeclarationEndLine")
+                        .HasColumnType("integer")
+                        .HasColumnName("declaration_end_line");
+
+                    b.Property<int>("DeclarationStartColumn")
+                        .HasColumnType("integer")
+                        .HasColumnName("declaration_start_column");
+
+                    b.Property<int>("DeclarationStartLine")
+                        .HasColumnType("integer")
+                        .HasColumnName("declaration_start_line");
+
+                    b.Property<string>("DeclaredType")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("declared_type");
+
+                    b.Property<string>("FilePath")
+                        .IsRequired()
+                        .HasMaxLength(800)
+                        .HasColumnType("character varying(800)")
+                        .HasColumnName("file_path");
+
+                    b.Property<int>("IdentifierEndColumn")
+                        .HasColumnType("integer")
+                        .HasColumnName("identifier_end_column");
+
+                    b.Property<int>("IdentifierEndLine")
+                        .HasColumnType("integer")
+                        .HasColumnName("identifier_end_line");
+
+                    b.Property<int>("IdentifierStartColumn")
+                        .HasColumnType("integer")
+                        .HasColumnName("identifier_start_column");
+
+                    b.Property<int>("IdentifierStartLine")
+                        .HasColumnType("integer")
+                        .HasColumnName("identifier_start_line");
+
+                    b.Property<bool>("IsDefinition")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_definition");
+
+                    b.Property<Guid>("MetadataRunId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("metadata_run_id");
+
+                    b.Property<string>("ModuleKey")
+                        .HasMaxLength(400)
+                        .HasColumnType("character varying(400)")
+                        .HasColumnName("module_key");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("name");
+
+                    b.Property<string>("ParentSymbolId")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("parent_symbol_id");
+
+                    b.Property<string>("ParserVersion")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("parser_version");
+
+                    b.Property<string>("ProjectRootPath")
+                        .HasMaxLength(800)
+                        .HasColumnType("character varying(800)")
+                        .HasColumnName("project_root_path");
+
+                    b.Property<string>("QualifiedName")
+                        .IsRequired()
+                        .HasMaxLength(600)
+                        .HasColumnType("character varying(600)")
+                        .HasColumnName("qualified_name");
+
+                    b.Property<Guid>("RepositoryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("repository_id");
+
+                    b.Property<string>("ScopePath")
+                        .IsRequired()
+                        .HasMaxLength(600)
+                        .HasColumnType("character varying(600)")
+                        .HasColumnName("scope_path");
+
+                    b.Property<string>("Signature")
+                        .HasColumnType("text")
+                        .HasColumnName("signature");
+
+                    b.Property<Guid>("SnapshotId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("snapshot_id");
+
+                    b.Property<string>("StableSymbolId")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("stable_symbol_id");
+
+                    b.Property<string>("SymbolKind")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("symbol_kind");
+
+                    b.HasKey("Id")
+                        .HasName("pk_code_symbols");
+
+                    b.HasIndex("SnapshotId", "FilePath")
+                        .HasDatabaseName("ix_code_symbols_snapshot_file");
+
+                    b.HasIndex("SnapshotId", "ModuleKey")
+                        .HasDatabaseName("ix_code_symbols_snapshot_module");
+
+                    b.HasIndex("SnapshotId", "Name")
+                        .HasDatabaseName("ix_code_symbols_snapshot_name");
+
+                    b.HasIndex("SnapshotId", "ParentSymbolId")
+                        .HasDatabaseName("ix_code_symbols_snapshot_parent");
+
+                    b.HasIndex("SnapshotId", "QualifiedName")
+                        .HasDatabaseName("ix_code_symbols_snapshot_qualified_name");
+
+                    b.HasIndex("SnapshotId", "StableSymbolId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_code_symbols_snapshot_stable_id");
+
+                    b.HasIndex("SnapshotId", "SymbolKind")
+                        .HasDatabaseName("ix_code_symbols_snapshot_kind");
+
+                    b.ToTable("code_symbols", "metadata");
                 });
 
             modelBuilder.Entity("GodForge.Domain.Entities.Metadata.Dependency", b =>
@@ -5291,6 +5827,14 @@ namespace GodForge.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(255)")
                         .HasColumnName("author_email");
 
+                    b.Property<string>("AuthorEmailNormalized")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasDefaultValue("")
+                        .HasColumnName("author_email_normalized");
+
                     b.Property<string>("AuthorName")
                         .IsRequired()
                         .HasMaxLength(255)
@@ -5315,10 +5859,31 @@ namespace GodForge.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(40)")
                         .HasColumnName("hash");
 
+                    b.Property<bool>("IsDefaultBranch")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_default_branch");
+
                     b.Property<string>("Message")
                         .IsRequired()
                         .HasColumnType("text")
                         .HasColumnName("message");
+
+                    b.Property<int>("ParentCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("parent_count");
+
+                    b.Property<long?>("ProviderAuthorId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("provider_author_id");
+
+                    b.Property<string>("ProviderAuthorLogin")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("provider_author_login");
 
                     b.Property<Guid>("RepositoryId")
                         .HasColumnType("uuid")
@@ -5332,6 +5897,14 @@ namespace GodForge.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id")
                         .HasName("pk_git_commits");
+
+                    b.HasIndex("ProviderAuthorId")
+                        .HasDatabaseName("ix_git_commits_provider_author")
+                        .HasFilter("provider_author_id IS NOT NULL");
+
+                    b.HasIndex("AuthorEmailNormalized", "AuthoredAt")
+                        .IsDescending(false, true)
+                        .HasDatabaseName("ix_git_commits_author_email_norm_time");
 
                     b.HasIndex("RepositoryId", "CommittedAt")
                         .IsDescending(false, true)
@@ -5513,6 +6086,41 @@ namespace GodForge.Infrastructure.Persistence.Migrations
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)")
                         .HasColumnName("status");
+
+                    b.Property<string>("HistoryBackfillStatus")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasDefaultValue("pending")
+                        .HasColumnName("history_backfill_status");
+
+                    b.Property<string>("HistoryCheckpointBranch")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("history_checkpoint_branch");
+
+                    b.Property<int>("HistoryCheckpointPage")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("history_checkpoint_page");
+
+                    b.Property<int>("HistoryIngestedCommitCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("history_ingested_commit_count");
+
+                    b.Property<bool>("HistoryIsComplete")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("history_is_complete");
+
+                    b.Property<DateTimeOffset?>("HistoryLastBackfilledAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("history_last_backfilled_at");
 
                     b.Property<string>("HostedName")
                         .HasMaxLength(60)
@@ -6427,6 +7035,94 @@ namespace GodForge.Infrastructure.Persistence.Migrations
                     b.ToTable("report_exports", "storage");
                 });
 
+            modelBuilder.Entity("GodForge.Domain.Entities.Storage.RepositoryAssetPolicy", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("DefaultVisibility")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("default_visibility");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("enabled");
+
+                    b.Property<long>("EnforcementConfirmedGeneration")
+                        .HasColumnType("bigint")
+                        .HasColumnName("enforcement_confirmed_generation");
+
+                    b.Property<string>("EnforcementErrorCode")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("enforcement_error_code");
+
+                    b.Property<long>("EnforcementGeneration")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(1L)
+                        .HasColumnName("enforcement_generation");
+
+                    b.Property<DateTimeOffset?>("EnforcementVerifiedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("enforcement_verified_at");
+
+                    b.Property<string>("ExcludedPatterns")
+                        .IsRequired()
+                        .HasMaxLength(8000)
+                        .HasColumnType("character varying(8000)")
+                        .HasColumnName("excluded_patterns");
+
+                    b.Property<Guid>("ProjectId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("project_id");
+
+                    b.Property<string>("ProtectedExtensions")
+                        .IsRequired()
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)")
+                        .HasColumnName("protected_extensions");
+
+                    b.Property<string>("ProtectedPatterns")
+                        .IsRequired()
+                        .HasMaxLength(8000)
+                        .HasColumnType("character varying(8000)")
+                        .HasColumnName("protected_patterns");
+
+                    b.Property<Guid>("RepositoryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("repository_id");
+
+                    b.Property<bool>("ServerEnforcementEnabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("server_enforcement_enabled");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id")
+                        .HasName("pk_repository_asset_policies");
+
+                    b.HasIndex("ProjectId")
+                        .HasDatabaseName("ix_repository_asset_policies_project");
+
+                    b.HasIndex("RepositoryId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_repository_asset_policies_repository");
+
+                    b.ToTable("repository_asset_policies", "storage");
+                });
+
             modelBuilder.Entity("GodForge.Domain.Entities.Storage.SceneDiff", b =>
                 {
                     b.Property<Guid>("Id")
@@ -6530,6 +7226,10 @@ namespace GodForge.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("project_id");
 
+                    b.Property<Guid?>("RepositoryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("repository_id");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(32)
@@ -6553,6 +7253,9 @@ namespace GodForge.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id")
                         .HasName("pk_vault_assets");
+
+                    b.HasIndex("RepositoryId")
+                        .HasDatabaseName("ix_vault_assets_repository_id");
 
                     b.HasIndex("ProjectId", "LogicalPath")
                         .IsUnique()
@@ -7375,6 +8078,16 @@ namespace GodForge.Infrastructure.Persistence.Migrations
                         .HasConstraintName("fk_profile_usernames_users_user_id");
                 });
 
+            modelBuilder.Entity("GodForge.Domain.Entities.Identity.ProfileUsernameHistory", b =>
+                {
+                    b.HasOne("GodForge.Domain.Entities.Identity.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_profile_username_history_users_user_id");
+                });
+
             modelBuilder.Entity("GodForge.Domain.Entities.Identity.RefreshToken", b =>
                 {
                     b.HasOne("GodForge.Domain.Entities.Identity.UserSession", null)
@@ -8059,6 +8772,16 @@ namespace GodForge.Infrastructure.Persistence.Migrations
                         .HasConstraintName("fk_report_exports_projects_project_id");
                 });
 
+            modelBuilder.Entity("GodForge.Domain.Entities.Storage.RepositoryAssetPolicy", b =>
+                {
+                    b.HasOne("GodForge.Domain.Entities.Repo.GitRepository", null)
+                        .WithMany()
+                        .HasForeignKey("RepositoryId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_repository_asset_policies_repositories_repository_id");
+                });
+
             modelBuilder.Entity("GodForge.Domain.Entities.Storage.SceneDiff", b =>
                 {
                     b.HasOne("GodForge.Domain.Entities.Repo.GitRepository", null)
@@ -8067,6 +8790,15 @@ namespace GodForge.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
                         .HasConstraintName("fk_scene_diffs_repositories_repository_id");
+                });
+
+            modelBuilder.Entity("GodForge.Domain.Entities.Storage.VaultAsset", b =>
+                {
+                    b.HasOne("GodForge.Domain.Entities.Repo.GitRepository", null)
+                        .WithMany()
+                        .HasForeignKey("RepositoryId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_vault_assets_repositories_repository_id");
                 });
 #pragma warning restore 612, 618
         }

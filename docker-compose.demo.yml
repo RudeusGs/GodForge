@@ -30,6 +30,17 @@ services:
       Frontend__AllowedOrigins__1: http://127.0.0.1:5173
       Frontend__AllowedOrigins__2: http://127.0.0.1:15175
       Frontend__AllowedOrigins__3: http://localhost:15175
+      # Server-side protected-asset enforcement. The API container mounts the Forgejo
+      # repository directory so the managed `pre-receive.d` guard can be installed and
+      # read back for verification. Client-side tooling is never the enforcement point.
+      ProtectedAssetGuard__RepositoryRootPath: /forgejo-repositories/git/repositories
+    # The server-side guard is written INTO the Git server's repository directory.
+    # Forgejo (rootless image) owns that directory as uid 1000 with mode 0700, so the
+    # API process must run as the same uid to be able to install and read back the
+    # guard. Without this the guard can never be verified and protection stays
+    # truthfully disabled instead of being silently claimed.
+    user: "1000:1000"
+    volumes: ["m2-forgejo-data:/forgejo-repositories"]
   worker:
     environment:
       Forgejo__Enabled: "true"

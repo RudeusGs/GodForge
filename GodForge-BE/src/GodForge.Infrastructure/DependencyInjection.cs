@@ -15,8 +15,10 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using StackExchange.Redis;
 
 namespace GodForge.Infrastructure;
 
@@ -56,16 +58,35 @@ public static class DependencyInjection
         services.AddScoped<IAnalysisRunRepository, AnalysisRunRepository>();
         services.AddScoped<IJobRepository, JobRepository>();
         services.AddScoped<IJobOperationsStore, JobOperationsStore>();
+        services.AddScoped<GodForge.Application.Features.AssetVault.IRevisionAssetStore, VaultAssetStore>();
         services.AddScoped<GodForge.Application.Features.AssetVault.IVaultAssetStore, VaultAssetStore>();
+        services.AddScoped<GodForge.Application.Features.AssetVault.IRepositoryAssetPolicyStore, RepositoryAssetPolicyStore>();
+        services.AddScoped<GodForge.Application.Features.AssetVault.IProtectedAssetPolicyService, ProtectedAssetPolicyService>();
+        services.AddSingleton<ProtectedAssetGuardInstaller>();
         services.AddScoped<GodForge.Application.Features.Collaboration.ICollaborationStore, CollaborationStore>();
         services.AddSingleton<GodForge.Application.Features.Collaboration.IReportDocumentBuilder, GodForge.Infrastructure.Reports.SimplePdfReportBuilder>();
         services.AddScoped<IActivityRepository, ActivityRepository>();
         services.AddScoped<INotificationRepository, NotificationRepository>();
+        services.AddScoped<GodForge.Infrastructure.Persistence.Repositories.Profiles.ProfileAuthorizationHelper>();
+        services.AddScoped<GodForge.Application.Features.Profiles.IProfileService, GodForge.Infrastructure.Persistence.Repositories.Profiles.ProfileService>();
+        services.AddScoped<GodForge.Application.Features.Profiles.IProfileRegistrationProvisioner, GodForge.Infrastructure.Persistence.Repositories.Profiles.ProfileService>();
+        services.AddScoped<GodForge.Application.Features.Profiles.IProfileUsernameLookup, GodForge.Infrastructure.Persistence.Repositories.Profiles.ProfileService>();
+        services.AddScoped<GodForge.Application.Features.Profiles.IProfileReadmeService, GodForge.Infrastructure.Persistence.Repositories.Profiles.ProfileReadmeService>();
+        services.AddScoped<GodForge.Application.Features.Profiles.IProfileResourceService, GodForge.Infrastructure.Persistence.Repositories.Profiles.ProfileResourceService>();
+        services.AddScoped<GodForge.Application.Features.Profiles.IContributionQueryService, GodForge.Infrastructure.Persistence.Repositories.Profiles.ContributionQueryService>();
+        services.AddScoped<GodForge.Application.Features.Profiles.IProfileSocialService, GodForge.Infrastructure.Persistence.Repositories.Profiles.ProfileSocialService>();
 
         services.AddSingleton<IClock, SystemClock>();
         services.AddSingleton<IM1QuotaPolicy, M1QuotaPolicy>();
         services.AddSingleton<IPasswordHasher, PasswordHasher>();
         services.AddScoped<IActivityWriter, ActivityWriter>();
+        // The audit writer and its request context are shared infrastructure: the API
+        // overrides `IRequestContext` with the HTTP-bound implementation, while the
+        // Worker uses the ambient fallback (no HTTP request exists in a background
+        // process). Registering the audit writer here keeps the shared composition root
+        // self-contained instead of depending on the API-specific identity module.
+        services.AddScoped<IAuditWriter, AuditWriter>();
+        services.AddScoped<IRequestContext, AmbientRequestContext>();
         services.AddScoped<IEmailService, EmailService>();
         services.AddSingleton<IFrontendUrlBuilder, FrontendUrlBuilder>();
         services.AddSingleton<IJobPublisher, RabbitMqJobPublisher>();
@@ -140,6 +161,18 @@ public static class DependencyInjection
             .Bind(configuration.GetSection("RepositoryProcessing"))
             .ValidateDataAnnotations()
             .ValidateOnStart();
+        services.AddOptions<ProtectedAssetGuardSettings>()
+            .Bind(configuration.GetSection(ProtectedAssetGuardSettings.SectionName))
+            .ValidateDataAnnotations()
+            // The guard repository root is deliberately NOT validated at startup. The
+            // directory only exists on the host that runs the Git server, and it may
+            // legitimately be absent (external Git host, containerized Forgejo, local
+            // development). Failing startup would take the whole API down for a
+            // condition that only matters when a user enables protected-asset
+            // management. The invariant is enforced where it is meaningful instead:
+            // enabling protection must fail with a truthful error when the guard
+            // cannot be installed and verified.
+            .ValidateOnStart();
         services.AddOptions<GeminiSettings>()
             .Bind(configuration.GetSection("Gemini"))
             .ValidateDataAnnotations()
@@ -206,11 +239,19 @@ public static class DependencyInjection
                 options.Configuration = redisConfiguration;
                 options.InstanceName = "GodForge:";
             });
+            services.TryAddSingleton<IConnectionMultiplexer>(_ =>
+            {
+                var options = ConfigurationOptions.Parse(redisConfiguration);
+                options.AbortOnConnectFail = false;
+                return ConnectionMultiplexer.Connect(options);
+            });
         }
         else
         {
             services.AddDistributedMemoryCache();
         }
+
+        services.AddSingleton<IWorkspaceRealtimePublisher, RedisWorkspaceRealtimePublisher>();
 
         services.AddMemoryCache();
         services.AddSingleton<ICacheService, GodForge.Infrastructure.Caching.RedisCacheService>();
@@ -261,7 +302,9 @@ public static class DependencyInjection
         this IServiceCollection services,
         IConfiguration configuration)
     {
-        services.AddScoped<IAuditWriter, AuditWriter>();
+        // `IAuditWriter` is registered by `AddInfrastructure` because it is shared
+        // infrastructure (the Worker needs it too). The API overrides `IRequestContext`
+        // with the HTTP-bound implementation in `AddApiServices`.
         services.AddScoped<ITokenService, JwtTokenService>();
         services.AddSingleton<ISecretHashService, SecretHashService>();
         services.AddOptions<JwtSettings>()

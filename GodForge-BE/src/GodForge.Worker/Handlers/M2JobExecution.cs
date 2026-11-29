@@ -9,7 +9,8 @@ namespace GodForge.Worker.Handlers;
 
 /// <summary>Short durable claim/finalize boundaries for the existing M2 queues.</summary>
 public sealed class M2JobExecution(IJobRepository jobs, IUnitOfWork unitOfWork, IOutboxWriter outbox,
-    IRepositoryLockProvider repositoryLocks, IHostedRepositoryAccessStore access, IServiceScopeFactory scopes, IClock clock, ILogger<M2JobExecution> logger)
+    IRepositoryLockProvider repositoryLocks, IHostedRepositoryAccessStore access, IServiceScopeFactory scopes, IClock clock, ILogger<M2JobExecution> logger,
+    IWorkspaceRealtimePublisher? realtime = null)
 {
     public static readonly TimeSpan LeaseDuration = TimeSpan.FromMinutes(3);
     public async Task<JobExecutionResult> RunAsync<TInput, TOutput>(WorkerMessage message, JobType type, string queue,
@@ -66,6 +67,8 @@ public sealed class M2JobExecution(IJobRepository jobs, IUnitOfWork unitOfWork, 
             await CommitAsync(cancellationToken);
         }
         finally { await unitOfWork.RollbackTransactionAsync(CancellationToken.None); }
+
+        await PublishM2EventAsync(message.ProjectId, message.JobId, "Running", 15, type.ToString(), null, cancellationToken);
 
         var claim = job.ClaimToken!.Value;
         TOutput? output = null;
@@ -124,9 +127,31 @@ public sealed class M2JobExecution(IJobRepository jobs, IUnitOfWork unitOfWork, 
                 logger.LogWarning("M2 job {JobId} failed with {ErrorCode}; attempt {Attempt}", current.Id, failure.Code, current.AttemptCount);
             }
             await CommitAsync(finalToken);
+            await PublishM2EventAsync(
+                message.ProjectId,
+                current.Id,
+                current.Status.ToString(),
+                current.Status == JobStatus.Completed ? 100 : current.Progress,
+                type.ToString(),
+                failure?.Code,
+                CancellationToken.None);
             return current.Status == JobStatus.DeadLettered ? JobExecutionResult.DeadLetter() : JobExecutionResult.Completed();
         }
         finally { await unitOfWork.RollbackTransactionAsync(CancellationToken.None); }
+    }
+
+    private async Task PublishM2EventAsync(
+        Guid projectId,
+        Guid jobId,
+        string status,
+        int progress,
+        string stage,
+        string? errorCode,
+        CancellationToken cancellationToken)
+    {
+        if (realtime is null) return;
+        await realtime.PublishAsync(new WorkspaceRealtimeEvent("job.updated", projectId, null, jobId, status, progress, stage, errorCode), cancellationToken);
+        await realtime.PublishAsync(new WorkspaceRealtimeEvent("repository.updated", projectId, null, jobId, status, progress, stage, errorCode), cancellationToken);
     }
 
     public async Task QueueReconciliationAsync(Guid repositoryId, Guid projectId, Guid organizationId, string correlationId, CancellationToken token)

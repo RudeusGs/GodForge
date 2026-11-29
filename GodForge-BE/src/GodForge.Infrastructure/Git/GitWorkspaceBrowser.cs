@@ -20,12 +20,83 @@ public sealed partial class GitWorkspaceService
             await RunGitAsync(new[] { "init", "--bare", "--", directory }, token);
         // Anonymous HTTPS only; existing DNS pinning, redirect rejection, process
         // limits and repository byte monitoring apply to every network fetch.
-        await RunGitAsync(BuildNetworkArguments(remote, "-C", directory, "fetch", "--prune", "--no-tags", "--depth=200",
+        await RunGitAsync(BuildNetworkArguments(remote, "-C", directory, "fetch", "--prune", "--no-tags", "--depth=500",
             "--no-write-fetch-head", "--", remoteUrl, "+refs/heads/*:refs/heads/*"), token, directory);
-        await EnsureRemoteTreeFileCountAsync(directory, $"refs/heads/{defaultBranch}", token);
-        var sha = (await ReadLocalAsync(directory, new[] { "rev-parse", $"refs/heads/{defaultBranch}" }, token)).Trim();
+        var effectiveBranch = await ResolveExternalBranchAsync(directory, remote, remoteUrl, defaultBranch, token);
+        await EnsureRemoteTreeFileCountAsync(directory, $"refs/heads/{effectiveBranch}", token);
+        var sha = (await ReadLocalAsync(directory, new[] { "rev-parse", $"refs/heads/{effectiveBranch}" }, token)).Trim();
         if (!RepositoryInput.ValidSha(sha)) throw new HostedGitException("REPOSITORY_REF_INVALID");
-        return new(directory, sha, defaultBranch, EnsureRepositoryLimits(directory, false).SizeBytes);
+        try
+        {
+            await RunGitAsync(new[] { "-C", directory, "symbolic-ref", "HEAD", $"refs/heads/{effectiveBranch}" }, token);
+        }
+        catch
+        {
+            // Non-fatal: refs/heads/<effectiveBranch> is already verified.
+        }
+        return new(directory, sha, effectiveBranch, EnsureRepositoryLimits(directory, false).SizeBytes);
+    }
+
+    private async Task<string> ResolveExternalBranchAsync(
+        string directory,
+        ValidatedRemote remote,
+        string remoteUrl,
+        string requestedBranch,
+        CancellationToken token)
+    {
+        var rawRefs = await ReadLocalAsync(
+            directory,
+            new[] { "for-each-ref", "--count=1001", "--format=%(refname:strip=2)", "refs/heads/" },
+            token);
+        var branches = rawRefs
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(static line => line.TrimEnd('\r'))
+            .Where(RepositoryInput.ValidBranch)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+        if (branches.Length == 0)
+            throw new HostedGitException("REPOSITORY_REF_INVALID");
+
+        if (branches.Contains(requestedBranch, StringComparer.Ordinal))
+            return requestedBranch;
+
+        // Requested branch (for example default "main") was not found on the remote.
+        // Resolve the remote's advertised HEAD symref (e.g. "master") before falling back.
+        try
+        {
+            var symrefOutput = await RunGitAsync(
+                BuildNetworkArguments(remote, "ls-remote", "--symref", "--", remoteUrl, "HEAD"),
+                token);
+            var advertised = ParseRemoteHeadBranch(symrefOutput);
+            if (!string.IsNullOrWhiteSpace(advertised) && branches.Contains(advertised, StringComparer.Ordinal))
+                return advertised;
+        }
+        catch
+        {
+            // Fall through to deterministic branch fallback below.
+        }
+
+        if (branches.Contains("main", StringComparer.Ordinal)) return "main";
+        if (branches.Contains("master", StringComparer.Ordinal)) return "master";
+        return branches[0];
+    }
+
+    internal static string? ParseRemoteHeadBranch(string lsRemoteOutput)
+    {
+        if (string.IsNullOrWhiteSpace(lsRemoteOutput)) return null;
+        foreach (var rawLine in lsRemoteOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var line = rawLine.TrimEnd('\r');
+            const string prefix = "ref: refs/heads/";
+            if (!line.StartsWith(prefix, StringComparison.Ordinal)) continue;
+            var tab = line.IndexOf('\t');
+            if (tab <= prefix.Length) continue;
+            var candidate = line[prefix.Length..tab].Trim();
+            if (RepositoryInput.ValidBranch(candidate))
+                return candidate;
+        }
+        return null;
     }
 
     public async Task<IReadOnlyList<RepositoryBranchDto>> BranchesAsync(Guid repositoryId, string defaultBranch, int page, int pageSize, CancellationToken token)

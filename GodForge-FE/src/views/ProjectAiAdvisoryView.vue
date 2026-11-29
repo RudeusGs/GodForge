@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { intelligenceApi, type AiAdvisoryDto, type AiAdvisoryResponse, type AiFindingItem } from '@/api/intelligence.api';
 import { useProjectIntelligenceContext } from '@/features/intelligence/useProjectContext';
+import { useJobMonitor } from '@/features/intelligence/useJobMonitor';
+import { workspaceError } from '@/features/workspace/workspaceState';
+import { resolveUserFacingError } from '@/i18n/errors';
 import type { AppLocale } from '@/i18n';
 import { localizeCategoryLabel, localizeOutputLocaleLabel } from '@/i18n/findings';
 import { formatSeverityLabel, formatStatusLabel } from '@/i18n/labels';
@@ -12,10 +15,11 @@ import ResourceState from '@/components/workspace/ResourceState.vue';
 import GfBadge from '@/components/ui/GfBadge.vue';
 
 type LocalePreference = 'follow' | AppLocale;
+const props = defineProps<{ embedded?: boolean }>();
 
 const { t, locale } = useI18n();
 const router = useRouter();
-const { org, project, revisions, selectedCommit, loading, error, loadContext } = useProjectIntelligenceContext();
+const { org, project, revisions, selectedCommit, loading, error, loadContext, canAnalyze } = useProjectIntelligenceContext();
 
 const localePreference = ref<LocalePreference>('follow');
 const effectiveLocale = computed<AppLocale>(() =>
@@ -29,7 +33,12 @@ const effectiveLanguageShort = computed(() =>
 );
 
 const response = ref<AiAdvisoryResponse | null>(null);
+const sentRequest = ref<{ sha: string; locale: AppLocale } | null>(null);
 const advisoryLoading = ref(false);
+// True when the revision simply has no advisory yet. The backend answers
+// ADVISORY_NOT_FOUND (404) for that case, which is a normal empty state and not a
+// failure, so it must not be rendered as a broken-resource error panel.
+const advisoryMissing = ref(false);
 const showAlternate = ref(false);
 const triggering = ref(false);
 const statusNotice = ref('');
@@ -37,18 +46,19 @@ const errorNotice = ref('');
 
 // Track in-flight job locale independently of the UI language so switching locale
 // mid-run never cancels, alters, or mislabels the running job.
-const inFlightJobId = ref<string | null>(null);
+const { jobId: inFlightJobId, track } = useJobMonitor();
 const inFlightJobLocale = ref<AppLocale | null>(null);
-let pollTimer: ReturnType<typeof setInterval> | null = null;
 
-function stopPolling() {
-    if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-    }
-    inFlightJobId.value = null;
-    inFlightJobLocale.value = null;
-}
+// The exact job id of the advisory generation currently being awaited. The job monitor
+// polls by id, but the advisory reload must also be bound to THAT job: a completion
+// callback for a superseded job must never overwrite the advisory shown for the job
+// the user is actually waiting on.
+const activeAdvisoryJob = ref<{
+    jobId: string;
+    projectId: string;
+    commitSha: string;
+    locale: AppLocale;
+} | null>(null);
 
 const displayedAdvisory = computed<AiAdvisoryDto | null>(() => {
     if (response.value?.advisory) return response.value.advisory;
@@ -96,12 +106,18 @@ const missingLocaleMessage = computed(() => {
 });
 
 let generation = 0;
+/**
+ * Loads the advisory for a locale.
+ *
+ * The previously displayed advisory is KEPT visible while the new one is loading.
+ * Blanking the panel on every refresh made a background reload look like the advisory
+ * had been lost, and made a still-running generation look "completed".
+ */
 async function loadAdvisory(targetLocale?: AppLocale) {
     if (!project.value) return;
     const requestedLocale = targetLocale ?? effectiveLocale.value;
     const gen = ++generation;
     advisoryLoading.value = true;
-    showAlternate.value = false;
     try {
         const res = await intelligenceApi.getAiAdvisory(
             project.value.id,
@@ -110,23 +126,30 @@ async function loadAdvisory(targetLocale?: AppLocale) {
         );
         if (gen !== generation) return;
         response.value = res.data ?? null;
-        if (
-            response.value?.matchedRequestedLocale &&
-            response.value?.advisory?.status === 'completed' &&
-            inFlightJobLocale.value === requestedLocale
-        ) {
-            statusNotice.value = t('feedback.aiReviewCompleted', { model: response.value.advisory.model });
-            stopPolling();
+        advisoryMissing.value = false;
+        showAlternate.value = false;
+    } catch (cause) {
+        if (gen !== generation) return;
+        // ADVISORY_NOT_FOUND / PROJECT_NOT_FOUND mean "this revision has no advisory yet".
+        // That is a normal empty state, so it is surfaced as such instead of an error.
+        const resolved = resolveUserFacingError(cause);
+        if (resolved.code === 'ADVISORY_NOT_FOUND' || resolved.code === 'NOT_FOUND') {
+            advisoryMissing.value = true;
+            response.value = null;
+            errorNotice.value = '';
+            return;
         }
-    } catch {
-        if (gen === generation) response.value = null;
+        errorNotice.value = workspaceError(cause);
     } finally {
         if (gen === generation) advisoryLoading.value = false;
     }
 }
 
 async function triggerAdvisory(explicitLocale?: AppLocale) {
-    if (!project.value || triggering.value) return;
+    if (!project.value || !canAnalyze.value || triggering.value || inFlightJobId.value) return;
+    const jobCommit = selectedCommit.value;
+    const projectId = project.value.id;
+    if (!jobCommit) return;
     const targetLocale = explicitLocale ?? effectiveLocale.value;
     triggering.value = true;
     statusNotice.value = '';
@@ -134,41 +157,44 @@ async function triggerAdvisory(explicitLocale?: AppLocale) {
     try {
         const res = await intelligenceApi.triggerAiAdvisory(
             project.value.id,
-            selectedCommit.value || 'latest',
+            jobCommit,
             { analysisProfile: 'health_overview', outputLocale: targetLocale },
         );
         const jobId = res.data.jobId;
+        if (!jobId) {
+            errorNotice.value = workspaceError(new Error('The server did not return a job identifier.'));
+            return;
+        }
         statusNotice.value = t('feedback.aiJobQueued', { jobId: jobId.slice(0, 8) });
-        stopPolling();
-        inFlightJobId.value = jobId;
         inFlightJobLocale.value = targetLocale;
-
-        let ticks = 0;
-        const jobCommit = selectedCommit.value || 'latest';
-        pollTimer = setInterval(async () => {
-            ticks++;
-            if (!project.value || !inFlightJobLocale.value) {
-                stopPolling();
-                return;
+        sentRequest.value = { sha: jobCommit, locale: targetLocale };
+        // Bind the reload to THIS job, commit and locale. A completion callback for a
+        // different job is discarded.
+        activeAdvisoryJob.value = { jobId, projectId, commitSha: jobCommit, locale: targetLocale };
+        track(projectId, jobId, async () => {
+            const active = activeAdvisoryJob.value;
+            if (!active || active.jobId !== jobId) return;
+            statusNotice.value = '';
+            activeAdvisoryJob.value = null;
+            // Only reload when the user is still looking at the same project, revision
+            // and advisory language. Otherwise the newly generated advisory would
+            // replace an unrelated view.
+            if (
+                effectiveLocale.value === active.locale &&
+                selectedCommit.value === active.commitSha &&
+                project.value?.id === active.projectId
+            ) {
+                await loadAdvisory(active.locale);
             }
-            const jobLocale = inFlightJobLocale.value;
-            try {
-                const check = await intelligenceApi.getAiAdvisory(project.value.id, jobCommit, jobLocale);
-                if (check.data?.matchedRequestedLocale && check.data?.advisory?.status === 'completed') {
-                    if (effectiveLocale.value === jobLocale && (selectedCommit.value || 'latest') === jobCommit) {
-                        response.value = check.data;
-                    }
-                    statusNotice.value = t('feedback.aiReviewCompleted', { model: check.data.advisory.model });
-                    stopPolling();
-                    return;
-                }
-            } catch {
-                // Keep polling until job finishes or bounded ticks expire
-            }
-            if (ticks >= 20) stopPolling();
-        }, 2500);
-    } catch {
-        errorNotice.value = t('feedback.aiPolicyDisabledError');
+        }, message => {
+            const active = activeAdvisoryJob.value;
+            if (active && active.jobId !== jobId) return;
+            activeAdvisoryJob.value = null;
+            statusNotice.value = '';
+            errorNotice.value = message;
+        });
+    } catch (cause) {
+        errorNotice.value = workspaceError(cause);
     } finally {
         triggering.value = false;
     }
@@ -201,16 +227,21 @@ async function init() {
 }
 
 // Language switching ONLY looks up existing advisories — never auto-triggers Gemini!
-watch([selectedCommit, effectiveLocale], () => { void loadAdvisory(); });
+//
+// The watcher deliberately does NOT clear the in-flight job notice. A job that is
+// generating a Vietnamese advisory must keep running (and keep its notice) when the
+// user switches the interface language to English: the job's output locale is bound
+// to the JOB, not to the interface language.
+watch([selectedCommit, effectiveLocale], () => { response.value = null; errorNotice.value = ''; advisoryMissing.value = false; void loadAdvisory(); });
 onMounted(() => { void init(); });
-onBeforeUnmount(stopPolling);
+
 </script>
 
 <template>
     <ResourceState :loading="loading" :error="error" @retry="init">
-        <template v-if="project && org">
+        <div v-if="project && org" :class="props.embedded ? 'advisory-chat' : ''">
             <div class="flex flex-wrap items-start justify-between gap-4">
-                <div>
+                <div v-if="!props.embedded">
                     <h1 class="text-2xl font-bold tracking-tight text-[var(--gf-text)]">{{ project.name }} · {{ t('intelligence.ai.title') }}</h1>
                     <p class="mt-1 text-sm text-[var(--gf-text-secondary)]">{{ t('intelligence.ai.subtitle') }}</p>
                 </div>
@@ -219,28 +250,29 @@ onBeforeUnmount(stopPolling);
                         v-if="revisions.length"
                         v-model="selectedCommit"
                         :aria-label="$t('ui.revision')"
-                        class="workspace-input mt-0 h-9 w-auto font-mono text-xs"
+                        class="workspace-input mt-0 h-9 max-w-full w-auto font-mono text-xs"
                     >
                         <option v-for="r in revisions" :key="r.commitSha" :value="r.commitSha">{{ r.shortSha }}{{ r.branch ? ` (${r.branch})` : '' }}</option>
                     </select>
                     <select
                         v-model="localePreference"
                         :aria-label="t('intelligence.ai.outputLocaleLabel')"
-                        class="workspace-input mt-0 h-9 w-auto text-xs"
+                        class="workspace-input mt-0 h-9 max-w-full w-auto text-xs"
                     >
                         <option value="follow">{{ t('intelligence.ai.followAppLocale', { locale: currentAppLocaleLabel }) }}</option>
                         <option value="vi-VN">{{ t('intelligence.ai.localeVi') }}</option>
                         <option value="en-US">{{ t('intelligence.ai.localeEn') }}</option>
                     </select>
-                    <button type="button" class="gf-btn-primary text-xs" :disabled="triggering" @click="triggerAdvisory()">
+                    <button type="button" class="gf-btn-primary text-xs" v-if="canAnalyze && selectedCommit" :disabled="triggering || !!inFlightJobId" @click="triggerAdvisory()">
                         <i class="bi bi-stars" aria-hidden="true" />
-                        <span>{{ triggering ? t('intelligence.ai.requesting') : t('intelligence.ai.generateInLocale', { language: effectiveLanguageShort }) }}</span>
+                        <span>{{ triggering ? t('intelligence.ai.requesting') : props.embedded ? t('common.notifications.assistantRequest') : t('intelligence.ai.generateInLocale', { language: effectiveLanguageShort }) }}</span>
                     </button>
                 </div>
             </div>
 
+            <p v-if="props.embedded && sentRequest && sentRequest.sha === selectedCommit && sentRequest.locale === effectiveLocale" class="assistant-user-message">{{ t('common.notifications.assistantRequest') }} · {{ sentRequest.sha.slice(0, 8) }}</p>
             <!-- Explicit Advisory Boundary Notice -->
-            <div class="mt-4 mb-5 rounded-lg border border-[var(--gf-accent)]/40 bg-[var(--gf-accent-soft)] p-4 text-xs text-[var(--gf-text)]">
+            <div v-if="!props.embedded" class="mt-4 mb-5 rounded-lg border border-[var(--gf-accent)]/40 bg-[var(--gf-accent-soft)] p-4 text-xs text-[var(--gf-text)]">
                 <p class="font-semibold text-[var(--gf-accent)]">{{ t('intelligence.ai.boundaryTitle') }}</p>
                 <p class="mt-1 text-[var(--gf-text-secondary)]">{{ t('intelligence.ai.boundaryBody') }}</p>
             </div>
@@ -268,7 +300,7 @@ onBeforeUnmount(stopPolling);
                         </p>
                     </div>
                     <div class="flex flex-wrap items-center gap-2">
-                        <button type="button" class="gf-btn-primary text-xs" :disabled="triggering" @click="triggerAdvisory(effectiveLocale)">
+                        <button type="button" class="gf-btn-primary text-xs" v-if="canAnalyze && selectedCommit" :disabled="triggering || !!inFlightJobId" @click="triggerAdvisory(effectiveLocale)">
                             <i class="bi bi-stars" aria-hidden="true" />
                             <span>{{ t('intelligence.ai.generateInLocale', { language: effectiveLanguageShort }) }}</span>
                         </button>
@@ -286,7 +318,8 @@ onBeforeUnmount(stopPolling);
                 </div>
             </section>
 
-            <section v-if="!missingRequestedLocale || showAlternate" class="workspace-panel">
+            <section v-if="!missingRequestedLocale || showAlternate" class="workspace-panel" :class="props.embedded ? 'assistant-reply' : ''">
+                <p v-if="props.embedded" class="mb-3 text-xs font-semibold text-[var(--gf-brand)]"><i class="bi bi-stars mr-1" aria-hidden="true" />{{ t('common.notifications.assistantTitle') }}</p>
                 <p v-if="advisoryLoading && !response" class="text-sm text-[var(--gf-text-secondary)]">…</p>
                 <template v-else-if="displayedAdvisory">
                     <!-- Alternate-language or legacy provenance warning -->
@@ -379,12 +412,35 @@ onBeforeUnmount(stopPolling);
                         <p v-else class="mt-2 text-xs text-[var(--gf-text-muted)]">{{ t('intelligence.ai.noFindings') }}</p>
                     </div>
                 </template>
+                <div v-else-if="advisoryMissing" class="rounded-lg border border-dashed border-[var(--gf-border-strong)] bg-[var(--gf-canvas)] p-8 text-center" data-testid="ai-advisory-empty-state">
+                    <i class="bi bi-stars text-2xl text-[var(--gf-accent)]" aria-hidden="true" />
+                    <p class="mt-3 text-sm font-semibold text-[var(--gf-text)]">{{ t('intelligence.ai.emptyTitle') }}</p>
+                    <p class="mx-auto mt-1.5 max-w-lg text-xs text-[var(--gf-text-secondary)]">{{ t('intelligence.ai.emptyDesc') }}</p>
+                    <button
+                        v-if="canAnalyze && selectedCommit"
+                        type="button"
+                        class="gf-btn-primary mt-4 text-xs"
+                        :disabled="triggering || !!inFlightJobId"
+                        @click="triggerAdvisory()"
+                    >
+                        <i class="bi bi-stars" aria-hidden="true" />
+                        <span>{{ triggering ? t('intelligence.ai.requesting') : t('intelligence.ai.generateInLocale', { language: effectiveLanguageShort }) }}</span>
+                    </button>
+                </div>
                 <div v-else class="rounded-lg border border-[var(--gf-border)] bg-[var(--gf-canvas)] p-8 text-center">
                     <i class="bi bi-stars text-2xl text-[var(--gf-accent)]" aria-hidden="true" />
                     <p class="mt-3 text-sm font-semibold text-[var(--gf-text)]">{{ t('intelligence.ai.emptyTitle') }}</p>
                     <p class="mx-auto mt-1.5 max-w-lg text-xs text-[var(--gf-text-secondary)]">{{ t('intelligence.ai.emptyDesc') }}</p>
                 </div>
             </section>
-        </template>
+        </div>
     </ResourceState>
 </template>
+
+<style scoped>
+.advisory-chat { min-width:0; overflow-wrap:anywhere; }
+.advisory-chat :deep(.workspace-panel) { padding:14px; }
+.advisory-chat .assistant-user-message { margin:16px 0 12px auto; width:fit-content; max-width:90%; padding:10px 14px; border-radius:14px 14px 3px 14px; background:var(--gf-brand); color:var(--gf-brand-contrast); font-size:13px; }
+.advisory-chat .assistant-reply { margin-top:14px; border-radius:3px 14px 14px 14px; }
+.advisory-chat :deep(.gf-card-elevated) { box-shadow:none; padding:10px; }
+</style>

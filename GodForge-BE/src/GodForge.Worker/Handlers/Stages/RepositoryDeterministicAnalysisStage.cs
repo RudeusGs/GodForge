@@ -32,7 +32,10 @@ public sealed class RepositoryDeterministicAnalysisStage
         Func<int, CancellationToken, Task> reportProgressAsync,
         CancellationToken cancellationToken)
     {
-        var sync = repository.Mode == Domain.Enums.RepositoryMode.InternalHosted
+        var sync = !string.IsNullOrWhiteSpace(message.TargetCommitSha)
+            ? await _workspaceService.SyncRevisionAsync(repository.Id, repository.RemoteUrl, message.Branch, message.TargetCommitSha,
+                repository.Mode == Domain.Enums.RepositoryMode.InternalHosted, cancellationToken)
+            : repository.Mode == Domain.Enums.RepositoryMode.InternalHosted
             ? await _workspaceService.SyncHostedAsync(
                 repository.Id,
                 repository.RemoteUrl,

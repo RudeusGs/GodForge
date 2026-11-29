@@ -15,7 +15,7 @@ public sealed class ProfileReadmeConfiguration : IEntityTypeConfiguration<Profil
 
         builder.Property(x => x.UserId).HasColumnName("user_id").HasColumnType("uuid").IsRequired();
         builder.Property(x => x.MarkdownContent).HasColumnName("markdown_content").HasColumnType("text").IsRequired();
-        builder.Property(x => x.Version).HasColumnName("version").HasDefaultValue(1L).IsRequired();
+        builder.Property(x => x.Version).HasColumnName("version").HasDefaultValue(1L).IsConcurrencyToken().IsRequired();
         builder.Property(x => x.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz").IsRequired();
         builder.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz").IsRequired();
 

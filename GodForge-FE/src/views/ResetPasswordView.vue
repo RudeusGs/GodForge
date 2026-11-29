@@ -95,10 +95,19 @@ const submit = async () => {
 
                 <form class="flex flex-col gap-4" novalidate @submit.prevent="submit">
                     <AuthInput v-model="newPassword" id="reset-password" name="newPassword" :label="t('public.auth.reset.newPasswordLabel')" type="password" :placeholder="t('public.auth.reset.newPasswordPlaceholder')" autocomplete="new-password" required :disabled="isSubmitting || !isLinkValid" :maxlength="256" :error="passwordError" />
-                    <div class="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-[var(--gf-text-muted)]" :aria-label="$t('ui.passwordRequirements')">
-                        <span :class="{ 'font-semibold text-[var(--gf-brand)]': passwordRules.length }">{{ passwordRules.length ? '✓' : '·' }} {{ t('public.auth.register.ruleLength') }}</span>
-                        <span :class="{ 'font-semibold text-[var(--gf-brand)]': passwordRules.upper && passwordRules.lower }">{{ passwordRules.upper && passwordRules.lower ? '✓' : '·' }} {{ t('public.auth.register.ruleCase') }}</span>
-                        <span :class="{ 'font-semibold text-[var(--gf-brand)]': passwordRules.number }">{{ passwordRules.number ? '✓' : '·' }} {{ t('public.auth.register.ruleNumber') }}</span>
+                    <div class="flex flex-wrap gap-x-4 gap-y-1.5 text-[11px]" :aria-label="$t('ui.passwordRequirements')">
+                        <span class="inline-flex items-center gap-1.5 transition-colors" :class="passwordRules.length ? 'font-semibold text-[var(--gf-success)]' : 'text-[var(--gf-text-muted)]'">
+                            <i class="bi text-xs" :class="passwordRules.length ? 'bi-check-circle-fill' : 'bi-circle'" aria-hidden="true" />
+                            <span>{{ t('public.auth.register.ruleLength') }}</span>
+                        </span>
+                        <span class="inline-flex items-center gap-1.5 transition-colors" :class="passwordRules.upper && passwordRules.lower ? 'font-semibold text-[var(--gf-success)]' : 'text-[var(--gf-text-muted)]'">
+                            <i class="bi text-xs" :class="passwordRules.upper && passwordRules.lower ? 'bi-check-circle-fill' : 'bi-circle'" aria-hidden="true" />
+                            <span>{{ t('public.auth.register.ruleCase') }}</span>
+                        </span>
+                        <span class="inline-flex items-center gap-1.5 transition-colors" :class="passwordRules.number ? 'font-semibold text-[var(--gf-success)]' : 'text-[var(--gf-text-muted)]'">
+                            <i class="bi text-xs" :class="passwordRules.number ? 'bi-check-circle-fill' : 'bi-circle'" aria-hidden="true" />
+                            <span>{{ t('public.auth.register.ruleNumber') }}</span>
+                        </span>
                     </div>
                     <AuthInput v-model="confirmPassword" id="reset-confirm-password" name="confirmPassword" :label="t('public.auth.reset.confirmLabel')" type="password" :placeholder="t('public.auth.reset.confirmPlaceholder')" autocomplete="new-password" required :disabled="isSubmitting || !isLinkValid" :maxlength="256" :error="confirmationError" />
                     <button type="submit" class="gf-btn-primary min-h-10 w-full text-sm" :disabled="isSubmitting || !isLinkValid">

@@ -21,6 +21,7 @@ public sealed class LinkRepositoryCommandHandler : IRequestHandler<LinkRepositor
     private readonly IClock _clock;
     private readonly IJobRepository? _jobs;
     private readonly IHostedGitService? _hostedProvider;
+    private readonly IWorkspaceRealtimePublisher? _realtime;
 
     public LinkRepositoryCommandHandler(
         IGitRepositoryRepository repositories,
@@ -29,7 +30,8 @@ public sealed class LinkRepositoryCommandHandler : IRequestHandler<LinkRepositor
         IActivityWriter activityWriter,
         IClock clock,
         IJobRepository? jobs = null,
-        IHostedGitService? hostedProvider = null)
+        IHostedGitService? hostedProvider = null,
+        IWorkspaceRealtimePublisher? realtime = null)
     {
         _repositories = repositories;
         _authorization = authorization;
@@ -38,6 +40,7 @@ public sealed class LinkRepositoryCommandHandler : IRequestHandler<LinkRepositor
         _clock = clock;
         _jobs = jobs;
         _hostedProvider = hostedProvider;
+        _realtime = realtime;
     }
 
     public async Task<Result<RepositoryDto>> Handle(
@@ -132,6 +135,13 @@ public sealed class LinkRepositoryCommandHandler : IRequestHandler<LinkRepositor
             return ApplicationError.Conflict(
                 "REPOSITORY_ALREADY_CONNECTED",
                 "A repository is already connected to this project.");
+        }
+
+        if (_realtime is not null)
+        {
+            await _realtime.PublishAsync(
+                new WorkspaceRealtimeEvent("repository.updated", request.ProjectId, null, null, repository.GitRepositoryStatus.ToString()),
+                cancellationToken);
         }
 
         return RepositoryDto.From(repository);

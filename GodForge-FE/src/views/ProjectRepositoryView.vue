@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RevisionAssets from "@/components/workspace/RevisionAssets.vue";
+import ProjectAssetVaultView from "./ProjectAssetVaultView.vue";
 import { computed, onScopeDispose, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
@@ -19,14 +21,19 @@ import type {
 import { extractErrorCode, extractStatus } from '@/features/workspace/workspaceState';
 import ResourceState from '@/components/workspace/ResourceState.vue';
 import StudioCodeViewer from '@/components/studio/StudioCodeViewer.vue';
+import MarkdownRenderer from '@/components/ui/MarkdownRenderer.vue';
 import GfBadge from '@/components/ui/GfBadge.vue';
 import GfErrorBanner from '@/components/ui/GfErrorBanner.vue';
 import SplitPane from '@/layouts/SplitPane.vue';
 import { useProjectWorkspace } from '@/features/workspace/projectWorkspace';
+import { useProjectPermissions } from '@/features/workspace/useProjectPermissions';
+import { useWorkspaceContext } from '@/features/workspace/context';
+import { emitLocalWorkspaceEvent, useRealtimeSubscription } from '@/features/realtime/workspaceRealtime';
+import { notifyWorkspaceChanged } from '@/features/workspace/workspaceState';
 
 const route = useRoute();
 const router = useRouter();
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const currentId = computed(() => String(route.params.projectId ?? ''));
 
 const repository = ref<RepositoryDto>();
@@ -45,6 +52,8 @@ const branch = ref('');
 const commits = ref<RepositoryCommit[]>([]);
 const commitPage = ref(1);
 const entries = ref<RepositoryTreeEntry[]>([]);
+const dirReadme = ref<RepositoryBlob | null>(null);
+const markdownViewMode = ref<'rendered' | 'source'>('rendered');
 const fileFilter = ref('');
 const path = ref('');
 const revision = ref('');
@@ -57,9 +66,10 @@ const openTabs = ref<Array<{ id: string; path: string; label: string }>>([]);
 const activeTabId = ref<string | null>(null);
 const blobCache = new Map<string, RepositoryBlob>();
 
-const tab = ref<'files' | 'commits' | 'settings'>('files');
+const tab = ref<'files' | 'commits' | 'assets' | 'settings'>('files');
 const name = ref('');
 const defaultBranch = ref('main');
+const hostedAutoAnalyze = ref(true);
 const remoteUrl = ref('');
 const externalProvider = ref<'GitHub' | 'GitLab' | 'Bitbucket' | 'Generic'>('Generic');
 const legacyToken = ref('');
@@ -149,14 +159,16 @@ const isFailedOrRecovery = computed(() =>
     repository.value?.status === 'ProvisioningFailed' || repository.value?.status === 'RecoveryRequired'
 );
 
-const canManage = computed(() => Boolean(mutable.value && manager.value));
+// Repository administration (provisioning, branch protection) is gated by the
+// `repositories.manage` permission, which the backend grants to maintainers and
+// project owners only.
+const canManage = computed(() => permissions.canManageRepository.value);
 
 const canSync = computed(() =>
     Boolean(
         repository.value &&
         ['Ready', 'Configured', 'Error'].includes(repository.value.status) &&
-        mutable.value &&
-        ['projectOwner', 'maintainer', 'developer'].includes(data.value?.project.currentUserRole ?? '')
+        permissions.canSync.value
     )
 );
 
@@ -239,7 +251,45 @@ function clearProjectState() {
     clearBrowseState();
 }
 
-const { data, loading, error, load, mutable, manager } = useProjectWorkspace();
+const { data, loading, error, load, mutable } = useProjectWorkspace();
+const workspaceContext = useWorkspaceContext();
+
+useRealtimeSubscription({
+    projectId: currentId,
+    eventTypes: ['repository.updated', 'job.updated', 'analysis.completed'],
+    debounceMs: 150,
+    onEvent: async event => {
+        if (disposed || !currentId.value) return;
+        if (event.status && ['Completed', 'Failed', 'DeadLettered', 'Cancelled', 'Timeout'].includes(event.status)) {
+            if (operationJob.value && (!event.jobId || event.jobId.toLowerCase() === operationJob.value.toLowerCase())) {
+                operationJob.value = '';
+                operationStatus.value = '';
+            }
+            if (event.errorCode) setErrorFromCode(event.errorCode);
+            workspaceContext.clearProject();
+            notifyWorkspaceChanged();
+        } else if (event.status && operationJob.value && (!event.jobId || event.jobId.toLowerCase() === operationJob.value.toLowerCase())) {
+            operationStatus.value = event.status;
+        }
+        await refresh(true);
+    },
+});
+
+useRealtimeSubscription({
+    eventTypes: ['git-identity.updated'],
+    debounceMs: 150,
+    onEvent: async () => {
+        if (!disposed) await loadGitIdentity();
+    },
+});
+
+// Centralized authorization: every role-gated affordance in this view is derived from
+// the shared permission table instead of a hand-rolled role list, so the UI can never
+// disagree with the server's effective permission set.
+const permissions = useProjectPermissions({
+    role: () => data.value?.project.currentUserRole,
+    mutable: () => mutable.value,
+});
 
 watch(
     () => data.value?.project.id,
@@ -259,6 +309,7 @@ watch(
     () => {
         name.value = '';
         defaultBranch.value = 'main';
+        hostedAutoAnalyze.value = true;
         remoteUrl.value = '';
         clearProjectState();
     }
@@ -394,20 +445,29 @@ function poll(projectId: string, epoch: number) {
                     operationJob.value = '';
                     operationStatus.value = '';
                     if (job.errorCode) setErrorFromCode(job.errorCode);
-                    await refresh();
+                    workspaceContext.clearProject();
+                    notifyWorkspaceChanged();
+                    await refresh(true);
                     return;
                 }
             }
             const next = (await repositoryApi.get(projectId)).data;
             if (disposed || epoch !== generation || projectId !== currentId.value) return;
+            const prevStatus = repository.value?.status;
             repository.value = next;
             if (next.hostedName) name.value = next.hostedName;
             if (next.defaultBranch) defaultBranch.value = next.defaultBranch;
             if (next.status === 'Ready') {
+                if (prevStatus !== 'Ready') {
+                    operationJob.value = '';
+                    operationStatus.value = '';
+                    workspaceContext.clearProject();
+                    notifyWorkspaceChanged();
+                }
                 await loadBranches();
                 if (!accessPending.value && !operationJob.value) return;
             }
-            if (next.status === 'ProvisioningFailed' || next.status === 'RecoveryRequired') {
+            if (next.status === 'ProvisioningFailed' || next.status === 'RecoveryRequired' || next.status === 'Error') {
                 operationJob.value = '';
                 operationStatus.value = '';
                 return;
@@ -423,15 +483,15 @@ function poll(projectId: string, epoch: number) {
             }
         }
         poll(projectId, epoch);
-    }, 1500);
+    }, 1200);
 }
 
-async function refresh() {
+async function refresh(silent = false) {
     const id = currentId.value;
     if (!id) return;
     const epoch = ++generation;
     stopPoll();
-    repositoryLoading.value = true;
+    if (!silent || !repository.value) repositoryLoading.value = true;
     try {
         const next = (await repositoryApi.get(id)).data;
         if (disposed || epoch !== generation || id !== currentId.value) return;
@@ -449,6 +509,7 @@ async function refresh() {
         if (
             next.status === 'ProvisioningPending' ||
             next.status === 'Provisioning' ||
+            next.status === 'Cloning' ||
             operationJob.value ||
             (next.status === 'Ready' && accessPending.value)
         ) {
@@ -494,7 +555,7 @@ function provisionHosted() {
             name: name.value.trim(),
             defaultBranch: defaultBranch.value.trim() || 'main',
             isPrivate: true,
-            autoAnalyzeEnabled: false,
+            autoAnalyzeEnabled: hostedAutoAnalyze.value,
         });
         if (!disposed && id === currentId.value) {
             operationJob.value = result.data.jobId;
@@ -550,6 +611,18 @@ function linkExternalRepository() {
             autoAnalyzeEnabled: false,
         });
         recoveryPanelMode.value = 'overview';
+        workspaceContext.clearProject();
+        notifyWorkspaceChanged();
+        try {
+            const syncResult = await repositoryApi.synchronize(id);
+            if (!disposed && id === currentId.value) {
+                operationJob.value = syncResult.data.jobId;
+                operationStatus.value = 'Queued';
+                emitLocalWorkspaceEvent({ eventType: 'job.updated', projectId: id, jobId: syncResult.data.jobId, status: 'Queued' });
+            }
+        } catch {
+            // Link succeeded; user can manually click Sync if immediate sync couldn't queue.
+        }
     });
 }
 
@@ -687,6 +760,7 @@ async function openDirectory(directory: string) {
     const sha = revision.value;
     path.value = directory;
     entries.value = [];
+    dirReadme.value = null;
     blob.value = undefined;
     blobError.value = null;
     clearFeedback();
@@ -694,11 +768,23 @@ async function openDirectory(directory: string) {
         const result = (await repositoryApi.tree(id, sha, directory)).data;
         if (!disposed && epoch === browseGeneration && id === currentId.value) {
             entries.value = result.entries;
+            const readmeEntry = result.entries.find(e => e.type === 'blob' && /^readme\.md$/i.test(e.name));
+            if (readmeEntry) {
+                void repositoryApi.blob(id, sha, readmeEntry.path).then(res => {
+                    if (!disposed && epoch === browseGeneration && id === currentId.value && !blob.value) {
+                        dirReadme.value = res.data;
+                    }
+                }).catch(() => {
+                    // Directory README preview is optional; ignore if binary/too large
+                });
+            }
         }
     } catch (cause) {
         if (!disposed && epoch === browseGeneration) setError(cause);
     }
 }
+
+const isBlobMarkdown = computed(() => Boolean(blob.value && /\.(md|markdown)$/i.test(blob.value.path)));
 
 async function openFileByPath(filePath: string) {
     const epoch = ++browseGeneration;
@@ -826,7 +912,7 @@ function openInCanvas() {
                     :error="reactiveActionError"
                     :busy="busy"
                     dismissible
-                    @retry="refresh"
+                    @retry="refresh()"
                     @dismiss="clearFeedback"
                 />
             </div>
@@ -900,6 +986,10 @@ function openInCanvas() {
                                 {{ t('workspace.repository.branchLabelField') }}
                                 <input v-model="defaultBranch" class="workspace-input mt-1 w-full font-mono" required maxlength="150" />
                             </label>
+                            <label class="flex items-start gap-2 text-xs text-[var(--gf-text-secondary)]">
+                                <input v-model="hostedAutoAnalyze" type="checkbox" class="mt-0.5" />
+                                <span>{{ locale.startsWith('vi') ? 'Tự phân tích nhánh mặc định sau khi push (không gọi AI đám mây)' : 'Analyze the default branch after push (no cloud AI calls)' }}</span>
+                            </label>
                             <button class="gf-btn-primary w-fit" :disabled="busy">
                                 {{ busy ? t('workspace.repository.creatingBtn') : t('workspace.repository.createHostedBtn') }}
                             </button>
@@ -967,7 +1057,7 @@ function openInCanvas() {
                     </p>
                     <p class="text-xs text-[var(--gf-text-muted)]">{{ t('workspace.repository.provisioningNote') }}</p>
                     <div class="flex flex-wrap items-center gap-2 pt-2">
-                        <button type="button" class="workspace-button text-xs" :disabled="repositoryLoading" @click="refresh">
+                        <button type="button" class="workspace-button text-xs" :disabled="repositoryLoading" @click="refresh()">
                             {{ t('common.actions.refresh') }}
                         </button>
                     </div>
@@ -1157,6 +1247,7 @@ function openInCanvas() {
                             <nav :aria-label="t('ui.repositoryViews')" class="inline-flex rounded-md border border-[var(--gf-border-strong)] bg-[var(--gf-surface-secondary)] p-0.5 text-xs">
                                 <button type="button" class="rounded px-2.5 py-1 font-medium transition" :class="tab === 'files' ? 'bg-[var(--gf-surface)] text-[var(--gf-brand)] shadow-[var(--gf-shadow-xs)]' : 'text-[var(--gf-text-secondary)]'" :aria-pressed="tab === 'files'" @click="tab = 'files'">{{ t('workspace.repository.tabFiles') }}</button>
                                 <button type="button" class="rounded px-2.5 py-1 font-medium transition" :class="tab === 'commits' ? 'bg-[var(--gf-surface)] text-[var(--gf-brand)] shadow-[var(--gf-shadow-xs)]' : 'text-[var(--gf-text-secondary)]'" :aria-pressed="tab === 'commits'" @click="tab = 'commits'">{{ t('workspace.repository.tabCommits') }}</button>
+                                <button type="button" class="workspace-button text-xs" :aria-pressed="tab === 'assets'" @click="tab = 'assets'">{{ t('workspace.repository.protectedAssets') }}</button>
                                 <button type="button" class="rounded px-2.5 py-1 font-medium transition" :class="tab === 'settings' ? 'bg-[var(--gf-surface)] text-[var(--gf-brand)] shadow-[var(--gf-shadow-xs)]' : 'text-[var(--gf-text-secondary)]'" :aria-pressed="tab === 'settings'" @click="tab = 'settings'">{{ t('workspace.repository.tabSettings') }}</button>
                             </nav>
                         </template>
@@ -1176,7 +1267,7 @@ function openInCanvas() {
                         <button v-if="canSync" type="button" class="gf-btn-primary min-h-8 px-3 text-xs" :disabled="busy || !!operationJob" @click="synchronize">
                             {{ t('workspace.repository.syncNow') }}
                         </button>
-                        <button type="button" class="workspace-button min-h-8 px-2.5 text-xs" @click="refresh">
+                        <button type="button" class="workspace-button min-h-8 px-2.5 text-xs" @click="refresh()">
                             {{ t('common.actions.refresh') }}
                         </button>
                     </div>
@@ -1260,7 +1351,7 @@ function openInCanvas() {
                         <button v-if="branches.length === 100" type="button" class="workspace-button min-h-7 px-2.5 text-xs" @click="branchPage++; loadBranches()">{{ t('ui.moreBranches') }}</button>
                     </div>
 
-                    <div v-if="!branches.length && tab !== 'settings'" class="p-6">
+                    <div v-if="!branches.length && (tab === 'files' || tab === 'commits')" class="p-6">
                         <div class="gf-card-elevated max-w-2xl space-y-2 p-5 text-xs text-[var(--gf-text-secondary)]">
                             <p class="text-sm font-semibold text-[var(--gf-text)]">{{ t('workspace.repository.gitAccessGuideTitle') }}</p>
                             <p>{{ t('workspace.repository.gitAccessGuideStep1') }}</p>
@@ -1269,6 +1360,14 @@ function openInCanvas() {
                                 {{ t('workspace.repository.tabSettings') }}
                             </button>
                         </div>
+                    </div>
+
+                    <div v-if="tab === 'assets'" class="pane-scroll flex-1 space-y-4 p-4">
+                        <RevisionAssets :key="currentId + revision" :project-id="currentId" :commit-sha="revision" />
+                        <details class="work-disclosure">
+                            <summary>{{ t('workspace.repository.manageVault') }}</summary>
+                            <ProjectAssetVaultView :key="currentId" embedded />
+                        </details>
                     </div>
 
                     <!-- Files Split View -->
@@ -1314,12 +1413,47 @@ function openInCanvas() {
                             </template>
 
                             <div class="flex-1 min-h-0">
-                                <div v-if="!blob && !blobLoading && !blobError" class="flex h-full flex-col items-center justify-center rounded-lg border border-dashed border-[var(--gf-border-strong)] bg-[var(--gf-canvas)] p-8 text-center">
+                                <div v-if="!blob && !blobLoading && !blobError && dirReadme" class="pane-scroll h-full overflow-y-auto rounded-lg border border-[var(--gf-border)] bg-[var(--gf-surface)] p-5">
+                                    <div class="mb-3 flex items-center justify-between gap-2 border-b border-[var(--gf-border)] pb-2.5">
+                                        <span class="flex items-center gap-1.5 font-mono text-xs font-semibold text-[var(--gf-text)]">
+                                            <i class="bi bi-file-earmark-richtext text-[var(--gf-brand)]" aria-hidden="true" />
+                                            {{ dirReadme.path }}
+                                        </span>
+                                        <span class="font-mono text-[11px] text-[var(--gf-text-muted)]">{{ dirReadme.commitSha.slice(0, 8) }}</span>
+                                    </div>
+                                    <MarkdownRenderer :content="dirReadme.content" />
+                                </div>
+                                <div v-else-if="!blob && !blobLoading && !blobError" class="flex h-full flex-col items-center justify-center rounded-lg border border-dashed border-[var(--gf-border-strong)] bg-[var(--gf-canvas)] p-8 text-center">
                                     <i class="bi bi-file-earmark-code text-2xl text-[var(--gf-brand)]" aria-hidden="true" />
                                     <p class="mt-3 max-w-sm text-xs text-[var(--gf-text-secondary)]">{{ t('workspace.repository.emptyFilePrompt') }}</p>
                                 </div>
-                                <div v-else class="h-full overflow-hidden rounded-lg border border-[var(--gf-border)]">
+                                <div v-else class="flex h-full flex-col overflow-hidden rounded-lg border border-[var(--gf-border)]">
+                                    <div v-if="isBlobMarkdown && !blobLoading" class="flex shrink-0 items-center justify-between border-b border-[var(--gf-border)] bg-[var(--gf-canvas)] px-3 py-1.5 text-xs">
+                                        <span class="font-mono font-medium text-[var(--gf-text)]">{{ blob?.path }}</span>
+                                        <div class="flex rounded-md border border-[var(--gf-border)] bg-[var(--gf-surface)] p-0.5">
+                                            <button
+                                                type="button"
+                                                class="rounded px-2 py-0.5 text-[11px] font-medium"
+                                                :class="markdownViewMode === 'rendered' ? 'bg-[var(--gf-brand)] text-white' : 'text-[var(--gf-text-secondary)]'"
+                                                @click="markdownViewMode = 'rendered'"
+                                            >
+                                                {{ t('workspace.profile.readme.renderedTab') }}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="rounded px-2 py-0.5 text-[11px] font-medium"
+                                                :class="markdownViewMode === 'source' ? 'bg-[var(--gf-brand)] text-white' : 'text-[var(--gf-text-secondary)]'"
+                                                @click="markdownViewMode = 'source'"
+                                            >
+                                                {{ t('workspace.profile.readme.sourceTab') }}
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <div v-if="isBlobMarkdown && markdownViewMode === 'rendered' && !blobLoading" class="pane-scroll flex-1 overflow-y-auto bg-[var(--gf-surface)] p-5">
+                                        <MarkdownRenderer :content="blob?.content" />
+                                    </div>
                                     <StudioCodeViewer
+                                        v-else
                                         :file-path="blob?.path ?? ''"
                                         :content="blob?.content ?? null"
                                         :commit-sha="blob?.commitSha ?? revision"
@@ -1346,7 +1480,14 @@ function openInCanvas() {
                                     <p class="whitespace-pre-wrap break-words text-sm font-medium text-[var(--gf-text)]">{{ commit.message }}</p>
                                     <div class="mt-1.5 flex flex-wrap items-center gap-2 font-mono text-xs text-[var(--gf-text-muted)]">
                                         <GfBadge tone="brand">{{ commit.shortSha }}</GfBadge>
-                                        <span>{{ commit.author }}</span>
+                                        <router-link
+                                            v-if="commit.authorUsername"
+                                            :to="{ name: 'userProfile', params: { username: commit.authorUsername } }"
+                                            class="font-semibold text-[var(--gf-brand)] hover:underline"
+                                        >
+                                            {{ commit.author }} (@{{ commit.authorUsername }})
+                                        </router-link>
+                                        <span v-else>{{ commit.author }}</span>
                                         <span>· {{ formatLocaleDate(commit.timestamp, true) }}</span>
                                     </div>
                                 </div>

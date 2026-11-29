@@ -19,7 +19,11 @@ import type {
     UpdateOrganizationMemberInput,
 } from './workspace.models';
 
+export interface IncomingInvitation { id: string; organizationId: string; organizationName: string; role: string; expiresAt: string }
+
 export const organizationsApi = {
+    incoming: (page = 1, pageSize = 20) => baseApi.get<PageResponse<IncomingInvitation>>('/organization-invitations/incoming', { params: { page, pageSize } }),
+    acceptIncoming: (organizationId: string, invitationId: string) => baseApi.post<ApiResponse<OrganizationInvitationAcceptance>>(`/organization-invitations/incoming/${encodeURIComponent(organizationId)}/${encodeURIComponent(invitationId)}/accept`, {}),
     list: (page = 1, status?: string) =>
         baseApi.get<PageResponse<Organization>>('/organizations', {
             params: { page, pageSize: 20, ...(status ? { status } : {}) },

@@ -230,7 +230,10 @@ test.describe('GodForge Studio Live End-to-End Acceptance (M1–M10, Interactive
 
     // 5. Repository Browser (real Forgejo 15 branches, tree, StudioCodeViewer with tabs)
     await page.goto(`${projectBaseUrl}/repository`);
-    await expect(page.getByText('Hosted Git')).toBeVisible({ timeout: 15_000 });
+    // The connected-repository toolbar labels an internally hosted repository as
+    // "Private repository" (EN). Assert on the badge that is actually rendered
+    // instead of a stale copy of the previous heading wording.
+    await expect(page.getByRole('heading', { name: 'Private repository' })).toBeVisible({ timeout: 15_000 });
     const projectGodotBtn = page.getByRole('button', { name: /project\.godot/i });
     await expect(projectGodotBtn).toBeVisible({ timeout: 15_000 });
     await projectGodotBtn.click();
@@ -340,7 +343,14 @@ test.describe('GodForge Studio Live End-to-End Acceptance (M1–M10, Interactive
     // 13. Technical Reports (Async Worker): verify PDF (%PDF-1.4 + Page 1 of), JSON (provenance), AND CSV headers!
     await page.goto(`${projectBaseUrl}/reports`);
     await expect(page.getByRole('heading', { name: /Technical Reports/i })).toBeVisible({ timeout: 15_000 });
-    const pdfBtn = page.getByRole('button', { name: 'Download PDF' }).first();
+    // Reports are rendered in the locale they were generated for. The report list can
+    // therefore contain a Vietnamese PDF whose footer reads "Trang 1 / N" instead of
+    // "Page 1 of N". Scope the PDF assertion to the English (en-US) report so the
+    // check verifies the intended document instead of whichever one happens to be
+    // listed first.
+    const englishPdfRow = page.locator('article').filter({ hasText: 'English (en-US)' }).filter({ hasText: 'PDF' }).first();
+    await expect(englishPdfRow).toBeVisible({ timeout: 15_000 });
+    const pdfBtn = englishPdfRow.getByRole('button', { name: 'Download PDF' });
     const jsonBtn = page.getByRole('button', { name: 'Download JSON' }).first();
     const csvBtn = page.getByRole('button', { name: 'Download CSV' }).first();
     await expect(pdfBtn).toBeVisible({ timeout: 15_000 });

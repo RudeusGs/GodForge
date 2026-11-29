@@ -44,6 +44,7 @@ Settings extension: own-session actor binding, required typed properties, unknow
 | T-18 | Malicious asset upload | High | MIME/magic validation, size limits, malware scan, no execution, private bucket | Unknown malware not detected. |
 | T-19 | Backup exposure | Critical | Encryption, restricted access, tested retention and deletion | Backup operator compromise. |
 | T-20 | Audit log tampering | High | Append-only policy, hash chaining/immutable export, restricted admin access | Database administrator compromise. |
+| T-21 | Protected asset bytes re-entered into Git history | Critical | Server-side `pre-receive` guard inspecting the full pushed object range (`git rev-list --objects`), blob-only policy evaluation, per-path/extension policy, manifest consistency validation, whole-push rejection (ADR 0014) | Guarantee covers only repositories whose hooks GodForge provisions; external Git hosts remain degraded. |
 
 ## Abuse cases
 
@@ -51,12 +52,15 @@ Current M1 browser controls for `T-15`: access tokens stay in memory; a non-secr
 
 `T-16` describes the external reconciliation requirement, not a waiver of `FR-27.2`/`AC-FR-27.2-02`: durable provider reconciliation remains required before M2 hosted Git production completion. Passing local tenancy tests does not prove external repository access is revoked.
 
+`T-21` is enforced server-side by the managed `pre-receive.d` guard (ADR 0014) on GodForge-provisioned hosted repositories. The guard inspects the full pushed object range, so an intermediate commit that adds a protected blob and a later commit that deletes it is still rejected, and a newly created branch or tag is evaluated rather than skipped. Only blob objects are evaluated against the path policy, so a rejection names the offending file rather than its containing directory. Rejection is whole-push: no objects are stored. Client-side `.gitignore` rules and the `godforge` CLI are usability aids, never the enforcement point. A repository whose Git hosting GodForge does not provision has no equivalent server-side gate and must be treated as degraded. The gate is installed and read back before protection may be enabled: when the guard cannot be installed or verified, the API reports `PROTECTED_ASSET_GUARD_UNAVAILABLE` and refuses the request instead of advertising an unenforced guarantee.
+
 - User creates many projects/jobs to exhaust queue and storage.
 - User links a remote that redirects to internal metadata service.
 - Repository includes `.env`, private key, huge binary, recursive symlink or crafted filenames.
 - Source contains instructions telling Gemini to reveal secrets or ignore policy.
 - Removed member reuses stale Forgejo access or signed asset URL.
 - Duplicate webhook creates repeated analysis and cost.
+- Developer bypasses the Asset Vault CLI and pushes raw protected asset bytes over HTTPS or SSH, including an intermediate commit that is later deleted in the same push.
 
 ## Security review trigger
 

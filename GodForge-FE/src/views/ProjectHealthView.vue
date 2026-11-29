@@ -2,6 +2,9 @@
 import { i18n as messageCatalog } from '@/i18n';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { useProjectPermissions } from '@/features/workspace/useProjectPermissions';
+import { resolveUserFacingError } from '@/i18n/errors';
+import { workspaceError } from '@/features/workspace/workspaceState';
 import { intelligenceApi, type HealthFindingItem, type RevisionHealth } from '@/api/intelligence.api';
 import { repositoryApi } from '@/api/repository/repository.api';
 import { useProjectIntelligenceContext } from '@/features/intelligence/useProjectContext';
@@ -15,8 +18,11 @@ import GfBadge from '@/components/ui/GfBadge.vue';
 import GfEmptyState from '@/components/ui/GfEmptyState.vue';
 
 const { t, locale } = useI18n();
-const { org, project, revisions, selectedCommit, loading, error, loadContext } = useProjectIntelligenceContext();
+const { org, project, revisions, selectedCommit, loading, error, loadContext, realtimeVersion } = useProjectIntelligenceContext();
 
+const { canSuppressFindings } = useProjectPermissions({ role: () => project.value?.currentUserRole, mutable: () => org.value?.status === 'active' && project.value?.status === 'active' });
+const healthError = ref('');
+let healthGen = 0;
 const health = ref<RevisionHealth | null>(null);
 const healthLoading = ref(false);
 const severityFilter = ref('all');
@@ -57,15 +63,21 @@ async function openFindingSource(rawPath: string) {
 }
 
 async function loadHealth(sha: string) {
-    if (!project.value || !sha) { health.value = null; return; }
-    healthLoading.value = true;
+    const gen = ++healthGen;
+    sourceGen++;
+    healthError.value = '';
+    health.value = null;
     sourcePath.value = '';
+    suppressTarget.value = null;
+    if (!project.value || !sha) { healthLoading.value = false; return; }
+    healthLoading.value = true;
     try {
-        health.value = (await intelligenceApi.getHealth(project.value.id, sha)).data;
-    } catch {
-        health.value = null;
+        const result = (await intelligenceApi.getHealth(project.value.id, sha)).data;
+        if (gen === healthGen) health.value = result;
+    } catch (cause) {
+        if (gen === healthGen && resolveUserFacingError(cause).code !== 'HEALTH_REPORT_NOT_FOUND') healthError.value = workspaceError(cause);
     } finally {
-        healthLoading.value = false;
+        if (gen === healthGen) healthLoading.value = false;
     }
 }
 
@@ -82,7 +94,7 @@ const filteredFindings = computed(() => {
 });
 
 async function confirmSuppress() {
-    if (!project.value || !suppressTarget.value || !suppressReason.value.trim()) return;
+    if (!project.value || !canSuppressFindings.value || !suppressTarget.value || !suppressReason.value.trim()) return;
     try {
         await intelligenceApi.suppressFinding(project.value.id, suppressTarget.value.stableFindingKey, {
             ruleCode: suppressTarget.value.ruleCode,
@@ -103,7 +115,7 @@ async function init() {
     await loadContext();
 }
 
-watch(selectedCommit, (sha) => { if (sha) void loadHealth(sha); });
+watch([selectedCommit, realtimeVersion], ([sha]) => { if (sha) void loadHealth(sha); });
 onMounted(() => { void init(); });
 </script>
 
@@ -120,42 +132,76 @@ onMounted(() => { void init(); });
                 </select>
             </div>
 
-            <GfEmptyState v-if="!healthLoading && !health" :title="t('intelligence.health.emptyTitle')" :description="t('intelligence.health.emptyDesc')" icon="bi-heart-pulse" />
+            <div v-if="healthLoading" role="status" class="workspace-panel">{{ t('common.shell.loading') }}</div>
+            <div v-else-if="healthError" role="alert" class="workspace-panel text-[var(--gf-danger)]">{{ healthError }} <button class="workspace-button" @click="loadHealth(selectedCommit)">{{ t('common.actions.retry') }}</button></div>
+            <GfEmptyState v-else-if="!health" :title="t('intelligence.health.emptyTitle')" :description="t('intelligence.health.emptyDesc')" icon="bi-heart-pulse" />
 
-            <div v-else-if="health" class="space-y-5">
-                <!-- Overall + 5 Category Scores -->
-                <div class="health-metrics">
-                    <div class="flex flex-wrap items-center gap-x-3 border-b border-[var(--gf-border)] py-2">
-                        <p class="text-[11px] font-semibold uppercase tracking-wider text-[var(--gf-text-muted)]">{{ t('intelligence.health.overallScore') }}</p>
-                        <p class="font-mono text-2xl font-bold" :class="health.overallScore >= 85 ? 'text-[var(--gf-success)]' : health.overallScore >= 65 ? 'text-[var(--gf-warning)]' : 'text-[var(--gf-danger)]'">
-                            {{ health.overallScore }}
-                        </p>
-                        <div class="mt-2 flex flex-wrap justify-center gap-1">
-                            <GfBadge :tone="health.executionMode === 'incremental' ? 'success' : 'brand'">{{ formatStatusLabel(health.executionMode) }}</GfBadge>
-                            <GfBadge tone="neutral">v{{ health.ruleSetVersion }}</GfBadge>
+            <div v-else-if="health" class="space-y-4">
+                <!-- Compact summary strip: one score, the severity breakdown, revision and analysis state. -->
+                <section class="health-summary" :aria-label="t('intelligence.health.overallScore')">
+                    <div class="health-summary-score">
+                        <span class="health-summary-label">{{ t('intelligence.health.overallScore') }}</span>
+                        <span
+                            class="health-summary-value font-mono"
+                            :class="health.overallScore >= 85 ? 'text-[var(--gf-success)]' : health.overallScore >= 65 ? 'text-[var(--gf-warning)]' : 'text-[var(--gf-danger)]'"
+                        >{{ health.overallScore }}</span>
+                        <span class="health-summary-unit">/ 100</span>
+                    </div>
+
+                    <dl class="health-summary-counts">
+                        <div class="health-summary-count">
+                            <dt><i class="bi bi-octagon-fill text-[var(--gf-danger)]" aria-hidden="true" /> {{ t('ui.severity') }} · {{ t('ui.critical') }}</dt>
+                            <dd class="font-mono">{{ health.criticalCount }}</dd>
                         </div>
-                        <p v-if="health.reparsedFileCount != null" class="mt-1.5 font-mono text-[10px] text-[var(--gf-text-muted)]">
+                        <div class="health-summary-count">
+                            <dt><i class="bi bi-triangle-fill text-[var(--gf-warning)]" aria-hidden="true" /> {{ t('ui.severity') }} · {{ t('ui.warning') }}</dt>
+                            <dd class="font-mono">{{ health.warningCount }}</dd>
+                        </div>
+                        <div class="health-summary-count">
+                            <dt><i class="bi bi-info-circle-fill text-[var(--gf-text-muted)]" aria-hidden="true" /> {{ t('ui.severity') }} · {{ t('ui.info') }}</dt>
+                            <dd class="font-mono">{{ health.infoCount }}</dd>
+                        </div>
+                    </dl>
+
+                    <div class="health-summary-meta">
+                        <span class="health-summary-meta-label">{{ t('intelligence.health.analysisStatus') }}</span>
+                        <GfBadge :tone="health.executionMode === 'incremental' ? 'success' : 'brand'">{{ formatStatusLabel(health.executionMode) }}</GfBadge>
+                        <GfBadge tone="neutral">v{{ health.ruleSetVersion }}</GfBadge>
+                        <span v-if="health.reparsedFileCount != null" class="font-mono text-[10px] text-[var(--gf-text-muted)]">
                             {{ health.reparsedFileCount }} {{ $t('ui.parsed') }} {{ health.reusedFileCount ?? 0 }} {{ $t('ui.reused') }}<template v-if="health.parseDurationMs != null"> · {{ health.parseDurationMs }}ms</template>
-                        </p>
+                        </span>
                     </div>
-                    <div
-                        v-for="cat in [
-                            { label: t('workspace.project.catStructure'), value: health.structureScore },
-                            { label: t('workspace.project.catDependency'), value: health.dependencyScore },
-                            { label: t('workspace.project.catAssetHygiene'), value: health.assetScore },
-                            { label: t('workspace.project.catSecurity'), value: health.securityScore },
-                            { label: t('workspace.project.catMaintainability'), value: health.maintainabilityScore },
-                        ]"
-                        :key="cat.label"
-                        class="min-w-0 py-2"
-                    >
-                        <p class="text-xs font-medium text-[var(--gf-text-secondary)]">{{ cat.label }}</p>
-                        <p class="mt-2 font-mono text-2xl font-bold text-[var(--gf-text)]">{{ cat.value }}</p>
-                        <div class="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-[var(--gf-surface-secondary)]">
-                            <div class="h-full rounded-full" :style="{ width: `${cat.value}%`, backgroundColor: cat.value >= 85 ? 'var(--gf-success)' : cat.value >= 65 ? 'var(--gf-warning)' : 'var(--gf-danger)' }" />
+                </section>
+
+                <!-- Category scores: compact inline meters, not cards. -->
+                <section class="health-categories" :aria-label="t('intelligence.health.categoryScores')">
+                    <p class="health-categories-heading">{{ t('intelligence.health.categoryScores') }}</p>
+                    <div class="health-categories-grid">
+                        <div
+                            v-for="cat in [
+                                { label: t('workspace.project.catStructure'), value: health.structureScore },
+                                { label: t('workspace.project.catDependency'), value: health.dependencyScore },
+                                { label: t('workspace.project.catAssetHygiene'), value: health.assetScore },
+                                { label: t('workspace.project.catSecurity'), value: health.securityScore },
+                                { label: t('workspace.project.catMaintainability'), value: health.maintainabilityScore },
+                            ]"
+                            :key="cat.label"
+                            class="health-category"
+                        >
+                            <span class="health-category-label">{{ cat.label }}</span>
+                            <span class="health-category-value font-mono">{{ cat.value }}</span>
+                            <span class="health-category-track" role="presentation">
+                                <span
+                                    class="health-category-fill"
+                                    :style="{
+                                        width: `${Math.max(0, Math.min(100, cat.value))}%`,
+                                        backgroundColor: cat.value >= 85 ? 'var(--gf-success)' : cat.value >= 65 ? 'var(--gf-warning)' : 'var(--gf-danger)',
+                                    }"
+                                />
+                            </span>
                         </div>
                     </div>
-                </div>
+                </section>
 
                 <!-- Inline Source Preview Drawer when a finding's file is opened -->
                 <section v-if="sourcePath" class="overflow-hidden rounded-lg border border-[var(--gf-border-strong)] bg-[var(--gf-surface)]">
@@ -201,12 +247,13 @@ onMounted(() => { void init(); });
 
                     <p v-if="suppressFeedback" role="status" class="mt-3 text-xs text-[var(--gf-brand)]">{{ suppressFeedback }}</p>
 
-                    <div class="mt-4 overflow-x-auto">
-                        <table class="w-full text-left text-sm">
+                    <div class="mt-4 min-w-0">
+                        <table class="health-findings-table w-full table-fixed text-left text-sm">
+                            <colgroup><col style="width:11%"/><col style="width:30%"/><col style="width:22%"/><col style="width:29%"/><col style="width:8%"/></colgroup>
                             <thead class="border-b border-[var(--gf-border)] text-[11px] uppercase text-[var(--gf-text-muted)]">
                                 <tr>
                                     <th class="pb-2 pr-3">{{ $t('ui.severity') }}</th>
-                                    <th class="pb-2 pr-3">{{ $t('ui.rule') }}</th>
+                                    <th class="pb-2 pr-3">{{ $t('intelligence.health.issueColumn') }}</th>
                                     <th class="pb-2 pr-3">{{ $t('ui.location') }}</th>
                                     <th class="pb-2 pr-3">{{ $t('ui.findingAndRecommendation') }}</th>
                                     <th class="pb-2">{{ $t('ui.actions') }}</th>
@@ -214,35 +261,41 @@ onMounted(() => { void init(); });
                             </thead>
                             <tbody class="divide-y divide-[var(--gf-border)]">
                                 <tr v-for="f in filteredFindings" :key="f.id" :class="f.isSuppressed ? 'opacity-55' : ''">
-                                    <td class="py-3 pr-3 align-top">
+                                    <td :data-label="$t('ui.severity')" class="py-3 pr-3 align-top">
                                         <GfBadge :tone="f.severity === 'critical' ? 'danger' : f.severity === 'warning' ? 'warning' : 'neutral'">{{ formatSeverityLabel(f.severity) }}</GfBadge>
                                     </td>
-                                    <td class="py-3 pr-3 align-top font-mono text-xs">
-                                        {{ f.ruleCode }}
-                                        <div class="mt-0.5 font-sans text-[11px] font-medium text-[var(--gf-text-secondary)]">
+                                    <td :data-label="$t('intelligence.health.issueColumn')" class="py-3 pr-3 align-top">
+                                        <!-- Natural localized issue name is the primary text; the technical rule code is secondary. -->
+                                        <p class="text-[13px] font-semibold leading-snug text-[var(--gf-text)]">
                                             {{ localizeDeterministicFinding(f, locale as AppLocale).ruleName }}
-                                        </div>
-                                        <div class="mt-0.5 font-sans text-[11px] text-[var(--gf-text-muted)]">
+                                        </p>
+                                        <p class="mt-0.5 font-mono text-[11px] text-[var(--gf-text-muted)]" :title="f.ruleCode">
+                                            {{ f.ruleCode }}
+                                        </p>
+                                        <p class="mt-0.5 text-[11px] text-[var(--gf-text-secondary)]">
                                             {{ localizeDeterministicFinding(f, locale as AppLocale).categoryLabel }}
-                                        </div>
+                                        </p>
                                     </td>
-                                    <td class="py-3 pr-3 align-top font-mono text-xs text-[var(--gf-text-secondary)]">
+                                    <td :data-label="$t('ui.location')" class="py-3 pr-3 align-top font-mono text-xs text-[var(--gf-text-secondary)]">
                                         <button
                                             v-if="f.filePath && isTextSourcePath(normalizeRepoPath(f.filePath))"
                                             type="button"
-                                            class="text-left text-[var(--gf-brand)] hover:underline"
+                                            class="health-path-link text-left text-[var(--gf-brand)] hover:underline"
+                                            :title="f.filePath"
                                             @click="openFindingSource(f.filePath!)"
                                         >
                                             {{ f.filePath }}
                                         </button>
-                                        <span v-else>{{ f.filePath || $t('ui.project') }}</span>
-                                        <div v-if="f.nodePath" class="text-[11px] text-[var(--gf-text-muted)]">{{ f.nodePath }}</div>
+                                        <span v-else :title="f.filePath || undefined">{{ f.filePath || $t('ui.project') }}</span>
+                                        <div v-if="f.nodePath" class="truncate text-[11px] text-[var(--gf-text-muted)]" :title="f.nodePath">{{ f.nodePath }}</div>
                                     </td>
-                                    <td class="py-3 pr-3 align-top text-xs">
+                                    <td :data-label="$t('ui.findingAndRecommendation')" class="py-3 pr-3 align-top text-xs">
                                         <p class="font-medium text-[var(--gf-text)]">{{ localizeDeterministicFinding(f, locale as AppLocale).message }}</p>
-                                        <p v-if="localizeDeterministicFinding(f, locale as AppLocale).recommendation" class="mt-1 text-[var(--gf-text-secondary)]">{{ localizeDeterministicFinding(f, locale as AppLocale).recommendation }}</p>
+                                        <p v-if="localizeDeterministicFinding(f, locale as AppLocale).recommendation" class="mt-1 text-[var(--gf-text-secondary)]">
+                                            {{ localizeDeterministicFinding(f, locale as AppLocale).recommendation }}
+                                        </p>
                                     </td>
-                                    <td class="py-3 align-top">
+                                    <td :data-label="$t('ui.actions')" class="py-3 align-top">
                                         <div class="flex flex-wrap gap-1.5">
                                             <button
                                                 v-if="f.filePath && isTextSourcePath(normalizeRepoPath(f.filePath))"
@@ -252,10 +305,10 @@ onMounted(() => { void init(); });
                                             >
                                                 {{ t('intelligence.health.openSource') }}
                                             </button>
-                                            <button v-if="!f.isSuppressed" type="button" class="workspace-button min-h-7 px-2 py-1 text-[11px]" @click="suppressTarget = f">
+                                            <button v-if="!f.isSuppressed && canSuppressFindings" type="button" class="workspace-button min-h-7 px-2 py-1 text-[11px]" @click="suppressTarget = f">
                                                 {{ t('intelligence.health.suppressBtn') }}
                                             </button>
-                                            <GfBadge v-else tone="neutral">{{ $t('ui.suppressed') }}</GfBadge>
+                                            <GfBadge v-else-if="f.isSuppressed" tone="neutral">{{ $t('ui.suppressed') }}</GfBadge>
                                         </div>
                                     </td>
                                 </tr>
@@ -283,5 +336,75 @@ onMounted(() => { void init(); });
 </template>
 
 <style scoped>
-.health-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:0 18px}.health-metrics>:first-child{grid-column:1/-1}
+.health-findings-table td, .health-findings-table th { overflow-wrap:anywhere; min-width:0; }
+.health-findings-table td button { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
+.health-path-link { display:block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+/* Compact summary strip — no cards, one horizontal band. */
+.health-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+  padding: 10px 14px;
+  border: 1px solid var(--gf-border);
+  border-radius: var(--gf-radius-md);
+  background: var(--gf-surface);
+}
+
+.health-summary-score { display:flex; align-items:baseline; gap:6px; flex:none; }
+.health-summary-label {
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--gf-text-muted);
+}
+.health-summary-value { font-size: 26px; font-weight: 700; line-height: 1; }
+.health-summary-unit { font-size: 11px; color: var(--gf-text-muted); }
+
+.health-summary-counts { display:flex; flex-wrap:wrap; gap:4px 16px; margin:0; }
+.health-summary-count { display:flex; align-items:center; gap:6px; }
+.health-summary-count dt { display:flex; align-items:center; gap:5px; font-size: 11px; color: var(--gf-text-secondary); }
+.health-summary-count dd { margin:0; font-size: 13px; font-weight: 700; color: var(--gf-text); }
+.health-summary-count dt i { font-size: 8px; }
+
+.health-summary-meta { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-left:auto; }
+.health-summary-meta-label {
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--gf-text-muted);
+}
+
+/* Category scores: inline meters on a shared baseline. */
+.health-categories { padding: 0 2px; }
+.health-categories-heading {
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--gf-text-muted);
+  margin-bottom: 6px;
+}
+.health-categories-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px 18px;
+}
+.health-category { display:grid; grid-template-columns: 1fr auto; gap:2px 8px; min-width:0; }
+.health-category-label { font-size: 11px; color: var(--gf-text-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.health-category-value { font-size: 12px; font-weight: 700; color: var(--gf-text); }
+.health-category-track { grid-column: 1 / -1; height: 3px; border-radius: 999px; background: var(--gf-surface-secondary); overflow:hidden; }
+.health-category-fill { display:block; height: 100%; border-radius: 999px; }
+
+@media (max-width: 1100px) {
+.health-findings-table, .health-findings-table tbody, .health-findings-table tr, .health-findings-table td { display:block; width:100%; }
+.health-findings-table colgroup, .health-findings-table thead { display:none; }
+.health-findings-table tr { padding:10px 0; }
+.health-findings-table td { display:grid; grid-template-columns:minmax(80px,24%) minmax(0,1fr); gap:8px; padding:5px 0; }
+.health-findings-table td::before { content:attr(data-label); font: 600 11px/1.5 system-ui; color:var(--gf-text-muted); grid-row:1 / span 4; }
+.health-findings-table td > * { grid-column:2; }
+}
 </style>

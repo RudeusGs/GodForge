@@ -23,6 +23,38 @@ public sealed class OrganizationManagementHttpTests(PostgresPersistenceFixture f
     private static readonly DateTimeOffset Now = new(2026, 10, 29, 12, 0, 0, TimeSpan.Zero);
 
     [Fact]
+    public async Task IncomingInvitation_IsVisibleWithoutMembership_AndOnlyVerifiedRecipientCanAccept()
+    {
+        var seed = await SeedAsync();
+        using var factory = new PostgresWebApplicationFactory(fixture.ConnectionString);
+        using var owner = CreateClient(factory, seed.Users["owner"]);
+        using var recipient = CreateClient(factory, seed.Users["outsider"]);
+        using var wrong = CreateClient(factory, seed.Users["otherOrgMember"]);
+        using var created = await owner.PostAsJsonAsync($"/api/v1/organizations/{seed.OrganizationId}/invitations",
+            new { email = seed.Emails["outsider"], role = "organizationMember" });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        using var body = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var id = body.RootElement.GetProperty("data").GetProperty("id").GetGuid();
+        const string inbox = "/api/v1/organization-invitations/incoming";
+        using var before = JsonDocument.Parse(await recipient.GetStringAsync(inbox));
+        var item = Assert.Single(before.RootElement.GetProperty("data").EnumerateArray());
+        Assert.Equal(id, item.GetProperty("id").GetGuid());
+        Assert.False(item.TryGetProperty("token", out _));
+        Assert.False(item.TryGetProperty("tokenHash", out _));
+        using var foreign = JsonDocument.Parse(await wrong.GetStringAsync(inbox));
+        Assert.Empty(foreign.RootElement.GetProperty("data").EnumerateArray());
+        var accept = $"{inbox}/{seed.OrganizationId}/{id}/accept";
+        using var denied = await wrong.PostAsync(accept, null);
+        Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+        using var accepted = await recipient.PostAsync(accept, null);
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        using var after = JsonDocument.Parse(await recipient.GetStringAsync(inbox));
+        Assert.Empty(after.RootElement.GetProperty("data").EnumerateArray());
+        using var reused = await recipient.PostAsync(accept, null);
+        Assert.Equal(HttpStatusCode.Unauthorized, reused.StatusCode);
+    }
+
+    [Fact]
     public async Task ListMembers_SupportsPaginationSearchRoleAndStatusFilters_ForAllActiveOrganizationRoles()
     {
         var seed = await SeedAsync();

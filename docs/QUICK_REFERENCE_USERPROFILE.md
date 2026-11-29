@@ -144,7 +144,7 @@ docs/
 
 ### Apply Migration
 ```bash
-cd d:\Project\GodForge\GodForge-BE
+cd GodForge-BE
 dotnet ef database update AddUserProfileAndContributionSystem -p src/GodForge.Infrastructure -s src/GodForge.Api
 ```
 
@@ -257,7 +257,7 @@ Repository (1) → (*) Contribution (via repository_id)
 
 ### Backend Build
 ```bash
-cd d:\Project\GodForge\GodForge-BE
+cd GodForge-BE
 dotnet build
 ```
 

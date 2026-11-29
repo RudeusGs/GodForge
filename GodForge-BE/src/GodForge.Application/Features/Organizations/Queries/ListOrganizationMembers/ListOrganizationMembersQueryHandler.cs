@@ -3,6 +3,7 @@ using GodForge.Application.Common.Models;
 using GodForge.Application.Common.Security;
 using GodForge.Application.Common.Text;
 using GodForge.Application.Features.Organizations.DTOs;
+using GodForge.Application.Features.Profiles;
 using GodForge.Domain.Enums;
 using MediatR;
 
@@ -11,13 +12,16 @@ namespace GodForge.Application.Features.Organizations.Queries.ListOrganizationMe
 public sealed class ListOrganizationMembersQueryHandler : OrganizationQueryHandlerBase, IRequestHandler<ListOrganizationMembersQuery, Result<PagedResult<OrganizationMemberDto>>>
 {
     private readonly IUserRepository _users;
+    private readonly IProfileUsernameLookup? _usernames;
 
     public ListOrganizationMembersQueryHandler(
         IOrganizationRepository organizations,
         IOrganizationMemberRepository members,
-        IUserRepository users) : base(organizations, members)
+        IUserRepository users,
+        IProfileUsernameLookup? usernames = null) : base(organizations, members)
     {
         _users = users;
+        _usernames = usernames;
     }
 
     public async Task<Result<PagedResult<OrganizationMemberDto>>> Handle(ListOrganizationMembersQuery request, CancellationToken cancellationToken)
@@ -47,10 +51,13 @@ public sealed class ListOrganizationMembersQueryHandler : OrganizationQueryHandl
         var userIds = memberships.Items.Select(m => m.UserId).ToArray();
         var users = await _users.GetByIdsAsync(userIds, cancellationToken);
         var userById = users.ToDictionary(u => u.Id);
+        var usernameMap = _usernames is not null
+            ? await _usernames.GetUsernamesByUserIdsAsync(userIds, cancellationToken)
+            : new Dictionary<Guid, string>();
 
         var items = memberships.Items
             .Where(m => userById.ContainsKey(m.UserId))
-            .Select(m => OrganizationMemberDto.From(m, userById[m.UserId]))
+            .Select(m => OrganizationMemberDto.From(m, userById[m.UserId], usernameMap.GetValueOrDefault(m.UserId)))
             .ToList();
 
         return new PagedResult<OrganizationMemberDto>(items, memberships.Page, memberships.PageSize, memberships.TotalItems);

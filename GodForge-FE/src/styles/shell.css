@@ -317,18 +317,47 @@
 
 .rail-group + .rail-group,
 .scope-back + .rail-group {
-    margin-top: 14px;
+    margin-top: 10px;
     border-top: 1px solid var(--gf-border);
-    padding-top: 12px;
+    padding-top: 10px;
 }
 
-.rail-group h2 {
-    padding: 0 10px 6px;
+.rail-group-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    padding: 3px 10px 5px;
     font-size: 0.675rem;
     color: var(--gf-text-muted);
     font-weight: 650;
     letter-spacing: 0.08em;
     text-transform: uppercase;
+    background: none;
+    border: 0;
+    cursor: pointer;
+    text-align: left;
+    transition: color 0.14s ease;
+}
+
+.rail-group-toggle:hover {
+    color: var(--gf-text-secondary);
+}
+
+.rail-group-caret {
+    font-size: 0.6rem;
+    transition: transform 0.16s ease;
+}
+
+.rail-group-caret.collapsed {
+    transform: rotate(-90deg);
+}
+
+.rail-group-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
 }
 
 .rail-link {
@@ -336,7 +365,7 @@
     display: flex;
     align-items: center;
     gap: 0.6rem;
-    padding: 7px 10px;
+    padding: 6px 10px;
     border-radius: var(--gf-radius-md);
     color: var(--gf-text-secondary);
     font-size: 0.8125rem;
@@ -345,7 +374,7 @@
     transition: background-color 0.14s ease, color 0.14s ease;
 }
 
-.rail-link + .rail-link {
+.rail-group-list li + li .rail-link {
     margin-top: 2px;
 }
 
@@ -398,9 +427,20 @@
     border-right: 0;
 }
 
-.rail-small .rail-group h2,
+.rail-small .rail-group-toggle span,
 .rail-small .rail-link span,
 .rail-small .scope-back span {
+    display: none;
+}
+
+.rail-small .rail-group-toggle {
+    justify-content: center;
+    padding: 4px 0 6px;
+    font-size: 0.6rem;
+    letter-spacing: 0.04em;
+}
+
+.rail-small .rail-group-caret {
     display: none;
 }
 
@@ -678,7 +718,14 @@
         justify-content: flex-start;
     }
 
-    .drawer-open .rail-group h2,
+    .drawer-open .rail-group-toggle {
+        justify-content: space-between;
+        padding: 3px 10px 5px;
+        font-size: 0.675rem;
+    }
+
+    .drawer-open .rail-group-toggle span,
+    .drawer-open .rail-group-caret,
     .drawer-open .rail-link span,
     .drawer-open .scope-back span {
         display: block;

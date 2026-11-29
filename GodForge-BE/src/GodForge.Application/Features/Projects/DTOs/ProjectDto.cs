@@ -54,9 +54,10 @@ public sealed record ProjectMemberDto(
     string Status,
     DateTimeOffset JoinedAt,
     long Version,
-    string AccountStatus = "active")
+    string AccountStatus = "active",
+    string? Username = null)
 {
-    public static ProjectMemberDto From(ProjectMember membership, User user) => new(
+    public static ProjectMemberDto From(ProjectMember membership, User user, string? username = null) => new(
         membership.UserId,
         user.Email,
         user.DisplayName,
@@ -64,7 +65,8 @@ public sealed record ProjectMemberDto(
         EnumText.ToCamelCase(membership.Status),
         membership.JoinedAt,
         membership.Version,
-        EnumText.ToCamelCase(user.Status));
+        EnumText.ToCamelCase(user.Status),
+        username);
 }
 
 public sealed record ProjectOwnershipTransferDto(ProjectMemberDto PreviousOwner, ProjectMemberDto NewOwner);

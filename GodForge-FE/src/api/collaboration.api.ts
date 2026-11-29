@@ -1,5 +1,6 @@
 import baseApi from './baseApi';
 import type { ApiResponse } from './api.models';
+import type { PageResponse } from './workspace/workspace.models';
 import type { ProjectJobItem } from './jobs.api';
 
 export interface FindingWorkflowItem {
@@ -121,7 +122,7 @@ export interface ReportExportItem {
 
 export const collaborationApi = {
     listFindings(projectId: string, params?: { status?: string; severity?: string; assigneeId?: string; search?: string; page?: number; pageSize?: number }) {
-        return baseApi.get<ApiResponse<FindingWorkflowItem[]>>(`/projects/${projectId}/findings`, { params });
+        return baseApi.get<PageResponse<FindingWorkflowItem>>(`/projects/${projectId}/findings`, { params });
     },
     getFinding(projectId: string, findingKey: string) {
         return baseApi.get<ApiResponse<FindingDetail>>(`/projects/${projectId}/findings/${encodeURIComponent(findingKey)}`);
@@ -136,7 +137,7 @@ export const collaborationApi = {
         return baseApi.post<ApiResponse<FindingCommentItem>>(`/projects/${projectId}/findings/${encodeURIComponent(findingKey)}/comments`, { content });
     },
     listNotifications(params?: { unreadOnly?: boolean; page?: number; pageSize?: number }) {
-        return baseApi.get<ApiResponse<NotificationItem[]>>('/notifications', { params });
+        return baseApi.get<PageResponse<NotificationItem>>('/notifications', { params });
     },
     markNotificationRead(notificationId: string) {
         return baseApi.post(`/notifications/${notificationId}/read`, {});

@@ -19,6 +19,16 @@ public sealed class OrganizationInvitationsController : BaseApiController
         _currentUser = currentUser;
     }
 
+    [HttpGet("incoming")]
+    public async Task<IActionResult> Incoming([FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken cancellationToken = default)
+        => HandleResult(await _mediator.Send(new GodForge.Application.Features.Organizations.Queries.ListIncomingInvitations.ListIncomingInvitationsQuery(
+            RequireActorId(_currentUser), page, pageSize), cancellationToken));
+
+    [HttpPost("incoming/{organizationId:guid}/{invitationId:guid}/accept")]
+    public async Task<IActionResult> AcceptIncoming(Guid organizationId, Guid invitationId, CancellationToken cancellationToken)
+        => HandleResult(await _mediator.Send(new GodForge.Application.Features.Organizations.Commands.AcceptOrganizationInvitation.AcceptOrganizationInvitationCommand(
+            RequireActorId(_currentUser), string.Empty, organizationId, invitationId), cancellationToken));
+
     [HttpPost("accept")]
     public async Task<IActionResult> Accept([FromBody] AcceptOrganizationInvitationRequest request, CancellationToken cancellationToken)
     {

@@ -22,7 +22,7 @@ public sealed class ProfileReadme : BaseEntity
         if (userId == Guid.Empty)
             throw new ArgumentException("UserId cannot be empty.", nameof(userId));
         ArgumentException.ThrowIfNullOrWhiteSpace(markdownContent, nameof(markdownContent));
-        
+
         if (markdownContent.Length > MaxMarkdownLength)
             throw new ArgumentException(
                 $"Markdown content exceeds maximum length of {MaxMarkdownLength} characters.",
@@ -42,7 +42,7 @@ public sealed class ProfileReadme : BaseEntity
     public void Update(string markdownContent, DateTimeOffset now)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(markdownContent, nameof(markdownContent));
-        
+
         if (markdownContent.Length > MaxMarkdownLength)
             throw new ArgumentException(
                 $"Markdown content exceeds maximum length of {MaxMarkdownLength} characters.",

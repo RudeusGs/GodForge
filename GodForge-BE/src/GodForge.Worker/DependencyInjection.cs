@@ -24,6 +24,7 @@ public static class DependencyInjection
         services.AddScoped<WorkerDeliveryRecovery>();
         services.AddScoped<HostedRepositoryReconcileHandler>();
         services.AddScoped<RepositorySyncHandler>();
+        services.AddScoped<AutoAnalysisScheduler>();
         services.AddScoped<ReportExportWorkerHandler>();
         services.AddHostedService<GodForge.Infrastructure.HostedGit.HostedPermissionDriftService>();
         services.AddHostedService<WorkerHeartbeatService>();

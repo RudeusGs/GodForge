@@ -114,4 +114,132 @@ public sealed class GodotParserAndHealthEngineTests : IDisposable
         Assert.Single(cycles);
         Assert.Equal(3, cycles[0].Count);
     }
+
+    /// <summary>
+    /// A protected asset lives in the Asset Vault (MinIO), NOT in the Git working tree.
+    /// The committed `.godforge/assets.json` manifest declares which relative paths are
+    /// served by the protected store for this revision. Without manifest awareness, a
+    /// perfectly valid `res://` reference to a protected asset was falsely reported as
+    /// `GODOT_RESOURCE_MISSING`.
+    /// </summary>
+    [Fact]
+    public async Task ParseWorkspace_ProtectedAssetReferencedViaManifest_IsNotReportedMissing()
+    {
+        File.WriteAllText(Path.Combine(_tempRoot, "project.godot"), """
+            config_version=5
+            [application]
+            config/name="Manifest Aware"
+            run/main_scene="res://scenes/main.tscn"
+            """);
+        Directory.CreateDirectory(Path.Combine(_tempRoot, "scenes"));
+        Directory.CreateDirectory(Path.Combine(_tempRoot, ".godforge"));
+
+        // The binary asset itself is NOT in the working tree (it lives in the Vault).
+        File.WriteAllText(Path.Combine(_tempRoot, "scenes", "main.tscn"), """
+            [gd_scene load_steps=2 format=3]
+            [ext_resource type="Texture2D" path="res://art/hero/hero.png" id="1_tex"]
+            [node name="Main" type="Node2D"]
+            texture = ExtResource("1_tex")
+            """);
+
+        File.WriteAllText(Path.Combine(_tempRoot, ".godforge", "assets.json"), """
+            {
+              "schemaVersion": 1,
+              "repositoryId": "11111111-1111-1111-1111-111111111111",
+              "assets": [
+                { "path": "art/hero/hero.png", "assetId": "22222222-2222-2222-2222-222222222222", "versionNumber": 3 }
+              ]
+            }
+            """);
+
+        var result = await CreateParser().ParseWorkspaceAsync(_tempRoot);
+
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code == "GODOT_RESOURCE_MISSING");
+        Assert.DoesNotContain(result.Dependencies, d => d.IsMissing);
+    }
+
+    /// <summary>
+    /// A reference that is neither in the working tree nor declared in the manifest is a
+    /// genuine missing-resource defect and must still be reported.
+    /// </summary>
+    [Fact]
+    public async Task ParseWorkspace_ReferenceNeitherInTreeNorManifest_IsStillReportedMissing()
+    {
+        File.WriteAllText(Path.Combine(_tempRoot, "project.godot"), "config_version=5\n[application]\nconfig/name=\"Strict\"\n");
+        Directory.CreateDirectory(Path.Combine(_tempRoot, "scenes"));
+        Directory.CreateDirectory(Path.Combine(_tempRoot, ".godforge"));
+        File.WriteAllText(Path.Combine(_tempRoot, "scenes", "main.tscn"), """
+            [gd_scene load_steps=2 format=3]
+            [ext_resource type="Texture2D" path="res://art/undeclared.png" id="1_tex"]
+            [node name="Main" type="Node2D"]
+            texture = ExtResource("1_tex")
+            """);
+        File.WriteAllText(Path.Combine(_tempRoot, ".godforge", "assets.json"), """
+            {
+              "schemaVersion": 1,
+              "repositoryId": "11111111-1111-1111-1111-111111111111",
+              "assets": [
+                { "path": "art/hero/hero.png", "assetId": "22222222-2222-2222-2222-222222222222", "versionNumber": 3 }
+              ]
+            }
+            """);
+
+        var result = await CreateParser().ParseWorkspaceAsync(_tempRoot);
+
+        Assert.Contains(result.Diagnostics, d => d.Code == "GODOT_RESOURCE_MISSING");
+    }
+
+    /// <summary>
+    /// The manifest is auxiliary metadata. A malformed manifest must never fail the
+    /// analysis; it degrades to the workspace-only view and surfaces an explicit
+    /// diagnostic so the problem is visible.
+    /// </summary>
+    [Fact]
+    public async Task ParseWorkspace_MalformedManifest_DegradesGracefullyAndReportsDiagnostic()
+    {
+        File.WriteAllText(Path.Combine(_tempRoot, "project.godot"), "config_version=5\n[application]\nconfig/name=\"Degraded\"\n");
+        Directory.CreateDirectory(Path.Combine(_tempRoot, ".godforge"));
+        File.WriteAllText(Path.Combine(_tempRoot, ".godforge", "assets.json"), "{ this is not json ");
+
+        var result = await CreateParser().ParseWorkspaceAsync(_tempRoot);
+
+        Assert.Contains(result.Diagnostics, d => d.Code == "GODOT_ASSET_MANIFEST_INVALID");
+        // Analysis still completed: project metadata is intact and no crash occurred.
+        Assert.Equal("Degraded", result.ProjectName);
+    }
+
+    /// <summary>
+    /// The incremental parse path must resolve protected assets through the manifest too,
+    /// otherwise a stale `GODOT_RESOURCE_MISSING` would be re-introduced on every
+    /// incremental run.
+    /// </summary>
+    [Fact]
+    public async Task ParseIncremental_ProtectedAssetViaManifest_DoesNotReportMissing()
+    {
+        File.WriteAllText(Path.Combine(_tempRoot, "project.godot"), "config_version=5\n[application]\nconfig/name=\"Incremental\"\n");
+        Directory.CreateDirectory(Path.Combine(_tempRoot, "scenes"));
+        Directory.CreateDirectory(Path.Combine(_tempRoot, ".godforge"));
+        File.WriteAllText(Path.Combine(_tempRoot, "scenes", "main.tscn"), """
+            [gd_scene load_steps=2 format=3]
+            [ext_resource type="Texture2D" path="res://art/hero/hero.png" id="1_tex"]
+            [node name="Main" type="Node2D"]
+            texture = ExtResource("1_tex")
+            """);
+        File.WriteAllText(Path.Combine(_tempRoot, ".godforge", "assets.json"), """
+            {
+              "schemaVersion": 1,
+              "repositoryId": "11111111-1111-1111-1111-111111111111",
+              "assets": [
+                { "path": "art/hero/hero.png", "assetId": "22222222-2222-2222-2222-222222222222", "versionNumber": 3 }
+              ]
+            }
+            """);
+
+        var parser = CreateParser();
+        var first = await parser.ParseWorkspaceAsync(_tempRoot);
+        Assert.DoesNotContain(first.Diagnostics, d => d.Code == "GODOT_RESOURCE_MISSING");
+
+        var incremental = await parser.ParseIncrementalAsync(_tempRoot, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "scenes/main.tscn" }, first);
+        Assert.DoesNotContain(incremental.Result.Diagnostics, d => d.Code == "GODOT_RESOURCE_MISSING");
+    }
 }

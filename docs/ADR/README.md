@@ -27,6 +27,7 @@ ADRs capture decisions that constrain implementation. Accepted ADRs are mandator
 | 0011 | Multi-tenant organization/project security boundary | Accepted |
 | 0012 | Outbox and inbox for production message reliability | Accepted |
 | 0013 | No execution of untrusted Godot projects | Accepted |
+| 0014 | Server-side protected-asset push guard | Accepted |
 
 ## ADR template
 

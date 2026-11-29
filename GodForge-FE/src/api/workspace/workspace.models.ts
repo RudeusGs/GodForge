@@ -29,6 +29,7 @@ export interface OrganizationMember {
     joinedAt: string;
     version: number;
     accountStatus?: string;
+    username?: string | null;
 }
 
 export interface OrganizationInvitation {

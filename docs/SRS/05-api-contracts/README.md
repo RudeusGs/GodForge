@@ -10,3 +10,7 @@ M1 contracts:
 - `organizations.md`
 - `projects.md`
 - [settings.md](settings.md)
+
+Code Intelligence contracts:
+
+- [code-intelligence.md](code-intelligence.md)

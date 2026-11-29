@@ -2,6 +2,7 @@ using GodForge.Application.Common.Interfaces;
 using GodForge.Application.Common.Interfaces.Repositories;
 using GodForge.Application.Common.Models;
 using GodForge.Application.Features.Auth.DTOs;
+using GodForge.Application.Features.Profiles;
 using GodForge.Domain.Entities.Identity;
 using MediatR;
 
@@ -17,6 +18,7 @@ public sealed class RegisterCommandHandler : IRequestHandler<RegisterCommand, Re
     private readonly IClock _clock;
     private readonly IUnitOfWork _unitOfWork;
     private readonly IAutomaticGitIdentityEnqueuer? _gitIdentityEnqueuer;
+    private readonly IProfileRegistrationProvisioner? _profileProvisioner;
 
     public RegisterCommandHandler(
         IUserRepository users,
@@ -26,7 +28,8 @@ public sealed class RegisterCommandHandler : IRequestHandler<RegisterCommand, Re
         IAuditWriter auditWriter,
         IClock clock,
         IUnitOfWork unitOfWork,
-        IAutomaticGitIdentityEnqueuer? gitIdentityEnqueuer = null)
+        IAutomaticGitIdentityEnqueuer? gitIdentityEnqueuer = null,
+        IProfileRegistrationProvisioner? profileProvisioner = null)
     {
         _users = users;
         _challenges = challenges;
@@ -36,6 +39,7 @@ public sealed class RegisterCommandHandler : IRequestHandler<RegisterCommand, Re
         _clock = clock;
         _unitOfWork = unitOfWork;
         _gitIdentityEnqueuer = gitIdentityEnqueuer;
+        _profileProvisioner = profileProvisioner;
     }
 
     public async Task<Result<UserDto>> Handle(RegisterCommand request, CancellationToken cancellationToken)
@@ -77,6 +81,10 @@ public sealed class RegisterCommandHandler : IRequestHandler<RegisterCommand, Re
         user.MarkEmailVerified(now);
         challenge.Consume(now);
         await _users.AddAsync(user, cancellationToken);
+        if (_profileProvisioner is not null)
+        {
+            await _profileProvisioner.ProvisionForNewUserAsync(user.Id, user.DisplayName, now, cancellationToken);
+        }
         if (_gitIdentityEnqueuer is not null)
         {
             await _gitIdentityEnqueuer.EnqueueForNewUserAsync(

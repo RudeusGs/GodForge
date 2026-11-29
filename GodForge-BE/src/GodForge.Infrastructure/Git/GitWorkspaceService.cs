@@ -47,11 +47,23 @@ public sealed partial class GitWorkspaceService : IRepositoryWorkspaceService, I
         _forgejoSettings = forgejoSettings?.Value;
     }
 
-    public async Task<WorkspaceSyncResult> SyncAsync(
+    public Task<WorkspaceSyncResult> SyncAsync(Guid repositoryId, string remoteUrl, string branch, CancellationToken cancellationToken = default)
+        => SyncLinkedCoreAsync(repositoryId, remoteUrl, branch, cancellationToken);
+
+    public Task<WorkspaceSyncResult> SyncRevisionAsync(Guid repositoryId, string remoteUrl, string branch, string commitSha, bool hosted, CancellationToken cancellationToken = default)
+    {
+        if (commitSha.Length != 40 || !commitSha.All(Uri.IsHexDigit))
+            throw new ArgumentException("Invalid revision SHA.", nameof(commitSha));
+        return hosted
+            ? SyncHostedCoreAsync(repositoryId, remoteUrl, branch, cancellationToken, commitSha)
+            : SyncLinkedCoreAsync(repositoryId, remoteUrl, branch, cancellationToken, commitSha);
+    }
+
+    private async Task<WorkspaceSyncResult> SyncLinkedCoreAsync(
         Guid repositoryId,
         string remoteUrl,
         string branch,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken, string? targetCommitSha = null)
     {
         _ = ParseRemoteUri(remoteUrl);
         ValidateBranch(branch);
@@ -67,7 +79,7 @@ public sealed partial class GitWorkspaceService : IRepositoryWorkspaceService, I
                 repositoryId,
                 TimeSpan.FromSeconds(_settings.GitCommandTimeoutSeconds),
                 cancellationToken);
-            return await SyncCoreAsync(repositoryId, remoteUrl, branch, isHostedForgejo: false, cancellationToken);
+            return await SyncCoreAsync(repositoryId, remoteUrl, branch, isHostedForgejo: false, cancellationToken, targetCommitSha);
         }
         finally
         {
@@ -77,11 +89,14 @@ public sealed partial class GitWorkspaceService : IRepositoryWorkspaceService, I
         }
     }
 
-    public async Task<WorkspaceSyncResult> SyncHostedAsync(
+    public Task<WorkspaceSyncResult> SyncHostedAsync(Guid repositoryId, string cloneUrl, string branch, CancellationToken cancellationToken = default)
+        => SyncHostedCoreAsync(repositoryId, cloneUrl, branch, cancellationToken);
+
+    private async Task<WorkspaceSyncResult> SyncHostedCoreAsync(
         Guid repositoryId,
         string cloneUrl,
         string branch,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken, string? targetCommitSha = null)
     {
         var internalCloneUrl = ResolveHostedCloneUrl(cloneUrl);
         ValidateBranch(branch);
@@ -97,7 +112,7 @@ public sealed partial class GitWorkspaceService : IRepositoryWorkspaceService, I
                 repositoryId,
                 TimeSpan.FromSeconds(_settings.GitCommandTimeoutSeconds),
                 cancellationToken);
-            return await SyncCoreAsync(repositoryId, internalCloneUrl, branch, isHostedForgejo: true, cancellationToken);
+            return await SyncCoreAsync(repositoryId, internalCloneUrl, branch, isHostedForgejo: true, cancellationToken, targetCommitSha);
         }
         finally
         {
@@ -148,7 +163,7 @@ public sealed partial class GitWorkspaceService : IRepositoryWorkspaceService, I
         string remoteUrl,
         string branch,
         bool isHostedForgejo,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string? targetCommitSha = null)
     {
         var workspaceRoot = Path.GetFullPath(_settings.WorkspaceRoot);
         Directory.CreateDirectory(workspaceRoot);
@@ -237,6 +252,17 @@ public sealed partial class GitWorkspaceService : IRepositoryWorkspaceService, I
                     cancellationToken);
             }
 
+            if (targetCommitSha is not null)
+            {
+                var remote = isHostedForgejo
+                    ? await ValidateHostedRemoteUrlAsync(remoteUrl, cancellationToken)
+                    : await ValidateRemoteUrlAsync(remoteUrl, cancellationToken);
+                await RunGitAsync(BuildNetworkArguments(remote, "-C", workspacePath, "fetch", "--no-tags", "--depth", "50", "origin", targetCommitSha), cancellationToken, workspacePath, gitContext);
+                await EnsureRemoteTreeFileCountAsync(workspacePath, targetCommitSha, cancellationToken);
+                await RunGitAsync(BuildNetworkArguments(remote, "-C", workspacePath, "checkout", "--detach", targetCommitSha), cancellationToken, workspacePath, gitContext);
+                await RunGitAsync(new[] { "-C", workspacePath, "clean", "-ffd" }, cancellationToken);
+            }
+
             var commitSha = (await RunGitAsync(
                 new[] { "-C", workspacePath, "rev-parse", "HEAD" },
                 cancellationToken)).Trim();
@@ -244,6 +270,8 @@ public sealed partial class GitWorkspaceService : IRepositoryWorkspaceService, I
                 throw new InvalidOperationException("Git returned an invalid commit identifier.");
 
             var normalizedCommit = commitSha.ToLowerInvariant();
+            if (targetCommitSha is not null && !string.Equals(normalizedCommit, targetCommitSha, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Requested revision checkout did not match.");
             if (string.IsNullOrWhiteSpace(previousCommitSha))
             {
                 try

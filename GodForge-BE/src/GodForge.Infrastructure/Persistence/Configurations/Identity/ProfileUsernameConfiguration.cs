@@ -17,6 +17,7 @@ public sealed class ProfileUsernameConfiguration : IEntityTypeConfiguration<Prof
         builder.Property(x => x.Username).HasColumnName("username").HasMaxLength(ProfileUsername.MaxLength).IsRequired();
         builder.Property(x => x.UsernameNormalized).HasColumnName("username_normalized").HasMaxLength(ProfileUsername.MaxLength).IsRequired();
         builder.Property(x => x.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz").IsRequired();
+        builder.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz").IsRequired();
 
         // Constraints
         builder.HasIndex(x => x.UserId).HasDatabaseName("ux_profile_usernames_user_id").IsUnique();

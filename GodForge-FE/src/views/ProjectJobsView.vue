@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { jobsOpsApi, type JobTimeline, type ProjectJobItem } from '@/api/jobs.api';
 import { useProjectIntelligenceContext } from '@/features/intelligence/useProjectContext';
+import { useRealtimeSubscription } from '@/features/realtime/workspaceRealtime';
 import { formatLocaleDate } from '@/i18n';
 import { resolveErrorCode } from '@/i18n/errors';
 import { formatJobTypeLabel, formatStatusLabel } from '@/i18n/labels';
@@ -15,15 +16,52 @@ const { org, project, loading, error, loadContext } = useProjectIntelligenceCont
 const jobs = ref<ProjectJobItem[]>([]);
 const timeline = ref<JobTimeline | null>(null);
 const notice = ref('');
+let pollTimer: ReturnType<typeof setTimeout> | null = null;
+let disposed = false;
 
-async function loadJobs() {
-    if (!project.value) return;
-    try {
-        jobs.value = (await jobsOpsApi.listProjectJobs(project.value.id)).data ?? [];
-    } catch {
-        jobs.value = [];
+function stopPolling() {
+    if (pollTimer) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
     }
 }
+
+function isActiveJob(status: string) {
+    return ['Queued', 'Running', 'Retrying', 'Pending'].includes(status);
+}
+
+async function loadJobs() {
+    if (!project.value || disposed) return;
+    stopPolling();
+    const projectId = project.value.id;
+    try {
+        jobs.value = (await jobsOpsApi.listProjectJobs(projectId)).data ?? [];
+        if (timeline.value && !disposed) {
+            const activeTimelineId = timeline.value.job.id;
+            const refreshed = (await jobsOpsApi.getTimeline(projectId, activeTimelineId)).data;
+            if (!disposed && timeline.value?.job.id === activeTimelineId) {
+                timeline.value = refreshed;
+            }
+        }
+    } catch {
+        // Keep current list on transient errors rather than blanking the view.
+    }
+    if (!disposed && jobs.value.some(j => isActiveJob(j.status))) {
+        pollTimer = setTimeout(() => { void loadJobs(); }, 2500);
+    }
+}
+
+useRealtimeSubscription({
+    projectId: () => project.value?.id,
+    eventTypes: ['job.updated', 'analysis.completed', 'repository.updated', 'report.updated'],
+    debounceMs: 120,
+    onEvent: () => { void loadJobs(); },
+});
+
+onBeforeUnmount(() => {
+    disposed = true;
+    stopPolling();
+});
 
 let selection = 0;
 async function inspectJob(jobId: string) {

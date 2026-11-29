@@ -13,6 +13,11 @@ public sealed class Contribution : BaseEntity
     public Guid? RepositoryId { get; private set; }
 
     /// <summary>
+    /// High-level category separating Git contributions ("git") from GodForge user-initiated activity ("godforge").
+    /// </summary>
+    public string Category { get; private set; } = "git";
+
+    /// <summary>
     /// Type of contribution: "commit_created", "repository_created", "project_created", etc.
     /// </summary>
     public string ContributionType { get; private set; } = default!;
@@ -23,7 +28,7 @@ public sealed class Contribution : BaseEntity
     public string SourceType { get; private set; } = default!;
 
     /// <summary>
-    /// Unique identifier from the source (e.g., commit SHA, finding ID).
+    /// Unique identifier from the source (e.g., "{repositoryId:N}:{commitSha}", "activity:{id:N}").
     /// </summary>
     public string SourceKey { get; private set; } = default!;
 
@@ -34,7 +39,7 @@ public sealed class Contribution : BaseEntity
 
     /// <summary>
     /// How the user was attributed to this contribution:
-    /// "forgejo_provider_verified", "email_verified", "git_email_explicit", "unattributed"
+    /// "forgejo_provider_verified", "email_verified", "godforge_actor_authenticated", "unattributed"
     /// </summary>
     public string AttributionSource { get; private set; } = default!;
 
@@ -54,12 +59,18 @@ public sealed class Contribution : BaseEntity
         string sourceKey,
         DateTimeOffset occurredAtUtc,
         string attributionSource,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        string category = "git")
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(contributionType, nameof(contributionType));
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceType, nameof(sourceType));
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceKey, nameof(sourceKey));
         ArgumentException.ThrowIfNullOrWhiteSpace(attributionSource, nameof(attributionSource));
+        ArgumentException.ThrowIfNullOrWhiteSpace(category, nameof(category));
+
+        var normalizedCategory = category.Trim().ToLowerInvariant();
+        if (normalizedCategory is not ("git" or "godforge"))
+            throw new ArgumentException($"Unsupported contribution category '{category}'.", nameof(category));
 
         if (userId == Guid.Empty)
             throw new ArgumentException("UserId cannot be empty.", nameof(userId));
@@ -70,6 +81,7 @@ public sealed class Contribution : BaseEntity
             UserId = userId,
             ProjectId = projectId,
             RepositoryId = repositoryId,
+            Category = normalizedCategory,
             ContributionType = contributionType.Trim(),
             SourceType = sourceType.Trim(),
             SourceKey = sourceKey.Trim(),

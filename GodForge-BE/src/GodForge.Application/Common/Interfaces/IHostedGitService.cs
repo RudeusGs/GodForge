@@ -23,4 +23,13 @@ public interface IHostedGitService
     Task<IReadOnlyList<RepositoryCommitDto>> CommitsAsync(string providerId, string branch, int page, int pageSize, CancellationToken cancellationToken);
     Task<RepositoryTreeDto> TreeAsync(string providerId, string commitSha, string path, CancellationToken cancellationToken);
     Task<RepositoryBlobDto> BlobAsync(string providerId, string commitSha, string path, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Resolves the provider-side owner login and repository name for a hosted repository.
+    /// Used to provision the server-side protected-asset guard at the correct on-disk path.
+    /// </summary>
+    Task<(string OwnerName, string RepositoryName)> ResolveIdentityAsync(
+        string providerId,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult((string.Empty, string.Empty));
 }

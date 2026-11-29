@@ -223,10 +223,20 @@ public sealed class ForgejoHostedGitService(HttpClient httpClient, IOptions<Forg
             var sha = c.GetProperty("sha").GetString()!;
             var commit = c.GetProperty("commit");
             var author = commit.GetProperty("author");
+            long? providerAuthorId = null;
+            string? providerAuthorLogin = null;
+            if (c.TryGetProperty("author", out var providerAuthor) && providerAuthor.ValueKind == JsonValueKind.Object)
+            {
+                if (providerAuthor.TryGetProperty("id", out var idProp) && idProp.ValueKind == JsonValueKind.Number && idProp.TryGetInt64(out var parsedId) && parsedId > 0)
+                    providerAuthorId = parsedId;
+                if (providerAuthor.TryGetProperty("login", out var loginProp) && loginProp.ValueKind == JsonValueKind.String)
+                    providerAuthorLogin = loginProp.GetString();
+            }
             return new RepositoryCommitDto(sha, sha[..Math.Min(8, sha.Length)], commit.GetProperty("message").GetString()!,
                 author.GetProperty("name").GetString()!, author.GetProperty("date").GetDateTimeOffset(),
                 c.GetProperty("parents").EnumerateArray().Select(p => p.GetProperty("sha").GetString()!).ToArray(),
-                commit.GetProperty("tree").GetProperty("sha").GetString()!, author.GetProperty("email").GetString()!);
+                commit.GetProperty("tree").GetProperty("sha").GetString()!, author.GetProperty("email").GetString()!,
+                providerAuthorId, providerAuthorLogin);
         }).ToArray();
     }
 
@@ -288,6 +298,14 @@ public sealed class ForgejoHostedGitService(HttpClient httpClient, IOptions<Forg
             throw new HostedGitException("REPOSITORY_TREE_TOO_LARGE");
         }
         return doc;
+    }
+
+    public async Task<(string OwnerName, string RepositoryName)> ResolveIdentityAsync(string providerId, CancellationToken cancellationToken = default)
+    {
+        var (route, _) = await ResolveAsync(providerId, cancellationToken);
+        var segments = route.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        // route is api/v1/repos/{owner}/{name}
+        return (segments[^2], segments[^1]);
     }
 
     private async Task<(string Route, string DefaultBranch)> ResolveAsync(string providerId, CancellationToken cancellationToken)

@@ -2,6 +2,7 @@ using GodForge.Application.Common.Interfaces;
 using GodForge.Application.Common.Interfaces.Repositories;
 using GodForge.Application.Common.Models;
 using GodForge.Application.Common.Security;
+using GodForge.Application.Features.Profiles;
 using GodForge.Domain.Enums;
 using MediatR;
 
@@ -12,7 +13,7 @@ public sealed record BrowseRepositoryQuery(Guid ProjectId, Guid ActorId, Reposit
     string? Branch = null, string? CommitSha = null, string Path = "", int Page = 1, int PageSize = 20) : IRequest<Result<object>>;
 
 public sealed class BrowseRepositoryQueryHandler(IGitRepositoryRepository repositories, IAuthorizationService authorization,
-    IHostedGitService provider, ILinkedRepositoryBrowser linked) : IRequestHandler<BrowseRepositoryQuery, Result<object>>
+    IHostedGitService provider, ILinkedRepositoryBrowser linked, IProfileUsernameLookup? usernames = null) : IRequestHandler<BrowseRepositoryQuery, Result<object>>
 {
     public async Task<Result<object>> Handle(BrowseRepositoryQuery request, CancellationToken cancellationToken)
     {
@@ -34,7 +35,7 @@ public sealed class BrowseRepositoryQueryHandler(IGitRepositoryRepository reposi
                 object external = request.Operation switch
                 {
                     RepositoryBrowseOperation.Branches => await linked.BranchesAsync(repository.Id, repository.DefaultBranch, request.Page, request.PageSize, token),
-                    RepositoryBrowseOperation.Commits => await linked.CommitsAsync(repository.Id, request.Branch ?? repository.DefaultBranch, request.Page, request.PageSize, token),
+                    RepositoryBrowseOperation.Commits => await EnrichCommitsAsync(await linked.CommitsAsync(repository.Id, request.Branch ?? repository.DefaultBranch, request.Page, request.PageSize, token), token),
                     RepositoryBrowseOperation.Tree => await linked.TreeAsync(repository.Id, request.CommitSha ?? "", request.Path, token),
                     RepositoryBrowseOperation.Blob => await linked.BlobAsync(repository.Id, request.CommitSha ?? "", request.Path, token),
                     _ => throw new HostedGitException("VALIDATION_ERROR")
@@ -45,7 +46,7 @@ public sealed class BrowseRepositoryQueryHandler(IGitRepositoryRepository reposi
             object result = request.Operation switch
             {
                 RepositoryBrowseOperation.Branches => await provider.BranchesAsync(providerId, request.Page, request.PageSize, token),
-                RepositoryBrowseOperation.Commits => await provider.CommitsAsync(providerId, request.Branch ?? repository.DefaultBranch, request.Page, request.PageSize, token),
+                RepositoryBrowseOperation.Commits => await EnrichCommitsAsync(await provider.CommitsAsync(providerId, request.Branch ?? repository.DefaultBranch, request.Page, request.PageSize, token), token),
                 RepositoryBrowseOperation.Tree => await provider.TreeAsync(providerId, request.CommitSha ?? "", request.Path, token),
                 RepositoryBrowseOperation.Blob => await provider.BlobAsync(providerId, request.CommitSha ?? "", request.Path, token),
                 _ => throw new HostedGitException("VALIDATION_ERROR")
@@ -67,4 +68,7 @@ public sealed class BrowseRepositoryQueryHandler(IGitRepositoryRepository reposi
         catch (Exception e) when (e is KeyNotFoundException or InvalidOperationException or FormatException)
         { return ApplicationError.Conflict("FORGEJO_RESPONSE_INVALID", "Hosted Git returned an invalid response."); }
     }
+
+    private Task<IReadOnlyList<RepositoryCommitDto>> EnrichCommitsAsync(IReadOnlyList<RepositoryCommitDto> commits, CancellationToken token)
+        => usernames is null ? Task.FromResult(commits) : usernames.EnrichCommitAuthorUsernamesAsync(commits, token);
 }

@@ -19,10 +19,10 @@ public static class VaultAccessPolicy
         DateTimeOffset now,
         CancellationToken ct)
     {
-        if (asset.DeletedAt is not null || asset.Status == VaultAssetStatus.Deleted)
+        if (!isActiveOrgMember || asset.DeletedAt is not null || asset.Status == VaultAssetStatus.Deleted)
             return false;
 
-        if (asset.OwnerUserId == userId || projectRole is ProjectRole.ProjectOwner or ProjectRole.Maintainer)
+        if (asset.OwnerUserId == userId && projectRole.HasValue)
             return true;
 
         return asset.Visibility switch
@@ -30,8 +30,8 @@ public static class VaultAccessPolicy
             "public" => projectRole is not null || isActiveOrgMember,
             "project" => projectRole is not null,
             "organization" => isActiveOrgMember,
-            "owner" => asset.OwnerUserId == userId,
-            "selected" => await store.HasExplicitGrantAsync(asset.Id, userId, now, ct),
+            "owner" => false,
+            "selected" => projectRole.HasValue && await store.HasExplicitGrantAsync(asset.Id, userId, now, ct),
             _ => false
         };
     }
@@ -42,39 +42,34 @@ public static class VaultAccessPolicy
         quarantine = false;
         normalizedMime = string.IsNullOrWhiteSpace(contentType) ? "application/octet-stream" : contentType.Trim().ToLowerInvariant();
 
-        // Reject executable/script uploads in Asset Vault
-        if (ext is ".exe" or ".dll" or ".so" or ".dylib" or ".bat" or ".cmd" or ".ps1" or ".sh" or ".msi")
-            return false;
-
-        // Check MZ (PE) or ELF magic bytes
-        if (headerBytes.Length >= 2 && headerBytes[0] == 0x4D && headerBytes[1] == 0x5A)
-            return false;
-        if (headerBytes.Length >= 4 && headerBytes[0] == 0x7F && headerBytes[1] == (byte)'E' && headerBytes[2] == (byte)'L' && headerBytes[3] == (byte)'F')
-            return false;
-
-        // Magic-byte validation for common Godot assets
-        if (ext == ".png")
+        normalizedMime = ext switch
         {
-            normalizedMime = "image/png";
-            if (headerBytes.Length >= 8 && !(headerBytes[0] == 0x89 && headerBytes[1] == 0x50 && headerBytes[2] == 0x4E && headerBytes[3] == 0x47))
-                quarantine = true;
-        }
-        else if (ext is ".jpg" or ".jpeg")
+            ".png" => "image/png",
+            ".jpg" or ".jpeg" => "image/jpeg",
+            ".gif" => "image/gif",
+            ".webp" => "image/webp",
+            ".wav" => "audio/wav",
+            ".ogg" => "audio/ogg",
+            ".glb" => "model/gltf-binary",
+            ".ttf" => "font/ttf",
+            ".otf" => "font/otf",
+            _ => string.Empty
+        };
+        if (normalizedMime.Length == 0 || headerBytes.StartsWith("MZ"u8) || headerBytes.StartsWith("\u007fELF"u8))
+            return false;
+        quarantine = ext switch
         {
-            normalizedMime = "image/jpeg";
-            if (headerBytes.Length >= 2 && !(headerBytes[0] == 0xFF && headerBytes[1] == 0xD8))
-                quarantine = true;
-        }
-        else if (ext == ".wav") normalizedMime = "audio/wav";
-        else if (ext == ".ogg") normalizedMime = "audio/ogg";
-        else if (ext == ".mp3") normalizedMime = "audio/mpeg";
-        else if (ext == ".glb") normalizedMime = "model/gltf-binary";
-        else if (ext == ".gltf") normalizedMime = "model/gltf+json";
-        else if (ext == ".svg") normalizedMime = "image/svg+xml";
-        else if (ext == ".webp") normalizedMime = "image/webp";
-        else if (ext is ".ttf" or ".otf") normalizedMime = "font/ttf";
-        else if (ext == ".json") normalizedMime = "application/json";
-        else if (ext is ".tres" or ".tscn" or ".gdshader") normalizedMime = "text/plain";
+            ".png" => !headerBytes.StartsWith((ReadOnlySpan<byte>)[137, 80, 78, 71, 13, 10, 26, 10]),
+            ".jpg" or ".jpeg" => !headerBytes.StartsWith((ReadOnlySpan<byte>)[255, 216, 255]),
+            ".gif" => !(headerBytes.StartsWith("GIF87a"u8) || headerBytes.StartsWith("GIF89a"u8)),
+            ".webp" => !(headerBytes.StartsWith("RIFF"u8) && headerBytes.Length >= 12 && headerBytes[8..].StartsWith("WEBP"u8)),
+            ".wav" => !(headerBytes.StartsWith("RIFF"u8) && headerBytes.Length >= 12 && headerBytes[8..].StartsWith("WAVE"u8)),
+            ".ogg" => !headerBytes.StartsWith("OggS"u8),
+            ".glb" => !headerBytes.StartsWith("glTF"u8),
+            ".ttf" => !headerBytes.StartsWith((ReadOnlySpan<byte>)[0, 1, 0, 0]),
+            ".otf" => !headerBytes.StartsWith("OTTO"u8),
+            _ => true
+        };
 
         return true;
     }
@@ -101,27 +96,10 @@ public sealed class ListVaultAssetsQueryHandler(
         if (!isOrgActive) return ApplicationError.NotFound("PROJECT_NOT_FOUND", "Project was not found.");
 
         var now = clock.UtcNow;
-        var all = await store.GetProjectAssetsAsync(r.ProjectId, ct);
-        var visible = new List<VaultAsset>();
-        foreach (var asset in all)
-        {
-            if (await VaultAccessPolicy.CanReadAssetAsync(asset, r.ActorId, membership?.Role, isOrgActive, store, now, ct))
-                visible.Add(asset);
-        }
-
-        IEnumerable<VaultAsset> filtered = visible;
-        if (!string.IsNullOrWhiteSpace(r.Visibility))
-            filtered = filtered.Where(a => a.Visibility.Equals(r.Visibility.Trim(), StringComparison.OrdinalIgnoreCase));
-        if (!string.IsNullOrWhiteSpace(r.Search))
-        {
-            var term = r.Search.Trim();
-            filtered = filtered.Where(a => a.LogicalPath.Contains(term, StringComparison.OrdinalIgnoreCase) || a.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase));
-        }
-
-        var list = filtered.OrderBy(a => a.LogicalPath, StringComparer.Ordinal).ToList();
-        var page = Math.Max(1, r.Page);
+        var page = Math.Clamp(r.Page, 1, 1000000);
         var pageSize = Math.Clamp(r.PageSize, 1, 100);
-        var pageItems = list.Skip((page - 1) * pageSize).Take(pageSize).ToList();
+        var (pageItems, total) = await store.GetReadablePageAsync(r.ProjectId, r.ActorId, membership is not null,
+            now, r.Visibility, r.Search, page, pageSize, ct);
         var latestMap = await store.GetLatestVersionsMapAsync(pageItems.Select(a => a.Id), ct);
 
         var dtos = pageItems.Select(a =>
@@ -130,10 +108,11 @@ public sealed class ListVaultAssetsQueryHandler(
             return new VaultAssetDto(
                 a.Id, a.ProjectId, a.LogicalPath, a.DisplayName, a.Visibility, a.OwnerUserId,
                 a.CurrentVersionNumber, a.Status.ToString(), a.LicenseSpdx, a.Description,
-                ver?.Sha256Hash, ver?.MimeType, ver?.SizeBytes ?? 0, a.Version, a.CreatedAt, a.UpdatedAt);
+                ver?.Sha256Hash, ver?.MimeType, ver?.SizeBytes ?? 0,
+                ver?.QuarantineStatus.ToString(), a.Version, a.CreatedAt, a.UpdatedAt);
         }).ToList();
 
-        return new PagedResult<VaultAssetDto>(dtos, page, pageSize, list.Count);
+        return new PagedResult<VaultAssetDto>(dtos, page, pageSize, total);
     }
 }
 
@@ -158,13 +137,15 @@ public sealed class GetVaultAssetDetailQueryHandler(
 
         var versions = await store.GetVersionsAsync(asset.Id, ct);
         var latest = versions.OrderByDescending(v => v.VersionNumber).FirstOrDefault();
-        var grants = await store.GetActivePermissionsAsync(asset.Id, clock.UtcNow, ct);
-        var audits = await store.GetRecentDownloadAuditsAsync(asset.Id, 25, ct);
+        var canManage = membership is not null && (asset.OwnerUserId == r.ActorId || membership.Role is ProjectRole.ProjectOwner or ProjectRole.Maintainer);
+        var grants = canManage ? await store.GetActivePermissionsAsync(asset.Id, clock.UtcNow, ct) : [];
+        var audits = canManage ? await store.GetRecentDownloadAuditsAsync(asset.Id, 25, ct) : [];
 
         var dto = new VaultAssetDto(
             asset.Id, asset.ProjectId, asset.LogicalPath, asset.DisplayName, asset.Visibility, asset.OwnerUserId,
             asset.CurrentVersionNumber, asset.Status.ToString(), asset.LicenseSpdx, asset.Description,
-            latest?.Sha256Hash, latest?.MimeType, latest?.SizeBytes ?? 0, asset.Version, asset.CreatedAt, asset.UpdatedAt);
+            latest?.Sha256Hash, latest?.MimeType, latest?.SizeBytes ?? 0,
+            latest?.QuarantineStatus.ToString(), asset.Version, asset.CreatedAt, asset.UpdatedAt);
 
         return new VaultAssetDetailDto(
             dto,
@@ -185,11 +166,12 @@ public sealed record UploadVaultAssetCommand(
     string FileName,
     string ContentType,
     byte[] Content,
-    string CorrelationId) : IRequest<Result<VaultAssetDto>>;
+    string CorrelationId, Guid? RepositoryId = null, Guid? ExpectedAssetId = null, int? ExpectedVersionNumber = null) : IRequest<Result<VaultAssetDto>>;
 
 public sealed class UploadVaultAssetCommandHandler(
     IVaultAssetStore store,
     IObjectStorageService storage,
+    IGitRepositoryRepository repositories,
     IAuthorizationService auth,
     IAuditWriter audit,
     IActivityWriter activity,
@@ -212,7 +194,8 @@ public sealed class UploadVaultAssetCommandHandler(
         if (logicalPath is null)
             return ApplicationError.Validation("VALIDATION_ERROR", "Logical path must be a valid project-relative res:// path without traversal.");
 
-        if (!VaultAccessPolicy.IsAllowedAssetType(r.FileName, r.ContentType, r.Content.AsSpan(0, Math.Min(16, r.Content.Length)), out var mime, out var quarantine))
+        if (!string.Equals(Path.GetExtension(logicalPath), Path.GetExtension(r.FileName), StringComparison.OrdinalIgnoreCase) ||
+            !VaultAccessPolicy.IsAllowedAssetType(r.FileName, r.ContentType, r.Content.AsSpan(0, Math.Min(16, r.Content.Length)), out var mime, out var quarantine))
             return ApplicationError.Validation("ASSET_TYPE_INVALID", "Executable or disallowed binary files cannot be uploaded to Asset Vault.");
 
         string visibility;
@@ -220,11 +203,39 @@ public sealed class UploadVaultAssetCommandHandler(
         catch (ArgumentException ex) { return ApplicationError.Validation("VALIDATION_ERROR", ex.Message); }
 
         var now = clock.UtcNow;
+        if (r.RepositoryId.HasValue)
+        {
+            var repository = await repositories.GetByProjectIdAsync(r.ProjectId, ct);
+            if (repository is null || repository.Id != r.RepositoryId || repository.Mode != RepositoryMode.InternalHosted ||
+                repository.HostedRepositoryId is null || repository.GitRepositoryStatus == GitRepositoryStatus.Disabled)
+                return ApplicationError.NotFound("REPOSITORY_NOT_CONNECTED", "Managed repository was not found.");
+        }
         var existing = await store.GetAssetByLogicalPathAsync(r.ProjectId, logicalPath, ct);
+        if (existing is not null && (existing.OwnerUserId != r.ActorId || existing.RepositoryId != r.RepositoryId))
+            return ApplicationError.Conflict("ASSET_PATH_CONFLICT", "This asset path cannot be published.");
+        if (r.ExpectedAssetId.HasValue && r.ExpectedAssetId != existing?.Id ||
+            r.ExpectedVersionNumber.HasValue && existing is not null && existing.Visibility != visibility)
+            return ApplicationError.Conflict("ASSET_PATH_CONFLICT", "Asset identity or visibility changed. Refresh before publishing.");
+
+        if (existing is not null && r.ExpectedVersionNumber.HasValue)
+        {
+            var latest = (await store.GetLatestVersionsMapAsync([existing.Id], ct)).GetValueOrDefault(existing.Id);
+            var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(r.Content));
+            if (latest is not null && latest.UploadedBy == r.ActorId &&
+                (r.ExpectedVersionNumber == existing.CurrentVersionNumber || (long)r.ExpectedVersionNumber + 1 == existing.CurrentVersionNumber) &&
+                string.Equals(latest.Sha256Hash, hash, StringComparison.OrdinalIgnoreCase))
+                return new VaultAssetDto(existing.Id, existing.ProjectId, existing.LogicalPath, existing.DisplayName, existing.Visibility,
+                    existing.OwnerUserId, existing.CurrentVersionNumber, existing.Status.ToString(), existing.LicenseSpdx, existing.Description,
+                    latest.Sha256Hash, latest.MimeType, latest.SizeBytes, latest.QuarantineStatus.ToString(),
+                    existing.Version, existing.CreatedAt, existing.UpdatedAt);
+        }
+        if (r.ExpectedVersionNumber.HasValue && r.ExpectedVersionNumber != (existing?.CurrentVersionNumber ?? 0))
+            return ApplicationError.Conflict("ASSET_PATH_CONFLICT", "The asset version changed. Refresh before publishing.");
+
         VaultAsset asset;
         if (existing is null)
         {
-            asset = VaultAsset.Create(r.ProjectId, logicalPath, string.IsNullOrWhiteSpace(r.DisplayName) ? Path.GetFileName(logicalPath) : r.DisplayName, visibility, r.ActorId, r.LicenseSpdx, r.Description, now);
+            asset = VaultAsset.Create(r.ProjectId, logicalPath, string.IsNullOrWhiteSpace(r.DisplayName) ? Path.GetFileName(logicalPath) : r.DisplayName, visibility, r.ActorId, r.LicenseSpdx, r.Description, now, r.RepositoryId);
             await store.AddAssetAsync(asset, ct);
         }
         else
@@ -233,7 +244,7 @@ public sealed class UploadVaultAssetCommandHandler(
         }
 
         var nextVersion = asset.CurrentVersionNumber + 1;
-        var objectKey = $"projects/{r.ProjectId:N}/assets/{asset.Id:N}/v{nextVersion}/{Path.GetFileName(r.FileName)}";
+        var objectKey = $"projects/{r.ProjectId:N}/assets/{asset.Id:N}/v{nextVersion}/{Guid.NewGuid():N}";
         using var stream = new MemoryStream(r.Content, writable: false);
         var stored = await storage.PutObjectAsync(objectKey, stream, mime, ct);
 
@@ -251,15 +262,14 @@ public sealed class UploadVaultAssetCommandHandler(
         return new VaultAssetDto(
             asset.Id, asset.ProjectId, asset.LogicalPath, asset.DisplayName, asset.Visibility, asset.OwnerUserId,
             asset.CurrentVersionNumber, asset.Status.ToString(), asset.LicenseSpdx, asset.Description,
-            stored.Sha256Hash, mime, stored.SizeBytes, asset.Version, asset.CreatedAt, asset.UpdatedAt);
+            stored.Sha256Hash, mime, stored.SizeBytes, qStatus.ToString(),
+            asset.Version, asset.CreatedAt, asset.UpdatedAt);
     }
 
     private static string? NormalizeLogicalPath(string path)
     {
-        var p = (path ?? string.Empty).Trim().Replace('\\', '/');
-        if (string.IsNullOrWhiteSpace(p) || p.Contains("..", StringComparison.Ordinal) || p.Length > 480) return null;
-        if (!p.StartsWith("res://", StringComparison.Ordinal)) p = "res://" + p.TrimStart('/');
-        return p;
+        var relative = path.StartsWith("res://", StringComparison.Ordinal) ? path[6..] : path;
+        return RevisionAssetManifest.IsSafePath(relative) ? "res://" + relative : null;
     }
 }
 
@@ -275,6 +285,7 @@ public sealed record UpdateVaultAssetPolicyCommand(
 
 public sealed class UpdateVaultAssetPolicyCommandHandler(
     IVaultAssetStore store,
+    IProjectMemberRepository projectMembers,
     IAuthorizationService auth,
     IAuditWriter audit,
     IUnitOfWork unitOfWork,
@@ -286,10 +297,20 @@ public sealed class UpdateVaultAssetPolicyCommandHandler(
         if (asset is null || asset.DeletedAt is not null)
             return ApplicationError.NotFound("ASSET_NOT_FOUND", "Asset was not found.");
 
-        var canManage = await auth.HasPermissionAsync(r.ActorId, r.ProjectId, Permissions.AssetsManagePolicy, ct) || asset.OwnerUserId == r.ActorId;
+        var canManage = await auth.HasPermissionAsync(r.ActorId, r.ProjectId, Permissions.AssetsManagePolicy, ct) ||
+            (asset.OwnerUserId == r.ActorId && await auth.HasPermissionAsync(r.ActorId, r.ProjectId, Permissions.AssetsUpload, ct));
         if (!canManage)
             return ApplicationError.Forbidden("SECURITY_FORBIDDEN", "You do not have permission to manage asset policies.");
 
+        if (r.GrantedUserIds is not null)
+        {
+            var requested = r.GrantedUserIds.Distinct().ToArray();
+            if (requested.Length > 500)
+                return ApplicationError.Validation("VALIDATION_ERROR", "Select up to 500 active project members.");
+            foreach (var userId in requested)
+                if (await projectMembers.GetMembershipAsync(r.ProjectId, userId, ct) is null)
+                    return ApplicationError.Validation("VALIDATION_ERROR", "Select active project members.");
+        }
         var now = clock.UtcNow;
         try { asset.UpdatePolicy(r.Visibility, r.LicenseSpdx, r.Description, now); }
         catch (ArgumentException ex) { return ApplicationError.Validation("VALIDATION_ERROR", ex.Message); }
@@ -309,7 +330,8 @@ public sealed class UpdateVaultAssetPolicyCommandHandler(
         return new VaultAssetDto(
             asset.Id, asset.ProjectId, asset.LogicalPath, asset.DisplayName, asset.Visibility, asset.OwnerUserId,
             asset.CurrentVersionNumber, asset.Status.ToString(), asset.LicenseSpdx, asset.Description,
-            latest?.Sha256Hash, latest?.MimeType, latest?.SizeBytes ?? 0, asset.Version, asset.CreatedAt, asset.UpdatedAt);
+            latest?.Sha256Hash, latest?.MimeType, latest?.SizeBytes ?? 0,
+            latest?.QuarantineStatus.ToString(), asset.Version, asset.CreatedAt, asset.UpdatedAt);
     }
 }
 
@@ -471,7 +493,8 @@ public sealed class DeleteVaultAssetCommandHandler(
         if (asset is null || asset.DeletedAt is not null)
             return ApplicationError.NotFound("ASSET_NOT_FOUND", "Asset was not found.");
 
-        var canManage = await auth.HasPermissionAsync(r.ActorId, r.ProjectId, Permissions.AssetsManagePolicy, ct) || asset.OwnerUserId == r.ActorId;
+        var canManage = await auth.HasPermissionAsync(r.ActorId, r.ProjectId, Permissions.AssetsManagePolicy, ct) ||
+            (asset.OwnerUserId == r.ActorId && await auth.HasPermissionAsync(r.ActorId, r.ProjectId, Permissions.AssetsUpload, ct));
         if (!canManage)
             return ApplicationError.Forbidden("SECURITY_FORBIDDEN", "You do not have permission to delete this asset.");
 

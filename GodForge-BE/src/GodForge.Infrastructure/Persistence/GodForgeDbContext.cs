@@ -35,6 +35,10 @@ public class GodForgeDbContext : DbContext
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     public DbSet<AuditLogHash> AuditLogHashes => Set<AuditLogHash>();
     public DbSet<Comment> Comments => Set<Comment>();
+    public DbSet<CodeModule> CodeModules => Set<CodeModule>();
+    public DbSet<CodeModuleEdge> CodeModuleEdges => Set<CodeModuleEdge>();
+    public DbSet<CodeReference> CodeReferences => Set<CodeReference>();
+    public DbSet<CodeSymbol> CodeSymbols => Set<CodeSymbol>();
     public DbSet<DataAccessLog> DataAccessLogs => Set<DataAccessLog>();
     public DbSet<DataBackfillRun> DataBackfillRuns => Set<DataBackfillRun>();
     public DbSet<DataClassification> DataClassifications => Set<DataClassification>();
@@ -114,7 +118,9 @@ public class GodForgeDbContext : DbContext
     public DbSet<UserProfile> UserProfiles => Set<UserProfile>();
     public DbSet<UserSession> UserSessions => Set<UserSession>();
     public DbSet<UserSetting> UserSettings => Set<UserSetting>();
+    public DbSet<ForgejoIdentity> ForgejoIdentities => Set<ForgejoIdentity>();
     public DbSet<ProfileUsername> ProfileUsernames => Set<ProfileUsername>();
+    public DbSet<ProfileUsernameHistory> ProfileUsernameHistories => Set<ProfileUsernameHistory>();
     public DbSet<Contribution> Contributions => Set<Contribution>();
     public DbSet<UserFollower> UserFollowers => Set<UserFollower>();
     public DbSet<UserStar> UserStars => Set<UserStar>();
@@ -125,6 +131,7 @@ public class GodForgeDbContext : DbContext
     public DbSet<VaultAssetPermission> VaultAssetPermissions => Set<VaultAssetPermission>();
     public DbSet<VaultAssetManifestEntry> VaultAssetManifestEntries => Set<VaultAssetManifestEntry>();
     public DbSet<VaultAssetDownloadAudit> VaultAssetDownloadAudits => Set<VaultAssetDownloadAudit>();
+    public DbSet<RepositoryAssetPolicy> RepositoryAssetPolicies => Set<RepositoryAssetPolicy>();
     public DbSet<FindingState> FindingStates => Set<FindingState>();
     public DbSet<FindingStatusHistory> FindingStatusHistories => Set<FindingStatusHistory>();
     public DbSet<WebhookEvent> WebhookEvents => Set<WebhookEvent>();

@@ -40,7 +40,8 @@ public sealed class ReportExportWorkerHandler(
     ILogger<ReportExportWorkerHandler> logger,
     IOutboxWriter? outbox = null,
     IJobOperationsStore? operations = null,
-    IAuditWriter? audit = null)
+    IAuditWriter? audit = null,
+    IWorkspaceRealtimePublisher? realtime = null)
 {
     private static readonly TimeSpan ClaimStaleAfter = TimeSpan.FromMinutes(10);
 
@@ -104,6 +105,8 @@ public sealed class ReportExportWorkerHandler(
             }
             job.UpdateProgress(20, now);
             await unitOfWork.SaveChangesAsync(ct);
+            if (realtime is not null)
+                await realtime.PublishAsync(new WorkspaceRealtimeEvent("job.updated", message.ProjectId, null, job.Id, "Running", 20, "stage_load_evidence"), ct);
 
             var project = await projects.GetByIdAsync(message.ProjectId, ct);
             if (project is null || project.DeletedAt is not null || project.Status is ProjectStatus.Deleted or ProjectStatus.Deleting)
@@ -214,6 +217,11 @@ public sealed class ReportExportWorkerHandler(
             await activity.WriteAsync(message.ProjectId, message.RequestedByUserId, "report.exported", "report_export", export.Id.ToString(), ActivityStatus.Succeeded, message.CorrelationId, null, ct);
 
             await unitOfWork.SaveChangesAsync(ct);
+            if (realtime is not null)
+            {
+                await realtime.PublishAsync(new WorkspaceRealtimeEvent("job.updated", message.ProjectId, null, job.Id, "Completed", 100, "job_completed"), CancellationToken.None);
+                await realtime.PublishAsync(new WorkspaceRealtimeEvent("report.updated", message.ProjectId, null, job.Id, "Ready", 100), CancellationToken.None);
+            }
             GodForgeMetrics.ReportsExported.Add(1, new KeyValuePair<string, object?>("format", message.Format));
             GodForgeMetrics.JobsCompleted.Add(1, new KeyValuePair<string, object?>("type", nameof(JobType.GenerateReport)));
             return JobExecutionResult.Completed();
@@ -295,6 +303,11 @@ public sealed class ReportExportWorkerHandler(
         var failedJob = await jobs.GetByIdAsync(message.JobId, ct);
         failedJob?.MarkDeadLettered(errorCode, errorMessage, clock.UtcNow);
         await unitOfWork.SaveChangesAsync(ct);
+        if (realtime is not null)
+        {
+            await realtime.PublishAsync(new WorkspaceRealtimeEvent("job.updated", message.ProjectId, null, message.JobId, "DeadLettered", ErrorCode: errorCode), CancellationToken.None);
+            await realtime.PublishAsync(new WorkspaceRealtimeEvent("report.updated", message.ProjectId, null, message.JobId, "Failed", ErrorCode: errorCode), CancellationToken.None);
+        }
         GodForgeMetrics.JobsFailed.Add(1, new KeyValuePair<string, object?>("type", nameof(JobType.GenerateReport)));
         return JobExecutionResult.DeadLetter();
     }

@@ -14,7 +14,8 @@ public sealed class ForgejoIdentityProvisionHandler(
     IOutboxWriter outbox,
     IUnitOfWork unitOfWork,
     IClock clock,
-    ILogger<ForgejoIdentityProvisionHandler> logger)
+    ILogger<ForgejoIdentityProvisionHandler> logger,
+    IWorkspaceRealtimePublisher? realtime = null)
 {
     private const int MaxAttempts = 8;
 
@@ -139,6 +140,8 @@ public sealed class ForgejoIdentityProvisionHandler(
                 await unitOfWork.SaveChangesAsync(finalToken);
                 await unitOfWork.CommitTransactionAsync(finalToken);
                 logger.LogInformation("Automatic Forgejo identity provisioned for user {UserId} ({Source})", message.UserId, identity.Source);
+                if (realtime is not null)
+                    await realtime.PublishAsync(new WorkspaceRealtimeEvent("git-identity.updated", null, message.UserId, null, "Ready"), CancellationToken.None);
                 return JobExecutionResult.Completed();
             }
 
@@ -150,6 +153,8 @@ public sealed class ForgejoIdentityProvisionHandler(
                 await unitOfWork.SaveChangesAsync(finalToken);
                 await unitOfWork.CommitTransactionAsync(finalToken);
                 logger.LogWarning("Automatic Forgejo identity conflict for user {UserId}: {ErrorCode}", message.UserId, code);
+                if (realtime is not null)
+                    await realtime.PublishAsync(new WorkspaceRealtimeEvent("git-identity.updated", null, message.UserId, null, "Conflict", ErrorCode: code), CancellationToken.None);
                 return JobExecutionResult.DeadLetter();
             }
 

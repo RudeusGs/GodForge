@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { i18n as messageCatalog } from '@/i18n';
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { useRoute } from 'vue-router';
+import { useProjectPermissions } from '@/features/workspace/useProjectPermissions';
 import { collaborationApi, type FindingDetail, type FindingWorkflowItem } from '@/api/collaboration.api';
 import { repositoryApi } from '@/api/repository/repository.api';
 import { projectsApi } from '@/api/workspace/projects.api';
 import type { ProjectMember } from '@/api/workspace/workspace.models';
 import { useProjectIntelligenceContext } from '@/features/intelligence/useProjectContext';
+import { workspaceError } from '@/features/workspace/workspaceState';
 import { formatLocaleDate, type AppLocale } from '@/i18n';
 import { localizeDeterministicFinding } from '@/i18n/findings';
 import { formatRoleLabel, formatSeverityLabel, formatStatusLabel } from '@/i18n/labels';
@@ -19,6 +22,10 @@ import GfEmptyState from '@/components/ui/GfEmptyState.vue';
 const { t, locale } = useI18n();
 const { org, project, selectedCommit, loading, error, loadContext } = useProjectIntelligenceContext();
 
+const route = useRoute();
+const { canAssignFindings, canResolveFindings, canCommentFindings } = useProjectPermissions({ role: () => project.value?.currentUserRole, mutable: () => org.value?.status === 'active' && project.value?.status === 'active' });
+const detailError = ref('');
+const listError = ref('');
 const findings = ref<FindingWorkflowItem[]>([]);
 const members = ref<ProjectMember[]>([]);
 const selectedKey = ref('');
@@ -26,13 +33,72 @@ const detail = ref<FindingDetail | null>(null);
 const statusFilter = ref('');
 const severityFilter = ref('');
 const search = ref('');
-const commentDraft = ref('');
-const statusDraft = ref('in_progress');
-const statusReason = ref('');
-const resolutionCommit = ref('');
-const assigneeDraft = ref('');
-const priorityDraft = ref('medium');
+const appliedSearch = ref('');
+
+// Pagination. The list is paginated end-to-end: the previous implementation fetched a
+// single page of 50 and silently hid every finding beyond it.
+const page = ref(1);
+const pageSize = 20;
+const totalFindings = ref(0);
+const totalPages = computed(() => Math.max(1, Math.ceil(totalFindings.value / pageSize)));
+
+// Drafts are ISOLATED PER FINDING. Previously a single set of refs was shared across
+// every finding, so switching findings carried a half-typed comment, a stale status
+// reason and a stale resolution commit onto an unrelated finding.
+interface FindingDraft {
+    comment: string;
+    status: string;
+    reason: string;
+    resolutionCommit: string;
+    assigneeUserId: string;
+    priority: string;
+}
+const drafts = reactive<Record<string, FindingDraft>>({});
+
+function draftFor(key: string): FindingDraft {
+    let draft = drafts[key];
+    if (!draft) {
+        draft = { comment: '', status: 'in_progress', reason: '', resolutionCommit: '', assigneeUserId: '', priority: 'medium' };
+        drafts[key] = draft;
+    }
+    return draft;
+}
+
+// Per-action busy state so one in-flight mutation never disables an unrelated action.
+const busyAction = ref('');
+
+// Separate success and error channels: a failed action must never be presented as a
+// success message (and vice versa).
 const feedback = ref('');
+const actionError = ref('');
+
+// Member search. The previous implementation fetched only the first 50 members, so a
+// team with more than 50 members could not assign a finding to anyone outside that
+// window.
+const memberSearch = ref('');
+const memberSearchOpen = ref(false);
+const memberOptions = ref<ProjectMember[]>([]);
+const memberOptionsLoading = ref(false);
+let memberGen = 0;
+
+async function searchMembers() {
+    if (!project.value) return;
+    const gen = ++memberGen;
+    memberOptionsLoading.value = true;
+    try {
+        const res = await projectsApi.listMembers(project.value.id, {
+            page: 1,
+            pageSize: 50,
+            search: memberSearch.value.trim() || undefined,
+        });
+        if (gen !== memberGen) return;
+        memberOptions.value = res.data ?? [];
+    } catch {
+        if (gen === memberGen) memberOptions.value = [];
+    } finally {
+        if (gen === memberGen) memberOptionsLoading.value = false;
+    }
+}
 
 // Optional source preview for finding filePath
 const sourceExpanded = ref(false);
@@ -77,80 +143,130 @@ async function toggleSourcePreview() {
 async function loadFindings() {
     if (!project.value) return;
     const gen = ++listGeneration;
+    listError.value = '';
+    try {
     const res = await collaborationApi.listFindings(project.value.id, {
         status: statusFilter.value || undefined,
         severity: severityFilter.value || undefined,
-        search: search.value.trim() || undefined,
-        page: 1,
-        pageSize: 50,
+        search: appliedSearch.value || undefined,
+        page: page.value,
+        pageSize,
     });
     if (gen !== listGeneration) return;
     findings.value = res.data ?? [];
+    totalFindings.value = res.meta?.totalCount ?? findings.value.length;
+    // A filter change can move the selection off the current page. Clamp to a valid
+    // page rather than showing an empty list with no explanation.
+    if (page.value > totalPages.value) {
+        page.value = totalPages.value;
+        await loadFindings();
+        return;
+    }
     if (findings.value.length > 0 && (!selectedKey.value || !findings.value.some(f => f.stableFindingKey === selectedKey.value))) {
         await selectFinding(findings.value[0]!.stableFindingKey);
     } else if (findings.value.length === 0) {
         detail.value = null;
     }
+    } catch (cause) { if (gen === listGeneration) listError.value = workspaceError(cause); }
 }
 
 async function selectFinding(key: string) {
     if (!project.value) return;
-    const gen = ++selection; sourceGen++; sourceExpanded.value = false; detail.value = null;
+    const gen = ++selection; sourceGen++; sourceExpanded.value = false; detail.value = null; detailError.value = '';
+    // Only clear the action channels when the selection actually CHANGES. A refresh of
+    // the currently selected finding (which happens after every successful mutation)
+    // must not wipe the success notice the user just triggered.
+    if (selectedKey.value !== key) {
+        feedback.value = '';
+        actionError.value = '';
+    }
     selectedKey.value = key;
-    feedback.value = '';
     showSource.value = false;
     try {
         const result = (await collaborationApi.getFinding(project.value.id, key)).data;
         if (selection !== gen) return;
         detail.value = result;
-        statusDraft.value = result.finding.status;
-        assigneeDraft.value = detail.value.finding.assigneeUserId ?? '';
-        priorityDraft.value = detail.value.finding.priority;
-    } catch {
-        if (gen === selection) detail.value = null;
+        // Seed the per-finding draft from the persisted state. The draft is NOT reset
+        // when re-selecting a finding the user already edited.
+        const draft = draftFor(key);
+        draft.status = result.finding.status;
+        draft.assigneeUserId = result.finding.assigneeUserId ?? '';
+        draft.priority = result.finding.priority;
+    } catch (cause) {
+        if (gen === selection) { detail.value = null; detailError.value = workspaceError(cause); }
     }
 }
 
 async function saveAssignment() {
-    if (!project.value || !detail.value) return;
+    if (!project.value || !detail.value || busyAction.value || !canAssignFindings.value) return;
+    const key = detail.value.finding.stableFindingKey;
+    const draft = draftFor(key);
+    busyAction.value = `assign:${key}`;
+    feedback.value = '';
+    actionError.value = '';
     try {
-        await collaborationApi.assignFinding(project.value.id, detail.value.finding.stableFindingKey, {
-            assigneeUserId: assigneeDraft.value || null,
-            priority: priorityDraft.value,
+        await collaborationApi.assignFinding(project.value.id, key, {
+            assigneeUserId: draft.assigneeUserId || null,
+            priority: draft.priority,
         });
         feedback.value = messageCatalog.global.t('feedback.assignmentUpdated');
-        await Promise.all([loadFindings(), selectFinding(detail.value.finding.stableFindingKey)]);
-    } catch {
-        feedback.value = messageCatalog.global.t('feedback.couldNotUpdateAssignment');
+        await loadFindings();
+        if (selectedKey.value === key) await selectFinding(key);
+    } catch (cause) {
+        actionError.value = workspaceError(cause);
+    } finally {
+        busyAction.value = '';
     }
 }
 
 async function updateStatus() {
-    if (!project.value || !detail.value) return;
+    if (!project.value || !detail.value || busyAction.value || !canResolveFindings.value) return;
+    const key = detail.value.finding.stableFindingKey;
+    const draft = draftFor(key);
+    busyAction.value = `status:${key}`;
+    feedback.value = '';
+    actionError.value = '';
     try {
-        await collaborationApi.updateFindingStatus(project.value.id, detail.value.finding.stableFindingKey, {
-            status: statusDraft.value,
-            reason: statusReason.value.trim() || null,
-            resolutionCommitSha: resolutionCommit.value.trim() || null,
+        await collaborationApi.updateFindingStatus(project.value.id, key, {
+            status: draft.status,
+            reason: draft.reason.trim() || null,
+            resolutionCommitSha: draft.resolutionCommit.trim() || null,
             expectedVersion: detail.value.finding.version,
         });
-        statusReason.value = '';
-        resolutionCommit.value = '';
+        // Only clear the fields the server accepted. The reason and the resolution
+        // commit are cleared because they were persisted.
+        draft.reason = '';
+        draft.resolutionCommit = '';
         feedback.value = messageCatalog.global.t('feedback.findingStatusUpdated');
-        await Promise.all([loadFindings(), selectFinding(detail.value.finding.stableFindingKey)]);
-    } catch {
-        feedback.value = messageCatalog.global.t('feedback.statusUpdateFailedReasonIsRequiredFor');
+        await loadFindings();
+        if (selectedKey.value === key) await selectFinding(key);
+    } catch (cause) {
+        // The reason IS required for `ignored` and `false_positive`. The previous
+        // implementation reported the same generic message for every failure, which
+        // was actively misleading for network and authorization failures.
+        actionError.value = workspaceError(cause);
+    } finally {
+        busyAction.value = '';
     }
 }
 
 async function addComment() {
-    if (!project.value || !detail.value || !commentDraft.value.trim()) return;
+    if (!project.value || !detail.value || busyAction.value || !canCommentFindings.value) return;
+    const key = detail.value.finding.stableFindingKey;
+    const draft = draftFor(key);
+    const content = draft.comment.trim();
+    if (!content) return;
+    busyAction.value = `comment:${key}`;
+    feedback.value = '';
+    actionError.value = '';
     try {
-        await collaborationApi.addFindingComment(project.value.id, detail.value.finding.stableFindingKey, commentDraft.value.trim());
-        commentDraft.value = '';
-        await selectFinding(detail.value.finding.stableFindingKey);
-    } catch {
-        feedback.value = messageCatalog.global.t('feedback.couldNotPostComment');
+        await collaborationApi.addFindingComment(project.value.id, key, content);
+        draft.comment = '';
+        if (selectedKey.value === key) await selectFinding(key);
+    } catch (cause) {
+        actionError.value = workspaceError(cause);
+    } finally {
+        busyAction.value = '';
     }
 }
 
@@ -158,13 +274,31 @@ async function init() {
     const ctx = await loadContext();
     if (!ctx) return;
     const [mRes] = await Promise.all([
-        projectsApi.listMembers(ctx.project.id, { page: 1, pageSize: 50 }).catch(() => ({ data: [] as ProjectMember[] })),
+        projectsApi.listMembers(ctx.project.id, { page: 1, pageSize: 50 }).catch(() => ({ data: [] as ProjectMember[], meta: { page: 1, pageSize: 50, totalCount: 0 } })),
         loadFindings(),
     ]);
     members.value = mRes.data ?? [];
+    await searchMembers();
+    if (typeof route.query.finding === 'string' && route.query.finding) await selectFinding(route.query.finding);
 }
 
-watch([statusFilter, severityFilter], () => { void loadFindings(); });
+function applySearch() {
+    appliedSearch.value = search.value.trim();
+    page.value = 1;
+    void loadFindings();
+}
+
+function changePage(next: number) {
+    if (next < 1 || next > totalPages.value || next === page.value) return;
+    page.value = next;
+    void loadFindings();
+}
+
+watch([statusFilter, severityFilter], () => {
+    page.value = 1;
+    void loadFindings();
+});
+watch(() => route.query.finding, value => { if (typeof value === 'string' && value && project.value) void selectFinding(value); });
 onMounted(() => { void init(); });
 </script>
 
@@ -190,42 +324,59 @@ onMounted(() => { void init(); });
                     <option value="warning">{{ $t('ui.warning') }}</option>
                     <option value="info">{{ $t('ui.info') }}</option>
                 </select>
-                <input v-model="search" type="search" :placeholder="t('intelligence.findings.searchPlaceholder')" class="workspace-input mt-0 h-8 w-56 py-1 text-xs" @keyup.enter="loadFindings" />
+                <input v-model="search" type="search" :placeholder="t('intelligence.findings.searchPlaceholder')" class="workspace-input mt-0 h-8 w-56 py-1 text-xs" @keyup.enter="applySearch" />
+                <button type="button" class="workspace-button min-h-8 px-2.5 py-1 text-xs" @click="applySearch">{{ t('common.actions.search') }}</button>
             </div>
 
-            <GfEmptyState v-if="findings.length === 0" :title="t('intelligence.findings.emptyTitle')" :description="t('intelligence.findings.emptyDesc')" icon="bi-bug" />
+            <p v-if="listError" role="alert" class="mb-3 text-sm text-[var(--gf-danger)]">{{ listError }} <button class="underline" @click="loadFindings">{{ t('common.actions.retry') }}</button></p>
+            <GfEmptyState v-if="findings.length === 0 && !detail && !listError" :title="t('intelligence.findings.emptyTitle')" :description="t('intelligence.findings.emptyDesc')" icon="bi-bug" />
 
-            <div v-else class="grid gap-5 lg:grid-cols-12">
+            <div v-else-if="findings.length || detail || detailError" class="finding-workspace grid min-w-0 items-start gap-4 lg:grid-cols-12">
                 <!-- Findings List -->
-                <aside class="workspace-panel min-w-0 p-2.5 lg:col-span-5">
-                    <ul class="space-y-2">
+                <aside class="finding-list workspace-panel min-w-0 p-2.5 lg:col-span-5">
+                    <ul class="finding-list-scroll min-h-0 space-y-2">
                         <li v-for="f in findings" :key="f.stableFindingKey">
                             <button
                                 type="button"
                                 class="w-full rounded-lg border p-3 text-left transition hover:bg-[var(--gf-canvas)]"
                                 :class="selectedKey === f.stableFindingKey ? 'border-[var(--gf-brand)] bg-[var(--gf-brand-soft)]/35' : 'border-[var(--gf-border)]'"
+                                :disabled="!!busyAction"
+                                :aria-current="selectedKey === f.stableFindingKey ? 'true' : undefined"
                                 @click="selectFinding(f.stableFindingKey)"
                             >
-                                <div class="flex items-center justify-between gap-2">
-                                    <span class="font-mono text-xs font-semibold text-[var(--gf-text)]">{{ f.ruleCode }}</span>
-                                    <div class="flex gap-1">
+                                <div class="flex flex-wrap items-start justify-between gap-2">
+                                    <!-- Natural localized issue name leads; the rule code is secondary. -->
+                                    <span class="min-w-0 flex-1 text-[13px] font-semibold leading-snug text-[var(--gf-text)]">
+                                        {{ localizeDeterministicFinding(f, locale as AppLocale).ruleName }}
+                                    </span>
+                                    <div class="flex shrink-0 gap-1">
                                         <GfBadge :tone="f.severity === 'critical' ? 'danger' : f.severity === 'warning' ? 'warning' : 'neutral'">{{ formatSeverityLabel(f.severity) }}</GfBadge>
                                         <GfBadge tone="brand">{{ formatStatusLabel(f.status) }}</GfBadge>
                                     </div>
                                 </div>
-                                <p class="mt-1 text-xs font-medium text-[var(--gf-text)]">{{ localizeDeterministicFinding(f, locale as AppLocale).ruleName }}</p>
-                                <p class="mt-0.5 line-clamp-2 text-xs text-[var(--gf-text-secondary)]">{{ localizeDeterministicFinding(f, locale as AppLocale).message }}</p>
-                                <div class="mt-2 flex items-center justify-between text-[11px] text-[var(--gf-text-muted)]">
-                                    <span class="truncate font-mono">{{ f.filePath || $t('ui.project') }}</span>
-                                    <span>{{ f.assigneeDisplayName || t('intelligence.findings.unassigned') }} · {{ f.commentCount }}</span>
+                                <p class="mt-0.5 font-mono text-[10px] text-[var(--gf-text-muted)]">{{ f.ruleCode }}</p>
+                                <p class="mt-1 line-clamp-2 text-xs text-[var(--gf-text-secondary)]">{{ localizeDeterministicFinding(f, locale as AppLocale).message }}</p>
+                                <div class="mt-2 flex items-center justify-between gap-2 text-[11px] text-[var(--gf-text-muted)]">
+                                    <span class="truncate font-mono" :title="f.filePath || undefined">{{ f.filePath || $t('ui.project') }}</span>
+                                    <span class="shrink-0">{{ f.assigneeDisplayName || t('intelligence.findings.unassigned') }} · {{ f.commentCount }}</span>
                                 </div>
                             </button>
                         </li>
                     </ul>
+
+                    <!-- Pagination: the list is paginated end-to-end, so findings beyond the
+                         first page remain reachable. -->
+                    <nav v-if="totalPages > 1" class="mt-3 flex items-center justify-between gap-2 border-t border-[var(--gf-border)] pt-3 text-xs" :aria-label="$t('ui.pagination')">
+                        <span class="text-[var(--gf-text-muted)]">{{ t('intelligence.findings.pageSummary', { page, pages: totalPages, total: totalFindings }) }}</span>
+                        <div class="flex gap-1.5">
+                            <button type="button" class="workspace-button min-h-7 px-2 py-1 text-xs" :disabled="page <= 1" @click="changePage(page - 1)">{{ t('ui.previous') }}</button>
+                            <button type="button" class="workspace-button min-h-7 px-2 py-1 text-xs" :disabled="page >= totalPages" @click="changePage(page + 1)">{{ t('ui.next') }}</button>
+                        </div>
+                    </nav>
                 </aside>
 
                 <!-- Detail & Workflow Panel -->
-                <section v-if="detail" class="workspace-panel space-y-5 lg:col-span-7">
+                <section v-if="detail" class="finding-detail workspace-panel min-w-0 space-y-5 lg:col-span-7">
                     <div class="border-b border-[var(--gf-border)] pb-4">
                         <div class="flex flex-wrap items-center justify-between gap-2">
                             <div class="flex flex-wrap items-center gap-2">
@@ -265,27 +416,43 @@ onMounted(() => { void init(); });
                     </div>
 
                     <p v-if="feedback" role="status" class="rounded-lg bg-[var(--gf-brand-soft)] px-3 py-2 text-xs text-[var(--gf-text)]">{{ feedback }}</p>
+                    <p v-if="actionError" role="alert" class="rounded-lg border border-[var(--gf-danger)]/40 bg-[var(--gf-danger-soft)] px-3 py-2 text-xs text-[var(--gf-danger)]">{{ actionError }}</p>
 
                     <!-- Assignment + Status Controls -->
-                    <div class="grid gap-4 sm:grid-cols-2">
-                        <div class="gf-card-elevated space-y-2.5 p-3.5">
+                    <div v-if="canAssignFindings || canResolveFindings" class="grid gap-4 sm:grid-cols-2">
+                        <div v-if="canAssignFindings" class="gf-card-elevated space-y-2.5 p-3.5">
                             <h3 class="text-[11px] font-semibold uppercase tracking-wider text-[var(--gf-text-muted)]">{{ t('intelligence.findings.assignmentHeading') }}</h3>
-                            <select v-model="assigneeDraft" class="workspace-input mt-0 text-xs">
+                            <select v-model="draftFor(detail.finding.stableFindingKey).assigneeUserId" class="workspace-input mt-0 text-xs">
                                 <option value="">{{ t('intelligence.findings.unassigned') }}</option>
-                                <option v-for="m in members" :key="m.userId" :value="m.userId">{{ m.displayName }} ({{ formatRoleLabel(m.role) }})</option>
+                                <option v-for="m in memberOptions.length ? memberOptions : members" :key="m.userId" :value="m.userId">{{ m.displayName }} ({{ formatRoleLabel(m.role) }})</option>
                             </select>
-                            <select v-model="priorityDraft" class="workspace-input mt-0 text-xs">
+                            <div class="flex gap-2">
+                                <input
+                                    v-model="memberSearch"
+                                    type="search"
+                                    :placeholder="t('intelligence.findings.memberSearchPlaceholder')"
+                                    class="workspace-input mt-0 flex-1 text-xs"
+                                    @focus="memberSearchOpen = true"
+                                    @keyup.enter="searchMembers"
+                                />
+                                <button type="button" class="workspace-button min-h-8 px-2 py-1 text-xs" :disabled="memberOptionsLoading" @click="searchMembers">
+                                    {{ memberOptionsLoading ? '…' : t('common.actions.search') }}
+                                </button>
+                            </div>
+                            <select v-model="draftFor(detail.finding.stableFindingKey).priority" class="workspace-input mt-0 text-xs">
                                 <option value="low">{{ $t('ui.lowPriority') }}</option>
                                 <option value="medium">{{ $t('ui.mediumPriority') }}</option>
                                 <option value="high">{{ $t('ui.highPriority') }}</option>
                                 <option value="critical">{{ $t('ui.criticalPriority') }}</option>
                             </select>
-                            <button type="button" class="workspace-button w-full text-xs" @click="saveAssignment">{{ t('intelligence.findings.saveAssignment') }}</button>
+                            <button type="button" class="workspace-button w-full text-xs" :disabled="busyAction !== ''" @click="saveAssignment">
+                                {{ busyAction === `assign:${detail.finding.stableFindingKey}` ? t('feedback.savingChanges') : t('intelligence.findings.saveAssignment') }}
+                            </button>
                         </div>
 
-                        <div class="gf-card-elevated space-y-2.5 p-3.5">
+                        <div v-if="canResolveFindings" class="gf-card-elevated space-y-2.5 p-3.5">
                             <h3 class="text-[11px] font-semibold uppercase tracking-wider text-[var(--gf-text-muted)]">{{ t('intelligence.findings.transitionHeading') }}</h3>
-                            <select v-model="statusDraft" class="workspace-input mt-0 text-xs">
+                            <select v-model="draftFor(detail.finding.stableFindingKey).status" class="workspace-input mt-0 text-xs">
                                 <option value="open">{{ $t('ui.open') }}</option>
                                 <option value="in_progress">{{ $t('ui.inProgress') }}</option>
                                 <option value="resolved">{{ $t('ui.resolved') }}</option>
@@ -293,9 +460,11 @@ onMounted(() => { void init(); });
                                 <option value="false_positive">{{ $t('ui.falsePositiveReasonRequired') }}</option>
                                 <option value="reopened">{{ $t('ui.reopened') }}</option>
                             </select>
-                            <input v-model="statusReason" type="text" :placeholder="t('intelligence.findings.reasonPlaceholder')" class="workspace-input mt-0 text-xs" />
-                            <input v-model="resolutionCommit" type="text" :placeholder="t('intelligence.findings.commitPlaceholder')" class="workspace-input mt-0 font-mono text-xs" />
-                            <button type="button" class="gf-btn-primary w-full text-xs" @click="updateStatus">{{ t('intelligence.findings.updateStatus') }}</button>
+                            <input v-model="draftFor(detail.finding.stableFindingKey).reason" type="text" :placeholder="t('intelligence.findings.reasonPlaceholder')" class="workspace-input mt-0 text-xs" />
+                            <input v-model="draftFor(detail.finding.stableFindingKey).resolutionCommit" type="text" :placeholder="t('intelligence.findings.commitPlaceholder')" class="workspace-input mt-0 font-mono text-xs" />
+                            <button type="button" class="gf-btn-primary w-full text-xs" :disabled="busyAction !== ''" @click="updateStatus">
+                                {{ busyAction === `status:${detail.finding.stableFindingKey}` ? t('feedback.savingChanges') : t('intelligence.findings.updateStatus') }}
+                            </button>
                         </div>
                     </div>
 
@@ -311,9 +480,11 @@ onMounted(() => { void init(); });
                                 <p class="mt-1 whitespace-pre-wrap text-[var(--gf-text-secondary)]">{{ c.content }}</p>
                             </div>
                         </div>
-                        <form class="mt-3 flex gap-2" @submit.prevent="addComment">
-                            <input v-model="commentDraft" type="text" :placeholder="t('intelligence.findings.commentPlaceholder')" class="workspace-input mt-0 flex-1 text-xs" />
-                            <button type="submit" class="gf-btn-primary text-xs" :disabled="!commentDraft.trim()">{{ t('intelligence.findings.commentBtn') }}</button>
+                        <form v-if="canCommentFindings" class="mt-3 flex gap-2" @submit.prevent="addComment">
+                            <input v-model="draftFor(detail.finding.stableFindingKey).comment" type="text" :placeholder="t('intelligence.findings.commentPlaceholder')" class="workspace-input mt-0 flex-1 text-xs" />
+                            <button type="submit" class="gf-btn-primary text-xs" :disabled="!draftFor(detail.finding.stableFindingKey).comment.trim() || busyAction !== ''">
+                                {{ busyAction === `comment:${detail.finding.stableFindingKey}` ? t('feedback.savingChanges') : t('intelligence.findings.commentBtn') }}
+                            </button>
                         </form>
                     </div>
 
@@ -328,7 +499,20 @@ onMounted(() => { void init(); });
                         </ol>
                     </div>
                 </section>
+                <section v-else-if="detailError" class="workspace-panel lg:col-span-7" role="alert">{{ detailError }} <button class="workspace-button" @click="selectFinding(selectedKey)">{{ t('common.actions.retry') }}</button></section>
             </div>
         </template>
     </ResourceState>
 </template>
+
+<style scoped>
+.finding-workspace { min-width:0; }
+.finding-list, .finding-detail { overflow-wrap:anywhere; }
+@media (min-width:1024px) {
+.finding-workspace { height: max(340px, calc(100dvh - 245px)); }
+.finding-list { height:100%; min-height:0; display:flex; flex-direction:column; }
+.finding-list-scroll { flex:1; overflow-y:auto; overscroll-behavior:contain; padding-right:4px; }
+.finding-detail { max-height:100%; min-height:0; overflow-y:auto; overscroll-behavior:contain; align-self:start; }
+.finding-list nav { flex-shrink:0; }
+}
+</style>

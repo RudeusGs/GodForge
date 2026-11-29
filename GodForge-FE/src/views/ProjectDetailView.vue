@@ -5,8 +5,11 @@ import { useRoute } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { collaborationApi, type ProjectDashboardData } from '@/api/collaboration.api';
 import { jobsOpsApi } from '@/api/jobs.api';
+import { useJobMonitor } from '@/features/intelligence/useJobMonitor';
+import { useRealtimeSubscription } from '@/features/realtime/workspaceRealtime';
 import { useResource } from '@/features/workspace/workspaceState';
 import { hasProjectRole } from '@/features/workspace/projectWorkspace';
+import { useProjectPermissions } from '@/features/workspace/useProjectPermissions';
 import { formatLocaleDate } from '@/i18n';
 import { formatRoleLabel, formatStatusLabel, formatVisibilityLabel } from '@/i18n/labels';
 import ResourceState from '@/components/workspace/ResourceState.vue';
@@ -18,29 +21,55 @@ const { t } = useI18n();
 const dashboard = ref<ProjectDashboardData | null>(null);
 const triggering = ref(false);
 const actionNotice = ref('');
+const analysisMonitor = useJobMonitor();
 
 let dashboardGen = 0;
 
 const context = useWorkspaceContext();
 const { data, loading, error, load } = useResource(() => context.resolve(String(route.params.organizationId), String(route.params.projectId)));
 
+const permissions = useProjectPermissions({
+    role: () => data.value?.project.currentUserRole,
+    mutable: () => data.value?.project.status === 'active' && data.value?.org.status === 'active',
+});
+
+async function loadDashboard(projectId: string, clearBefore = false) {
+    const gen = ++dashboardGen;
+    if (clearBefore) dashboard.value = null;
+    try {
+        const dashRes = await collaborationApi.getDashboard(projectId);
+        if (gen === dashboardGen) dashboard.value = dashRes.data ?? null;
+    } catch {
+        if (gen === dashboardGen && clearBefore) dashboard.value = null;
+    }
+}
+
 watch(() => route.path, load, { immediate: true });
 
 watch(
     () => data.value?.project,
-    async (proj) => {
-        const gen = ++dashboardGen;
-        dashboard.value = null;
-        if (!proj || !hasProjectRole(proj.currentUserRole)) return;
-        try {
-            const dashRes = await collaborationApi.getDashboard(proj.id);
-            if (gen === dashboardGen) dashboard.value = dashRes.data ?? null;
-        } catch {
-            if (gen === dashboardGen) dashboard.value = null;
+    (proj) => {
+        if (!proj || !hasProjectRole(proj.currentUserRole)) {
+            dashboardGen++;
+            dashboard.value = null;
+            return;
         }
+        void loadDashboard(proj.id, true);
     },
     { immediate: true },
 );
+
+useRealtimeSubscription({
+    projectId: () => data.value?.project.id,
+    eventTypes: ['analysis.completed', 'repository.updated', 'job.updated', 'finding.updated', 'asset.updated'],
+    debounceMs: 250,
+    onEvent: () => {
+        const proj = data.value?.project;
+        if (proj && hasProjectRole(proj.currentUserRole)) {
+            void loadDashboard(proj.id, false);
+        }
+    },
+});
 
 const scoreTone = computed<'success' | 'warning' | 'danger' | 'brand'>(() => {
     const score = dashboard.value?.latestHealthScore;
@@ -74,12 +103,27 @@ const trendDelta = computed(() => {
 });
 
 async function triggerAnalysis() {
-    if (!data.value || triggering.value) return;
+    if (!data.value || triggering.value || analysisMonitor.jobId.value) return;
+    const projectId = data.value.project.id;
     triggering.value = true;
     actionNotice.value = '';
     try {
-        await jobsOpsApi.triggerAnalysis(data.value.project.id, { includeAi: false });
+        const res = await jobsOpsApi.triggerAnalysis(projectId, { includeAi: false });
         actionNotice.value = t('workspace.project.analysisQueued');
+        if (res.data?.jobId) {
+            analysisMonitor.track(
+                projectId,
+                res.data.jobId,
+                async () => {
+                    context.clearProject();
+                    await loadDashboard(projectId, false);
+                    actionNotice.value = '';
+                },
+                (message) => {
+                    actionNotice.value = message;
+                },
+            );
+        }
     } catch {
         actionNotice.value = t('workspace.project.analysisFailed');
     } finally {
@@ -112,7 +156,7 @@ async function triggerAnalysis() {
                         <i class="bi bi-diagram-3" aria-hidden="true" />
                         <span>{{ t('workspace.project.openCanvas') }}</span>
                     </router-link>
-                    <button type="button" v-if="data.project.status === 'active' && data.org.status === 'active' && ['projectOwner','maintainer','developer'].includes(data.project.currentUserRole)" class="workspace-button" :disabled="triggering" @click="triggerAnalysis">
+                    <button type="button" v-if="permissions.canTriggerAnalysis.value" class="workspace-button" :disabled="triggering" @click="triggerAnalysis">
                         <i class="bi bi-play-fill" aria-hidden="true" />
                         <span>{{ triggering ? t('workspace.project.queueing') : t('workspace.project.runAnalysis') }}</span>
                     </button>

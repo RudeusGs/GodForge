@@ -59,6 +59,23 @@ Asset owner/uploader, ProjectOwner/Maintainer/Developer, authorized consumers.
 
 - `/api/v1/projects/{projectId}/assets`, versions, grants, manifest and download endpoints
 
+### Asset payload contract
+
+The asset list and asset detail responses share one asset shape. The client must not
+infer these values; they are authoritative on the server.
+
+| Field | Source | Notes |
+|---|---|---|
+| `latestSha256`, `latestMimeType`, `latestSizeBytes` | current version row | `null` when no version exists yet |
+| `latestQuarantineStatus` | current version row | `Clean` or `Quarantined`. A quarantined version may not be previewed or downloaded, so the state travels with the asset instead of being re-derived |
+| `versions[]` | `VaultAssetVersionDto` | exposes `sizeBytes` (stored byte count), `mimeType`, `sha256Hash`, `quarantineStatus`, `uploadedBy`, `createdAt` |
+| `grants[]` | `VaultAssetGrantDto` | per-asset access grants: `subjectType`, `subjectId`, `permission`, `expiresAt` |
+| `recentDownloads[]` | `VaultAssetDownloadAuditDto` | exposes `actorUserId`, `outcome`, `reason`, `createdAt` |
+
+Field names are part of the contract. A client that reads a field the API does not
+send silently compares against `undefined`, which previously let a quarantined asset
+render as previewable and left the access-policy editor without its grants.
+
 ## Related data
 
 - `storage.asset_objects`, `storage.asset_versions`, `storage.asset_permissions`, `storage.asset_manifests`, `storage.asset_download_audits`, `storage.asset_licenses`

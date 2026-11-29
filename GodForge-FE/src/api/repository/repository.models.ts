@@ -20,6 +20,9 @@ export interface RepositoryDto {
   accessGeneration?: number
   accessConfirmedGeneration?: number
   webhookConfirmedAt?: string | null
+  historyBackfillStatus?: string
+  historyIsComplete?: boolean
+  historyIngestedCommitCount?: number
 }
 
 export interface GitIdentityStatusDto {
@@ -68,6 +71,7 @@ export interface RepositoryCommit {
   parentShas: string[]
   treeSha: string
   authorEmail: string
+  authorUsername?: string | null
 }
 
 export interface RepositoryTreeEntry {

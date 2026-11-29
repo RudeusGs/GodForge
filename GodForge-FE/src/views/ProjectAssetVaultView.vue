@@ -1,19 +1,31 @@
 <script setup lang="ts">
 import { i18n as messageCatalog } from '@/i18n';
-import { onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { vaultApi, type VaultAssetDetail, type VaultAssetItem, type VaultManifestEntry, type VaultManifestValidation } from '@/api/vault.api';
+import AssetAccessEditor from '@/components/workspace/AssetAccessEditor.vue';
+import { workspaceError } from '@/features/workspace/workspaceState';
 import axiosClient from '@/api/axiosClient';
 import { downloadAuthorizedFile } from '@/utils/fileDownload';
 import { useProjectIntelligenceContext } from '@/features/intelligence/useProjectContext';
+import { useProjectPermissions } from '@/features/workspace/useProjectPermissions';
 import { formatLocaleDate } from '@/i18n';
 import { formatStatusLabel, formatVisibilityLabel } from '@/i18n/labels';
 import ResourceState from '@/components/workspace/ResourceState.vue';
 import GfBadge from '@/components/ui/GfBadge.vue';
 import GfEmptyState from '@/components/ui/GfEmptyState.vue';
 
+defineProps<{ embedded?: boolean }>();
 const { t } = useI18n();
 const { org, project, loading, error, loadContext } = useProjectIntelligenceContext(false);
+
+// Centralized authorization: the upload affordance is gated by the `assets.upload`
+// permission (maintainer, project owner, developer), which matches the backend
+// `RolePermissions` table instead of a hand-rolled role list.
+const permissions = useProjectPermissions({
+    role: () => project.value?.currentUserRole,
+    mutable: () => project.value?.status === 'active' && org.value?.status === 'active',
+});
 
 const assets = ref<VaultAssetItem[]>([]);
 const manifest = ref<VaultManifestEntry[]>([]);
@@ -23,6 +35,12 @@ const previewUrl = ref<string | null>(null);
 const previewLoading = ref(false);
 const visibilityFilter = ref('');
 const search = ref('');
+// The vault list is paginated end-to-end. Previously the view fetched a single
+// default page and silently hid every protected asset beyond it.
+const page = ref(1);
+const pageSize = 20;
+const totalAssets = ref(0);
+const totalPages = computed(() => Math.max(1, Math.ceil(totalAssets.value / pageSize)));
 const uploadFile = ref<File | null>(null);
 const uploadPath = ref('');
 const uploadVisibility = ref('project');
@@ -38,42 +56,72 @@ function revokePreview() {
     }
 }
 
-onUnmounted(() => { revokePreview(); });
+let selection = 0;
+let listGeneration = 0;
+onUnmounted(() => { selection++; listGeneration++; revokePreview(); });
 
 async function loadVault() {
     if (!project.value) return;
+    const gen = ++listGeneration;
+    try {
     const [aRes, mRes] = await Promise.all([
-        vaultApi.list(project.value.id, { visibility: visibilityFilter.value || undefined, search: search.value.trim() || undefined }),
+        vaultApi.list(project.value.id, { visibility: visibilityFilter.value || undefined, search: search.value.trim() || undefined, page: page.value, pageSize }),
         vaultApi.getManifest(project.value.id).catch(() => ({ data: [] as VaultManifestEntry[] })),
     ]);
+    if (gen !== listGeneration) return;
     assets.value = aRes.data ?? [];
+    totalAssets.value = aRes.meta?.totalCount ?? assets.value.length;
+    // A filter change can move the current page out of range. Clamp instead of
+    // rendering an empty list with no explanation.
+    if (page.value > totalPages.value) {
+        page.value = totalPages.value;
+        await loadVault();
+        return;
+    }
     manifest.value = mRes.data ?? [];
+    } catch (cause) {
+        if (gen === listGeneration) notice.value = workspaceError(cause);
+    }
 }
 
 async function selectAsset(assetId: string) {
     if (!project.value) return;
+    const gen = ++selection;
+    selectedDetail.value = null;
+    previewLoading.value = false;
     revokePreview();
     try {
-        selectedDetail.value = (await vaultApi.getDetail(project.value.id, assetId)).data;
-        const latestMime = selectedDetail.value.asset.latestMimeType ?? '';
-        if (/^image\/(png|jpeg|webp|gif)$/i.test(latestMime) && selectedDetail.value.asset.latestQuarantineStatus !== 'Quarantined') {
+        const detail = (await vaultApi.getDetail(project.value.id, assetId)).data;
+        if (gen !== selection) return;
+        selectedDetail.value = detail;
+        // The API does not project the quarantine state onto the asset itself. It is
+        // authoritative on the version rows, so the current version decides whether
+        // the bytes may be previewed. Reading a field the API never sends silently
+        // compared `undefined` and let a quarantined asset look previewable.
+        const current = detail.versions.find(v => v.versionNumber === detail.asset.currentVersionNumber);
+        const quarantine = current?.quarantineStatus ?? 'Clean';
+        selectedDetail.value.asset.latestQuarantineStatus = quarantine;
+        const latestMime = detail.asset.latestMimeType ?? '';
+        if (/^image\/(png|jpeg|webp|gif)$/i.test(latestMime) && quarantine !== 'Quarantined') {
             previewLoading.value = true;
             try {
-                const grant = (await vaultApi.requestDownload(project.value.id, assetId)).data;
+                const grant = (await vaultApi.requestDownload(project.value.id, assetId, detail.asset.currentVersionNumber)).data;
+                if (gen !== selection) return;
                 if (grant.isExternalSignedUrl) {
                     previewUrl.value = grant.downloadUrl;
                 } else {
                     const res = await axiosClient.get<Blob>(grant.downloadUrl, { responseType: 'blob' });
+                    if (gen !== selection) return;
                     previewUrl.value = URL.createObjectURL(res.data);
                 }
             } catch {
-                revokePreview();
+                if (gen === selection) revokePreview();
             } finally {
-                previewLoading.value = false;
+                if (gen === selection) previewLoading.value = false;
             }
         }
-    } catch {
-        selectedDetail.value = null;
+    } catch (cause) {
+        if (gen === selection) notice.value = workspaceError(cause);
     }
 }
 
@@ -153,8 +201,14 @@ async function init() {
     if (ctx) await loadVault();
 }
 
-watch(visibilityFilter, () => { void loadVault(); });
+watch(visibilityFilter, () => { page.value = 1; void loadVault(); });
 onMounted(() => { void init(); });
+
+function changePage(next: number) {
+    if (next < 1 || next > totalPages.value || next === page.value) return;
+    page.value = next;
+    void loadVault();
+}
 
 const visTone = (v: string) => v === 'owner' ? 'danger' : v === 'selected' ? 'warning' : v === 'project' ? 'brand' : v === 'organization' ? 'accent' : 'success';
 </script>
@@ -162,13 +216,13 @@ const visTone = (v: string) => v === 'owner' ? 'danger' : v === 'selected' ? 'wa
 <template>
     <ResourceState :loading="loading" :error="error" @retry="init">
         <template v-if="project && org">
-            <h1 class="text-2xl font-bold tracking-tight text-[var(--gf-text)]">{{ project.name }} · {{ t('intelligence.vault.title') }}</h1>
-            <p class="mt-1 text-sm text-[var(--gf-text-secondary)]">{{ t('intelligence.vault.subtitle') }}</p>
+            <h1 v-if="!embedded" class="text-2xl font-bold tracking-tight text-[var(--gf-text)]">{{ project.name }} · {{ t('intelligence.vault.title') }}</h1>
+            <p v-if="!embedded" class="mt-1 text-sm text-[var(--gf-text-secondary)]">{{ t('intelligence.vault.subtitle') }}</p>
 
             <p v-if="notice" role="status" class="mb-4 rounded-lg border border-[var(--gf-brand)]/40 bg-[var(--gf-brand-soft)] px-4 py-2.5 text-sm text-[var(--gf-text)]">{{ notice }}</p>
 
             <!-- Drag-and-Drop Upload Panel -->
-            <details v-if="['projectOwner','maintainer','developer'].includes(project.currentUserRole) && project.status === 'active' && org.status === 'active'" class="work-disclosure">
+            <details v-if="permissions.canUploadAssets.value" class="work-disclosure">
                 <summary>{{ t('common.shell.upload') }}</summary>
                 <section class="transition"
                 :class="dragOver ? 'border-[var(--gf-brand)] bg-[var(--gf-brand-soft)]/30' : ''"
@@ -202,7 +256,7 @@ const visTone = (v: string) => v === 'owner' ? 'danger' : v === 'selected' ? 'wa
             <div class="grid gap-4" :class="selectedDetail ? 'lg:grid-cols-[minmax(0,1fr)_minmax(280px,32%)]' : ''">
                 <section class="workspace-panel min-w-0">
                     <div class="flex flex-wrap items-center justify-between gap-3">
-                        <h2 class="text-sm font-semibold text-[var(--gf-text)]">{{ t('intelligence.vault.protectedAssets', { count: assets.length }) }}</h2>
+                        <h2 class="text-sm font-semibold text-[var(--gf-text)]">{{ t('intelligence.vault.protectedAssets', { count: totalAssets }) }}</h2>
                         <div class="flex gap-2">
                             <select v-model="visibilityFilter" :aria-label="$t('ui.filterVisibility')" class="workspace-input mt-0 h-8 w-36 py-1 text-xs">
                                 <option value="">{{ t('intelligence.vault.allScopes') }}</option>
@@ -235,6 +289,14 @@ const visTone = (v: string) => v === 'owner' ? 'danger' : v === 'selected' ? 'wa
                             </div>
                         </article>
                     </div>
+
+                    <nav v-if="totalPages > 1" class="mt-4 flex items-center justify-between gap-2 border-t border-[var(--gf-border)] pt-3 text-xs" :aria-label="$t('ui.pagination')">
+                        <span class="text-[var(--gf-text-muted)]">{{ t('intelligence.findings.pageSummary', { page, pages: totalPages, total: totalAssets }) }}</span>
+                        <div class="flex gap-1.5">
+                            <button type="button" class="workspace-button min-h-7 px-2 py-1 text-xs" :disabled="page <= 1" @click="changePage(page - 1)">{{ t('ui.previous') }}</button>
+                            <button type="button" class="workspace-button min-h-7 px-2 py-1 text-xs" :disabled="page >= totalPages" @click="changePage(page + 1)">{{ t('ui.next') }}</button>
+                        </div>
+                    </nav>
                 </section>
 
                 <!-- Asset Detail + Manifest Validation -->
@@ -245,7 +307,7 @@ const visTone = (v: string) => v === 'owner' ? 'danger' : v === 'selected' ? 'wa
                             <button type="button" class="workspace-button text-xs" @click="validateManifest">{{ t('intelligence.vault.validateChecksums') }}</button>
                         </div>
                         <p v-if="validation" class="mt-3 rounded-lg p-2.5 text-xs" :class="validation.isValid ? 'bg-[var(--gf-success-soft)] text-[var(--gf-success)]' : 'bg-[var(--gf-danger-soft)] text-[var(--gf-danger)]'">
-                            {{ validation.isValid ? t('intelligence.vault.manifestValid', { count: validation.totalEntries }) : t('feedback.manifestErrors', { errors: validation.errors.join('; ') }) }}
+                            {{ validation.isValid ? t('intelligence.vault.manifestValid', { count: validation.totalEntries }) : t('feedback.manifestErrors', { errors: t('feedback.manifestValidationFailed') }) }}
                         </p>
                         <ul v-if="manifest.length" class="mt-3 space-y-1.5 font-mono text-[11px]">
                             <li v-for="m in manifest" :key="m.logicalPath" class="flex justify-between gap-2 rounded bg-[var(--gf-canvas)] px-2.5 py-1.5">
@@ -267,6 +329,7 @@ const visTone = (v: string) => v === 'owner' ? 'danger' : v === 'selected' ? 'wa
                                 {{ t('intelligence.vault.authorizedPreview', { mime: selectedDetail.asset.latestMimeType }) }}
                             </span>
                         </div>
+                        <AssetAccessEditor v-if="project.status === 'active' && org.status === 'active'" :key="selectedDetail.asset.id" :detail="selectedDetail" :role="project.currentUserRole" @saved="selectAsset(selectedDetail.asset.id); loadVault()" />
                         <h3 class="mt-4 text-[11px] font-semibold uppercase tracking-wider text-[var(--gf-text-muted)]">{{ t('intelligence.vault.versionsHeading') }}</h3>
                         <ul class="mt-2 space-y-1.5 text-xs">
                             <li v-for="v in selectedDetail.versions" :key="v.id" class="flex justify-between rounded bg-[var(--gf-canvas)] px-2.5 py-1.5 font-mono">

@@ -1,5 +1,91 @@
 name: godforge
 
+# Complete single-command GodForge full-stack deployment:
+#   docker compose up -d --build
+#
+# Services:
+#   - Web UI (Nginx + Vue 3):  http://localhost:${FRONTEND_PORT:-8080}
+#   - API / Swagger:           http://localhost:${API_PORT:-15072}/swagger
+#   - Forgejo 15 (Hosted Git): http://localhost:${FORGEJO_HTTP_PORT:-3000} (SSH: ${FORGEJO_SSH_PORT:-2222})
+#   - Mailpit (Email UI):      http://localhost:${MAILPIT_HTTP_PORT:-8025}
+#   - MinIO (Asset Vault UI):  http://localhost:${MINIO_CONSOLE_PORT:-9001}
+#   - RabbitMQ Management:     http://localhost:${RABBITMQ_MANAGEMENT_PORT:-15672}
+
+x-forgejo-environment: &forgejo-environment
+  FORGEJO__database__DB_TYPE: postgres
+  FORGEJO__database__HOST: forgejo-db:5432
+  FORGEJO__database__NAME: ${FORGEJO_DB_NAME:-forgejo}
+  FORGEJO__database__USER: ${FORGEJO_DB_USER:-forgejo}
+  FORGEJO__database__PASSWD: ${FORGEJO_DB_PASSWORD:-forgejo_local_password}
+  FORGEJO__security__INSTALL_LOCK: "true"
+  FORGEJO__security__SECRET_KEY: ${FORGEJO_INSTANCE_SECRET:-godforge-root-forgejo-instance-secret-3333333333333333333333}
+  FORGEJO__server__ROOT_URL: http://localhost:${FORGEJO_HTTP_PORT:-3000}/
+  FORGEJO__server__START_SSH_SERVER: "true"
+  FORGEJO__server__SSH_DOMAIN: localhost
+  FORGEJO__server__SSH_LISTEN_PORT: "2222"
+  FORGEJO__server__SSH_PORT: "${FORGEJO_SSH_PORT:-2222}"
+  FORGEJO__service__DISABLE_REGISTRATION: "true"
+  FORGEJO__repository__DEFAULT_PRIVATE: private
+  FORGEJO__repository__FORCE_PRIVATE: "true"
+  FORGEJO__actions__ENABLED: "false"
+  FORGEJO__webhook__ALLOWED_HOST_LIST: api
+  FORGEJO__webhook__DELIVER_TIMEOUT: "5"
+
+x-backend-environment: &backend-environment
+  HOME: /tmp
+  ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=${POSTGRES_DB:-godforge};Username=${POSTGRES_USER:-godforge};Password=${POSTGRES_PASSWORD:-godforge_local_password}
+  ConnectionStrings__Redis: redis:6379,abortConnect=false
+  RabbitMQ__Enabled: "true"
+  RabbitMQ__HostName: rabbitmq
+  RabbitMQ__Port: "5672"
+  RabbitMQ__UserName: ${RABBITMQ_DEFAULT_USER:-godforge}
+  RabbitMQ__Password: ${RABBITMQ_DEFAULT_PASS:-godforge_local_password}
+  RabbitMQ__VirtualHost: /
+  SecretHashing__Key: ${SecretHashing__Key:-godforge-root-secret-hashing-key-1111111111111111111111}
+  OutboxEncryption__Key: ${OutboxEncryption__Key:-godforge-root-outbox-encryption-key-22222222222222222222}
+  # Email delivery: defaults to Mailpit (captured in http://localhost:8025 with optional Gmail SMTP relay).
+  # To bypass Mailpit and send directly via external SMTP, set DOCKER_EMAIL_SMTP_HOST/PORT/ENABLE_SSL/USERNAME/PASSWORD in .env.
+  Email__Smtp__Host: ${DOCKER_EMAIL_SMTP_HOST:-mailpit}
+  Email__Smtp__Port: "${DOCKER_EMAIL_SMTP_PORT:-1025}"
+  Email__Smtp__EnableSsl: "${DOCKER_EMAIL_SMTP_ENABLE_SSL:-false}"
+  Email__Smtp__UserName: ${DOCKER_EMAIL_SMTP_USERNAME:-}
+  Email__Smtp__Password: ${DOCKER_EMAIL_SMTP_PASSWORD:-}
+  Email__Smtp__FromEmail: ${Email__Smtp__FromEmail:-noreply@godforge.local}
+  Email__Smtp__FromName: ${Email__Smtp__FromName:-GodForge Local}
+  Frontend__BaseUrl: http://localhost:${FRONTEND_PORT:-8080}
+  Frontend__AllowedOrigins__0: http://localhost:${FRONTEND_PORT:-8080}
+  Frontend__AllowedOrigins__1: http://127.0.0.1:${FRONTEND_PORT:-8080}
+  Frontend__AllowedOrigins__2: http://localhost:5173
+  Frontend__AllowedOrigins__3: http://127.0.0.1:5173
+  Gemini__Enabled: ${Gemini__Enabled:-false}
+  Gemini__ApiKey: ${Gemini__ApiKey:-}
+  Gemini__Model: ${Gemini__Model:-gemini-3.8-flash}
+  Gemini__Endpoint: ${Gemini__Endpoint:-https://generativelanguage.googleapis.com}
+  Forgejo__Enabled: "true"
+  Forgejo__BaseUrl: http://forgejo:3000
+  Forgejo__PublicUrl: http://localhost:${FORGEJO_HTTP_PORT:-3000}
+  Forgejo__AllowLocalHttp: "true"
+  Forgejo__ApiToken: ${DOCKER_FORGEJO_API_TOKEN:-}
+  Forgejo__WebhookSecret: ${DOCKER_FORGEJO_WEBHOOK_SECRET:-}
+  Forgejo__WebhookUrl: http://api:8080/api/v1/webhooks/forgejo
+  Forgejo__SshHost: localhost
+  Forgejo__SshPort: "${FORGEJO_SSH_PORT:-2222}"
+  ForgejoIdentityProvisioning__Enabled: "true"
+  ForgejoIdentityProvisioning__BaseUrl: http://forgejo:3000
+  ForgejoIdentityProvisioning__PublicUrl: http://localhost:${FORGEJO_HTTP_PORT:-3000}
+  ForgejoIdentityProvisioning__AllowLocalHttp: "true"
+  ForgejoIdentityProvisioning__AdminApiToken: ${DOCKER_FORGEJO_PROVISIONER_TOKEN:-}
+  MinIO__Enabled: "true"
+  MinIO__Endpoint: http://minio:9000
+  MinIO__PublicEndpoint: http://localhost:${MINIO_API_PORT:-9000}
+  MinIO__BucketName: ${MINIO_BUCKET_NAME:-godforge-vault}
+  MinIO__AccessKey: ${MINIO_ROOT_USER:-godforge}
+  MinIO__SecretKey: ${MINIO_ROOT_PASSWORD:-godforge_local_password}
+  MinIO__SignedUrlTtlSeconds: "300"
+  MinIO__LocalFallbackRoot: /tmp/godforge-vault
+  RepositoryProcessing__AllowPrivateNetworkRemotes: "true"
+  RepositoryProcessing__AllowedRemoteHosts__0: forgejo
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -8,28 +94,28 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-godforge_local_password}
       POSTGRES_DB: ${POSTGRES_DB:-godforge}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
     volumes:
       - godforge_postgres_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-godforge} -d ${POSTGRES_DB:-godforge}"]
-      interval: 10s
+      interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 20
     networks: [godforge_network]
 
   redis:
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "${REDIS_PORT:-6379}:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     volumes:
       - godforge_redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
+      interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 20
     networks: [godforge_network]
 
   rabbitmq:
@@ -38,45 +124,59 @@ services:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-godforge}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-godforge_local_password}
     ports:
-      - "${RABBITMQ_AMQP_PORT:-5672}:5672"
-      - "${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
+      - "127.0.0.1:${RABBITMQ_AMQP_PORT:-5672}:5672"
+      - "127.0.0.1:${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
     volumes:
       - godforge_rabbitmq_data:/var/lib/rabbitmq
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
+      interval: 5s
+      timeout: 10s
+      retries: 20
     networks: [godforge_network]
 
   minio:
-    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    image: bitnamilegacy/minio:2025.4.22@sha256:50cec18ac4184af4671a78aedd5554942c8ae105d51a465fa82037949046da01
+    entrypoint: [/opt/bitnami/minio/bin/minio]
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-godforge}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-godforge_local_password}
-    command: server /data --console-address ":9001"
+    command: server /bitnami/minio/data --console-address ":9001"
     ports:
-      - "${MINIO_API_PORT:-9000}:9000"
-      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+      - "127.0.0.1:${MINIO_API_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
     volumes:
-      - godforge_minio_data:/data
+      - godforge_minio_data:/bitnami/minio/data
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
-      interval: 10s
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:9000/minio/health/live"]
+      interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 20
     networks: [godforge_network]
 
   mailpit:
     image: axllent/mailpit:v1.27
+    environment:
+      MP_DATABASE: /data/mailpit.db
+      MP_SMTP_AUTH_ACCEPT_ANY: "true"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "true"
+      # Optional SMTP Relay (auto-wired from .env Gmail/SMTP settings so captured emails can be Released or auto-relayed)
+      MP_SMTP_RELAY_HOST: ${MAILPIT_RELAY_HOST:-${Email__Smtp__Host:-}}
+      MP_SMTP_RELAY_PORT: "${MAILPIT_RELAY_PORT:-${Email__Smtp__Port:-587}}"
+      MP_SMTP_RELAY_STARTTLS: "${MAILPIT_RELAY_STARTTLS:-${Email__Smtp__EnableSsl:-true}}"
+      MP_SMTP_RELAY_AUTH: "${MAILPIT_RELAY_AUTH:-plain}"
+      MP_SMTP_RELAY_USERNAME: ${MAILPIT_RELAY_USERNAME:-${Email__Smtp__UserName:-}}
+      MP_SMTP_RELAY_PASSWORD: ${MAILPIT_RELAY_PASSWORD:-${Email__Smtp__Password:-}}
+      MP_SMTP_RELAY_ALL: "${MAILPIT_RELAY_ALL:-false}"
     ports:
-      - "${MAILPIT_SMTP_PORT:-1025}:1025"
-      - "${MAILPIT_HTTP_PORT:-8025}:8025"
+      - "127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025"
+      - "127.0.0.1:${MAILPIT_HTTP_PORT:-8025}:8025"
+    volumes:
+      - godforge_mailpit_data:/data
     networks: [godforge_network]
 
   forgejo-db:
     image: postgres:16-alpine
-    profiles: ["hosted-git"]
     environment:
       POSTGRES_USER: ${FORGEJO_DB_USER:-forgejo}
       POSTGRES_PASSWORD: ${FORGEJO_DB_PASSWORD:-forgejo_local_password}
@@ -85,34 +185,141 @@ services:
       - forgejo_postgres_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${FORGEJO_DB_USER:-forgejo} -d ${FORGEJO_DB_NAME:-forgejo}"]
-      interval: 10s
+      interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 20
     networks: [godforge_network]
 
   forgejo:
-    image: codeberg.org/forgejo/forgejo:11-rootless
-    profiles: ["hosted-git"]
+    image: codeberg.org/forgejo/forgejo:15.0.11-rootless@sha256:3cd6bc2b74c87cbde0a0fd527c9665cb416f5a0540dee54fe5afb3fa2df9f40c
     depends_on:
       forgejo-db:
         condition: service_healthy
     environment:
-      USER_UID: 1000
-      USER_GID: 1000
-      FORGEJO__database__DB_TYPE: postgres
-      FORGEJO__database__HOST: forgejo-db:5432
-      FORGEJO__database__NAME: ${FORGEJO_DB_NAME:-forgejo}
-      FORGEJO__database__USER: ${FORGEJO_DB_USER:-forgejo}
-      FORGEJO__database__PASSWD: ${FORGEJO_DB_PASSWORD:-forgejo_local_password}
-      FORGEJO__server__ROOT_URL: http://localhost:${FORGEJO_HTTP_PORT:-3000}/
-      FORGEJO__server__SSH_PORT: ${FORGEJO_SSH_PORT:-2222}
-      FORGEJO__service__DISABLE_REGISTRATION: "true"
+      <<: *forgejo-environment
     ports:
       - "127.0.0.1:${FORGEJO_HTTP_PORT:-3000}:3000"
       - "127.0.0.1:${FORGEJO_SSH_PORT:-2222}:2222"
     volumes:
       - forgejo_data:/var/lib/gitea
       - forgejo_config:/etc/gitea
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--spider", "http://localhost:3000/api/v1/version"]
+      interval: 3s
+      timeout: 5s
+      retries: 60
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    networks: [godforge_network]
+
+  forgejo-bootstrap:
+    image: codeberg.org/forgejo/forgejo:15.0.11-rootless@sha256:3cd6bc2b74c87cbde0a0fd527c9665cb416f5a0540dee54fe5afb3fa2df9f40c
+    restart: "no"
+    depends_on:
+      forgejo:
+        condition: service_healthy
+    environment:
+      <<: *forgejo-environment
+    entrypoint: ["/bin/sh", "-c", "tr -d '\\r' < /scripts/forgejo-bootstrap.sh | sh"]
+    volumes:
+      - forgejo_data:/var/lib/gitea
+      - forgejo_config:/etc/gitea
+      - ./docker/forgejo-bootstrap.sh:/scripts/forgejo-bootstrap.sh:ro
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    networks: [godforge_network]
+
+  api:
+    build:
+      context: .
+      dockerfile: GodForge-BE/Dockerfile
+      target: api
+    user: "1000:1000"
+    environment:
+      <<: *backend-environment
+      ASPNETCORE_ENVIRONMENT: Development
+      Jwt__Secret: ${Jwt__Secret:-godforge-root-jwt-signing-key-0000000000000000000000000000}
+      Jwt__Issuer: ${Jwt__Issuer:-GodForge}
+      Jwt__Audience: ${Jwt__Audience:-GodForgeUsers}
+      Jwt__ExpiryMinutes: "${Jwt__ExpiryMinutes:-15}"
+      ProtectedAssetGuard__RepositoryRootPath: /forgejo-repositories/git/repositories
+    ports:
+      - "127.0.0.1:${API_PORT:-15072}:8080"
+    volumes:
+      - forgejo_data:/forgejo-repositories
+      - godforge_workspaces:/workspaces:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+      forgejo:
+        condition: service_healthy
+      forgejo-bootstrap:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8080/health/ready"]
+      interval: 3s
+      timeout: 5s
+      start_period: 60s
+      retries: 30
+    read_only: true
+    tmpfs: ["/tmp:size=128m"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    networks: [godforge_network]
+
+  worker:
+    build:
+      context: .
+      dockerfile: GodForge-BE/Dockerfile
+      target: worker
+    user: "1000:1000"
+    environment:
+      <<: *backend-environment
+      DOTNET_ENVIRONMENT: Production
+    depends_on:
+      api:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      forgejo:
+        condition: service_healthy
+      forgejo-bootstrap:
+        condition: service_completed_successfully
+    volumes:
+      - forgejo_data:/forgejo-repositories:ro
+      - godforge_workspaces:/workspaces
+    read_only: true
+    tmpfs: ["/tmp:size=128m"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    cpus: 2
+    mem_limit: 1g
+    networks: [godforge_network]
+
+  frontend:
+    build:
+      context: ./GodForge-FE
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: /api/v1
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1/healthz"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
     networks: [godforge_network]
 
 networks:
@@ -124,6 +331,8 @@ volumes:
   godforge_redis_data:
   godforge_rabbitmq_data:
   godforge_minio_data:
+  godforge_mailpit_data:
+  godforge_workspaces:
   forgejo_postgres_data:
   forgejo_data:
   forgejo_config:

@@ -69,8 +69,8 @@ const RECOMMENDATIONS_VI: Record<string, string> = {
     GODOT_TEXT_FILE_TOO_LARGE: 'Chia nhỏ tệp cấu hình/mã nguồn hoặc giảm dung lượng dữ liệu nhúng trực tiếp.',
     GODOT_GENERATED_CACHE_COMMITTED: 'Thêm .godot/ và .import/ vào .gitignore và gỡ các tệp cache khỏi chỉ mục Git.',
     GODOT_CIRCULAR_DEPENDENCY: 'Phá vỡ phụ thuộc vòng bằng Godot signal, event bus autoload hoặc tách giao diện.',
-    GODOT_ORPHAN_ASSET: 'Xóa tài nguyên không dùng đến hoặc liên kết chúng thông qua scene/resource hay Asset Vault manifest.',
-    GODOT_ASSET_ORPHAN: 'Xóa tài nguyên không dùng đến hoặc liên kết chúng thông qua scene/resource hay Asset Vault manifest.',
+    GODOT_ORPHAN_ASSET: 'Kiểm tra tham chiếu động, scene/resource và Asset Vault manifest; chỉ xóa sau khi xác nhận tài nguyên không được dùng.',
+    GODOT_ASSET_ORPHAN: 'Kiểm tra tham chiếu động, scene/resource và Asset Vault manifest; chỉ xóa sau khi xác nhận tài nguyên không được dùng.',
     GODOT_ASSET_OVERSIZED: 'Nén tài nguyên dung lượng lớn hoặc chuyển tệp nhị phân vào GodForge Asset Vault.',
     GODOT_DUPLICATE_ASSET: 'Hợp nhất các tệp có nội dung giống hệt nhau và tham chiếu về một đường dẫn chuẩn duy nhất.',
     REPOSITORY_FILE_LIMIT_EXCEEDED: 'Loại trừ các thư mục tự sinh không cần thiết hoặc tách tài nguyên nhị phân sang Asset Vault.',
@@ -142,8 +142,11 @@ function localizeVietnameseMessage(ruleCode: string, filePath: string | null | u
             return `Tệp scene '${filePath || ''}' vượt ngưỡng 1 MiB, có thể gây khó khăn cho việc rà soát và tải runtime.`;
         case 'GODOT_TEXT_FILE_TOO_LARGE':
             return `Tệp văn bản '${filePath || ''}' vượt giới hạn kích thước phân tích an toàn.`;
-        case 'GODOT_RESOURCE_MISSING':
+        case 'GODOT_RESOURCE_MISSING': {
+            const missing = /^Referenced resource does not exist:\s*(.+)$/.exec(originalMessage);
+            if (missing) return `Trong '${filePath || 'dự án'}', không tìm thấy tài nguyên '${missing[1]}'.`;
             return `Thiếu tài nguyên được tham chiếu trong '${filePath || 'dự án'}': ${originalMessage}`;
+        }
         case 'GODOT_RESOURCE_PATH_INVALID':
             return `Đường dẫn tài nguyên không hợp lệ trong '${filePath || 'dự án'}': ${originalMessage}`;
         case 'GODOT_ASSET_ORPHAN':

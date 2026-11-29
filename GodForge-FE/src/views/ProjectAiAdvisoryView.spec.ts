@@ -2,8 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import { ref } from 'vue';
+import { AxiosError } from 'axios';
+import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import ProjectAiAdvisoryView from './ProjectAiAdvisoryView.vue';
 import { intelligenceApi, type AiAdvisoryResponse } from '@/api/intelligence.api';
+import { repositoryApi } from '@/api/repository/repository.api';
 import { i18n, setAppLocale } from '@/i18n';
 
 const mockOrg = ref({ id: 'org-1', name: 'Demo Studio', slug: 'demo-studio', status: 'active', currentUserRole: 'organizationOwner', version: 1, createdAt: '' });
@@ -14,6 +17,7 @@ const mockSelectedCommit = ref('aaaa1111bbbb2222cccc3333dddd4444eeee5555');
 vi.mock('@/features/intelligence/useProjectContext', () => ({
     useProjectIntelligenceContext: () => ({
         org: mockOrg,
+        canAnalyze: ref(true),
         project: mockProject,
         revisions: mockRevisions,
         selectedCommit: mockSelectedCommit,
@@ -148,5 +152,139 @@ describe('ProjectAiAdvisoryView language-aware behavior', () => {
         expect(i18n.global.locale.value).toBe('en-US'); // Global app language unchanged!
         expect(getSpy).toHaveBeenCalledWith('proj-1', mockSelectedCommit.value, 'vi-VN');
         expect(wrapper.find('[data-testid="ai-missing-locale-banner"]').exists()).toBe(true);
+    });
+
+    it('polls the EXACT job id returned by the trigger', async () => {
+        vi.useFakeTimers();
+        try {
+            vi.spyOn(intelligenceApi, 'getAiAdvisory').mockImplementation(async (_pid, _sha, loc) => ({
+                data: loc === 'vi-VN' ? viMissingWithEnAlternate : enAdvisory,
+                meta: { correlationId: 'c1' },
+            }));
+            vi.spyOn(intelligenceApi, 'triggerAiAdvisory').mockResolvedValue({
+                data: { jobId: 'job-exact-0001' },
+                meta: { correlationId: 'c2' },
+            });
+            const operationSpy = vi.spyOn(repositoryApi, 'operation').mockResolvedValue({
+                data: { status: 'Running' },
+                meta: { correlationId: 'c3' },
+            });
+
+            const wrapper = await mountView();
+            const genBtn = wrapper.findAll('button').find(b => b.text().includes('Generate advisory') || b.text().includes('Tạo tư vấn'));
+            expect(genBtn).toBeDefined();
+            await genBtn!.trigger('click');
+            await vi.advanceTimersByTimeAsync(3000);
+
+            // The job must be polled by the EXACT id the server returned, never by a
+            // guessed or "latest" identifier.
+            expect(operationSpy).toHaveBeenCalled();
+            expect(operationSpy.mock.calls.every(call => call[1] === 'job-exact-0001')).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('clears the running notice and reloads the advisory when the tracked job completes', async () => {
+        vi.useFakeTimers();
+        try {
+            const getSpy = vi.spyOn(intelligenceApi, 'getAiAdvisory').mockImplementation(async (_pid, _sha, loc) => ({
+                data: loc === 'vi-VN' ? viMissingWithEnAlternate : enAdvisory,
+                meta: { correlationId: 'c1' },
+            }));
+            vi.spyOn(intelligenceApi, 'triggerAiAdvisory').mockResolvedValue({
+                data: { jobId: 'job-done-00001' },
+                meta: { correlationId: 'c2' },
+            });
+            vi.spyOn(repositoryApi, 'operation').mockResolvedValue({
+                data: { status: 'Completed' },
+                meta: { correlationId: 'c3' },
+            });
+
+            const wrapper = await mountView();
+            const before = getSpy.mock.calls.length;
+            const genBtn = wrapper.findAll('button').find(b => b.text().includes('Generate advisory') || b.text().includes('Tạo tư vấn'));
+            await genBtn!.trigger('click');
+            await vi.advanceTimersByTimeAsync(3000);
+
+            // The job completed: the "in flight" notice must be gone (the job is no
+            // longer running) and the advisory must have been reloaded.
+            expect(wrapper.text()).not.toContain('An AI advisory job (');
+            expect(getSpy.mock.calls.length).toBeGreaterThan(before);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('keeps the running job notice bound to the job locale when the interface language changes', async () => {
+        vi.spyOn(intelligenceApi, 'getAiAdvisory').mockImplementation(async (_pid, _sha, loc) => ({
+            data: loc === 'vi-VN' ? viMissingWithEnAlternate : enAdvisory,
+            meta: { correlationId: 'c1' },
+        }));
+        vi.spyOn(intelligenceApi, 'triggerAiAdvisory').mockResolvedValue({
+            data: { jobId: 'job-vi-abcdefgh' },
+            meta: { correlationId: 'c2' },
+        });
+        // The job never completes during this test: it stays "Running".
+        vi.spyOn(repositoryApi, 'operation').mockResolvedValue({
+            data: { status: 'Running' },
+            meta: { correlationId: 'c3' },
+        });
+
+        const wrapper = await mountView();
+        const genBtn = wrapper.findAll('button').find(b => b.text().includes('Generate advisory') || b.text().includes('Tạo tư vấn'));
+        await genBtn!.trigger('click');
+        await flushPromises();
+
+        expect(wrapper.text()).toContain('job-vi-a');
+
+        // Switch the interface language. The running job notice must survive, still
+        // bound to the job's own output locale.
+        setAppLocale('vi-VN');
+        await flushPromises();
+        expect(wrapper.text()).toContain('job-vi-a');
+    });
+
+    it('does not blank the advisory panel while a reload is in flight', async () => {
+        let release: (() => void) | undefined;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        vi.spyOn(intelligenceApi, 'getAiAdvisory').mockImplementation(async (_pid, _sha, loc) => {
+            if (!release) {
+                await gate;
+            }
+            return { data: loc === 'vi-VN' ? viMissingWithEnAlternate : enAdvisory, meta: { correlationId: 'c1' } };
+        });
+
+        const wrapper = await mountView();
+        expect(wrapper.text()).toContain('English architecture overview');
+        release?.();
+        await flushPromises();
+    });
+
+    it('renders a proper empty state (not a broken-resource error) when the revision has no advisory yet', async () => {
+        // The backend answers ADVISORY_NOT_FOUND (404) when a revision simply has no
+        // advisory. That is a normal empty state and must not surface as an error panel.
+        vi.spyOn(intelligenceApi, 'getAiAdvisory').mockRejectedValue(
+            new AxiosError(
+                'Request failed with status code 404',
+                'ERR_BAD_REQUEST',
+                {} as InternalAxiosRequestConfig,
+                undefined,
+                {
+                    status: 404,
+                    data: { error: { code: 'ADVISORY_NOT_FOUND', message: 'No AI advisory found for this project.' } },
+                } as AxiosResponse,
+            ),
+        );
+
+        const wrapper = await mountView();
+
+        const emptyState = wrapper.find('[data-testid="ai-advisory-empty-state"]');
+        expect(emptyState.exists()).toBe(true);
+        // The resource-level error panel must NOT be rendered.
+        expect(wrapper.text()).not.toContain('The requested resource does not exist');
+        // The empty state still offers the explicit generation action.
+        const genBtn = emptyState.findAll('button').find(b => b.text().includes('Generate advisory'));
+        expect(genBtn).toBeDefined();
     });
 });

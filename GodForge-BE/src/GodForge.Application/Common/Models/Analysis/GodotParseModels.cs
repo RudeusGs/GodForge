@@ -91,6 +91,16 @@ public sealed record ParsedDiagnostic(
     int? Line,
     int? Column);
 
+/// <summary>
+/// The canonical result of parsing a revision.
+///
+/// <para>
+/// Every downstream projection — the dependency graph, the health rules, the
+/// architecture modules, the API surface and the UI — is derived from this
+/// single result. No component infers its own dependency relationships, so
+/// two views can never disagree about the architecture of the project.
+/// </para>
+/// </summary>
 public sealed record GodotParseResult(
     string ParserVersion,
     string ValidationStatus,
@@ -106,7 +116,20 @@ public sealed record GodotParseResult(
     IReadOnlyList<ParsedResource> Resources,
     IReadOnlyList<ParsedAsset> Assets,
     IReadOnlyList<ParsedDependency> Dependencies,
-    IReadOnlyList<ParsedDiagnostic> Diagnostics);
+    IReadOnlyList<ParsedDiagnostic> Diagnostics,
+    // ---- Code intelligence -------------------------------------------------
+    // The Godot project root the analysis was performed against. It is not
+    // necessarily the repository root, so every `res://` path must be resolved
+    // through it.
+    string? ProjectRootPath = null,
+    IReadOnlyList<string>? CandidateProjectRoots = null,
+    bool IsProjectRootAmbiguous = false,
+    IReadOnlyList<ParsedCodeSymbol>? Symbols = null,
+    IReadOnlyList<ParsedCodeReference>? References = null,
+    IReadOnlyList<ParsedCodeModule>? Modules = null,
+    IReadOnlyList<ParsedCodeModuleEdge>? ModuleEdges = null,
+    IReadOnlyList<string>? AutoloadNames = null,
+    string? ResolverVersion = null);
 
 public sealed record IncrementalParseResult(
     GodotParseResult Result,
