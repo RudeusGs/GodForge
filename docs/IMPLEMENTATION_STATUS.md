@@ -2,6 +2,8 @@
 
 This document reflects the verified implementation state of GodForge based on executable source code and freshly executed automated verification suites.
 
+On 2026-11-29 the backend Compose stack started on fresh volumes with the digest-pinned Bitnami distribution of MinIO 2025.4.22. The HTTP smoke suite passed all 41 assertions, including tenant isolation, membership revocation and session invalidation. The [PR #14 checks](https://github.com/RudeusGs/GodForge/pull/14/checks) track the full Linux CI result for each revision.
+
 ---
 
 ## 1. Feature Implementation Matrix
