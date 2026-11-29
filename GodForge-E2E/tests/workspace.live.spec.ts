@@ -454,7 +454,7 @@ test('TC-WORKSPACE-LIVE-002: end-to-end organization invitations via Mailpit, ro
     // Removed user immediately loses access to the organization
     await page.reload();
     await expect(page.getByRole('alert')).toContainText(
-      'This workspace is unavailable or you no longer have access.'
+      'This workspace, project, or resource is unavailable or could not be found.'
     );
 
     // 8. Collaborator (OrganizationOwner) requests organization deletion in Settings -> Danger zone
