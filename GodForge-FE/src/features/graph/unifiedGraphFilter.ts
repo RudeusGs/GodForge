@@ -184,7 +184,7 @@ export const QUICK_FILTER_PRESETS: readonly GraphQuickPresetDefinition[] = [
             sourceNodeTypes: ['scene', 'gdscript', 'csharp'],
             targetNodeTypes: ['scene', 'gdscript', 'csharp'],
             fileRelations: [],
-            symbolReferenceKinds: ['signal_emit', 'signal_connect', 'callback_reference'],
+            symbolReferenceKinds: ['signal_emit', 'signal_connect', 'signal_disconnect', 'callback_reference'],
             includeFileEdges: false,
             includeSymbolReferences: true,
         },

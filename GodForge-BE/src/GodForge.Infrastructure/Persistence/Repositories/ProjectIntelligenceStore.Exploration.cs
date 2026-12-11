@@ -1731,6 +1731,7 @@ public sealed partial class ProjectIntelligenceStore
                 case CodeReferenceKinds.PropertyReadWrite: PropertyReadWrites++; break;
                 case CodeReferenceKinds.SignalEmit:
                 case CodeReferenceKinds.SignalConnect:
+                case CodeReferenceKinds.SignalDisconnect:
                 case CodeReferenceKinds.CallbackReference:
                     Signals++;
                     break;
@@ -1784,6 +1785,7 @@ public sealed partial class ProjectIntelligenceStore
                 case CodeReferenceKinds.PropertyReadWrite: PropertyReadWriteCount++; break;
                 case CodeReferenceKinds.SignalEmit:
                 case CodeReferenceKinds.SignalConnect:
+                case CodeReferenceKinds.SignalDisconnect:
                 case CodeReferenceKinds.CallbackReference:
                     SignalCount++;
                     break;

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -12,7 +13,7 @@ namespace GodForge.Infrastructure.Analysis;
 
 public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> settings) : IGodotParserEngine
 {
-    public const string CurrentParserVersion = "1.0.0";
+    public const string CurrentParserVersion = "2.0.0";
 
     private static readonly HashSet<string> IgnoredDirectories = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -68,13 +69,18 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
         RegexOptions.Compiled | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
     private static readonly Regex PropExtResourceRegex = new(
         @"ExtResource\(\s*""?(?<id>[^""\)\s]+)""?\s*\)", RegexOptions.Compiled | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
-    private static readonly Regex ScriptRefRegex = new(
-        @"(?<op>extends|preload|load)\s*\(?\s*""(?<path>res://[^""]+)""", RegexOptions.Compiled | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
     private static readonly Regex SecretPatternRegex = new(
         @"(?:AKIA[0-9A-Z]{16}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|ghp_[A-Za-z0-9]{36}|AIza[0-9A-Za-z\-_]{35}|(?:api_key|secret_key|password|access_token)\s*=\s*""[^""\s]{12,}"")",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
+    private const long ManifestMaxBytes = 1024 * 1024;
+
     private readonly RepositoryProcessingSettings _settings = settings.Value;
+    // Level-1 per-file extraction cache reused across incremental analyses of the same engine instance.
+    private readonly GdscriptFileArtifactCache _gdscriptCache = new();
+
+    /// <summary>Metrics from the most recent code intelligence execution (for benchmarks & observability).</summary>
+    public CodeIntelligenceMetrics? LastCodeIntelligenceMetrics { get; private set; }
 
     public async Task<GodotParseResult> ParseWorkspaceAsync(string workspacePath, CancellationToken cancellationToken = default)
     {
@@ -88,86 +94,33 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
         var resources = new List<ParsedResource>();
         var assets = new List<ParsedAsset>();
         var dependencies = new List<ParsedDependency>();
-        // The GDScript sources of the revision, retained for the semantic code
-        // intelligence stage.
         var gdscriptSources = new Dictionary<string, string>(StringComparer.Ordinal);
+        var gdscriptHashes = new Dictionary<string, string>(StringComparer.Ordinal);
+        var uidTargets = new Dictionary<string, string>(StringComparer.Ordinal);
 
-        var safeFiles = new List<string>();
-        var generatedCacheDetected = false;
-        var symlinkEscapeDetected = false;
-
-        // Walk safely without following reparse points / symlinks
-        var dirStack = new Stack<string>();
-        dirStack.Push(root);
-        while (dirStack.Count > 0)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var currentDir = dirStack.Pop();
-            IEnumerable<string> subDirs;
-            try { subDirs = Directory.EnumerateDirectories(currentDir).OrderBy(d => d, StringComparer.Ordinal); }
-            catch (IOException) { continue; }
-            catch (UnauthorizedAccessException) { continue; }
-
-            foreach (var dir in subDirs)
-            {
-                var name = Path.GetFileName(dir);
-                if (IgnoredDirectories.Contains(name)) continue;
-                var dirInfo = new DirectoryInfo(dir);
-                if ((dirInfo.Attributes & FileAttributes.ReparsePoint) != 0 || dirInfo.LinkTarget is not null)
-                {
-                    symlinkEscapeDetected = true;
-                    diagnostics.Add(new(ToRelative(root, dir), "critical", "GODOT_SYMLINK_ESCAPE", "Symbolic link directory rejected for workspace safety.", null, null));
-                    continue;
-                }
-                if (GeneratedCacheDirectories.Contains(name))
-                {
-                    generatedCacheDetected = true;
-                    continue;
-                }
-                dirStack.Push(dir);
-            }
-
-            IEnumerable<string> filesInDir;
-            try { filesInDir = Directory.EnumerateFiles(currentDir).OrderBy(f => f, StringComparer.Ordinal); }
-            catch (IOException) { continue; }
-            catch (UnauthorizedAccessException) { continue; }
-
-            foreach (var file in filesInDir)
-            {
-                var fileInfo = new FileInfo(file);
-                if ((fileInfo.Attributes & FileAttributes.ReparsePoint) != 0 || fileInfo.LinkTarget is not null)
-                {
-                    symlinkEscapeDetected = true;
-                    diagnostics.Add(new(ToRelative(root, file), "critical", "GODOT_SYMLINK_ESCAPE", "Symbolic link file rejected for workspace safety.", null, null));
-                    continue;
-                }
-                safeFiles.Add(file);
-            }
-        }
+        var (safeFiles, generatedCacheDetected, symlinkEscapeDetected, fileLimitExceeded) = WalkSafeFiles(root, diagnostics, cancellationToken);
 
         if (generatedCacheDetected)
         {
             diagnostics.Add(new(".godot", "info", "GODOT_GENERATED_CACHE_COMMITTED", "Generated Godot cache directories (.godot or .import) appear committed in the repository.", null, null));
         }
 
-        safeFiles.Sort((a, b) => string.CompareOrdinal(ToRelative(root, a), ToRelative(root, b)));
-        if (safeFiles.Count > _settings.MaxFiles)
+        if (fileLimitExceeded)
         {
             diagnostics.Add(new("", "warning", "REPOSITORY_FILE_LIMIT_EXCEEDED", $"Repository exceeds configured file limit ({_settings.MaxFiles}).", null, null));
-            safeFiles = safeFiles.Take(_settings.MaxFiles).ToList();
         }
 
         long totalBytes = 0;
-        var existingRelPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var existingRelPaths = new HashSet<string>(PathComparer());
+        var relToLength = new Dictionary<string, long>(PathComparer());
         var fileHashes = new List<string>(safeFiles.Count);
 
-        foreach (var file in safeFiles)
+        foreach (var (file, rel, length) in safeFiles)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var rel = ToRelative(root, file);
             existingRelPaths.Add(rel);
-            var info = new FileInfo(file);
-            totalBytes += info.Length;
+            relToLength[rel] = length;
+            totalBytes += length;
             var ext = Path.GetExtension(file);
             if (DangerousExtensions.Contains(ext))
             {
@@ -175,34 +128,36 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
             }
         }
 
-        // Protected assets live in the Asset Vault (MinIO), NOT in the Git working tree.
-        // `.godforge/assets.json` is the committed manifest that declares which relative
-        // paths are served by the protected store for this revision. Without it, every
-        // valid `res://` reference to a protected asset was falsely reported as
-        // `GODOT_RESOURCE_MISSING`.
-        var protectedAssetPaths = await LoadProtectedAssetManifestPathsAsync(root, diagnostics, cancellationToken);
+        var (protectedAssetPaths, protectedManifestHash) = await LoadProtectedAssetManifestPathsAsync(root, diagnostics, cancellationToken);
+        if (protectedManifestHash is not null)
+            fileHashes.Add($".godforge/assets.json:{protectedManifestHash}");
 
         if (totalBytes > _settings.MaxRepositoryBytes)
         {
             diagnostics.Add(new("", "critical", "REPOSITORY_SIZE_LIMIT_EXCEEDED", "Repository exceeds configured processing size limit.", null, null));
         }
 
-        // 1. Discover the Godot project root and parse the manifest.
-        //
-        //    The Git repository root is not necessarily the Godot project root.
-        //    A project that lives in `game/` resolves `res://` relative to
-        //    `game/`, not relative to the repository root. Getting this wrong
-        //    produces false "missing resource" findings.
-        var projectRoot = GodotProjectRootDiscovery.Discover(root);
+        // 1. Discover Godot project root using segment-accurate depth and bounded section-aware manifest parser
+        var projectRoot = GodotProjectRootDiscovery.Discover(
+            root,
+            maxManifestBytes: Math.Min(ManifestMaxBytes, _settings.MaxTextFileBytes),
+            cancellationToken: cancellationToken);
         var projectRootPath = projectRoot.ProjectRootPath;
         var hasProjectGodot = projectRoot.HasProject;
-        string? projectName = projectRoot.ProjectName;
-        string? godotVersion = projectRoot.GodotVersion;
-        string? mainScene = projectRoot.MainScene;
+        var projectName = projectRoot.ProjectName;
+        var godotVersion = projectRoot.GodotVersion;
+        var mainScene = projectRoot.MainScene;
 
-        // The path index resolves `res://` references against the Godot project
-        // root, which is not necessarily the repository root.
-        var pathIndex = new ResourcePathIndex(existingRelPaths, protectedAssetPaths, projectRootPath);
+        // Multi-project isolation: restrict analysis namespace strictly to files inside the selected project root
+        // and outside any independent nested Godot sub-projects.
+        var scopedRelPaths = new HashSet<string>(PathComparer());
+        foreach (var rel in existingRelPaths)
+        {
+            if (!hasProjectGodot || GodotPathIdentity.BelongsToProject(rel, projectRootPath, projectRoot.CandidateRoots))
+                scopedRelPaths.Add(rel);
+        }
+
+        var pathIndex = new ResourcePathIndex(scopedRelPaths, protectedAssetPaths, projectRootPath);
 
         if (!hasProjectGodot)
         {
@@ -227,18 +182,38 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
                 var content = await ReadBoundedTextAsync(manifestFullPath, _settings.MaxTextFileBytes, cancellationToken);
                 var hash = ComputeSha256(content);
                 fileHashes.Add($"{manifestRelativePath}:{hash}");
-                ValidateProjectGodot(content, diagnostics, manifestRelativePath);
-
-                if (!string.IsNullOrWhiteSpace(mainScene) && mainScene.StartsWith("res://", StringComparison.Ordinal))
+                var parsedManifest = GodotManifestParser.ParseContent(content, projectRootPath);
+                if (!parsedManifest.IsValidHeader)
                 {
-                    var relMain = GodotProjectRootDiscovery.ResolveResPath(mainScene, projectRootPath);
-                    var exists = relMain is not null && pathIndex.Exists(relMain);
-                    var manifestResPath = GodotProjectRootDiscovery.ToResPath(manifestRelativePath, projectRootPath);
+                    diagnostics.Add(new(manifestRelativePath, "critical", "GODOT_PROJECT_FILE_INVALID", "project.godot is missing expected config_version or config/name directives.", 1, null));
+                }
+
+                var manifestResPath = GodotPathIdentity.ToResPath(manifestRelativePath, projectRootPath);
+
+                if (!string.IsNullOrWhiteSpace(mainScene) && mainScene.StartsWith(GodotPathIdentity.ResScheme, StringComparison.Ordinal))
+                {
+                    var relMain = GodotPathIdentity.ResolveResPath(mainScene, projectRootPath);
+                    var exists = relMain is not null && GodotPathIdentity.IsSafeWorkspaceRelativePath(root, relMain) && pathIndex.Exists(relMain);
                     dependencies.Add(new("project", manifestResPath, "scene", mainScene, "main_scene", !exists));
                     if (!exists)
                     {
                         diagnostics.Add(new(manifestRelativePath, "critical", "GODOT_RESOURCE_MISSING", $"Configured main scene does not exist: {mainScene}", null, null));
                     }
+                }
+
+                if (!string.IsNullOrWhiteSpace(parsedManifest.ProjectIcon) && parsedManifest.ProjectIcon.StartsWith(GodotPathIdentity.ResScheme, StringComparison.Ordinal))
+                {
+                    var relIcon = GodotPathIdentity.ResolveResPath(parsedManifest.ProjectIcon, projectRootPath);
+                    var iconExists = relIcon is not null && GodotPathIdentity.IsSafeWorkspaceRelativePath(root, relIcon) && pathIndex.Exists(relIcon);
+                    dependencies.Add(new("project", manifestResPath, "asset", parsedManifest.ProjectIcon, "project_icon", !iconExists));
+                }
+
+                foreach (var al in parsedManifest.Autoloads)
+                {
+                    var alExists = al.RepositoryRelativePath is not null &&
+                                   GodotPathIdentity.IsSafeWorkspaceRelativePath(root, al.RepositoryRelativePath) &&
+                                   pathIndex.Exists(al.RepositoryRelativePath);
+                    dependencies.Add(new("project", manifestResPath, al.IsScene ? "scene" : "script", al.ResPath, "autoload", !alExists));
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DecoderFallbackException)
@@ -247,24 +222,59 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
             }
         }
 
-        // 2. Parse each file by type in canonical order
-        var importFiles = safeFiles
-            .Where(f => f.EndsWith(".import", StringComparison.OrdinalIgnoreCase))
-            .ToDictionary(f => ToRelative(root, f), f => f, StringComparer.OrdinalIgnoreCase);
+        // 2. Index .import and .uid sidecar files for deterministic UID resolution & hash inclusion
+        var importFiles = new Dictionary<string, string>(PathComparer());
+        var uidSidecarFiles = new List<(string RelPath, string FullPath)>();
+        foreach (var (file, rel, length) in safeFiles)
+        {
+            if (!scopedRelPaths.Contains(rel)) continue;
+            if (rel.EndsWith(".import", StringComparison.OrdinalIgnoreCase))
+            {
+                importFiles[rel] = file;
+            }
+            else if (rel.EndsWith(".uid", StringComparison.OrdinalIgnoreCase) && length <= _settings.MaxTextFileBytes)
+            {
+                uidSidecarFiles.Add((rel, file));
+            }
+        }
 
-        foreach (var file in safeFiles)
+        foreach (var (uidRel, uidFull) in uidSidecarFiles)
+        {
+            var uidText = await TryReadTextAsync(uidFull, uidRel, diagnostics, cancellationToken);
+            if (uidText is null) continue;
+            fileHashes.Add($"{uidRel}:{ComputeSha256(uidText)}");
+            var trimmedUid = uidText.Trim();
+            if (trimmedUid.StartsWith(GodotPathIdentity.UidScheme, StringComparison.Ordinal))
+            {
+                var targetRel = uidRel[..^".uid".Length];
+                if (scopedRelPaths.Contains(targetRel))
+                    uidTargets[trimmedUid] = targetRel;
+            }
+        }
+
+        // 3. Parse each file in canonical order (scoped to selected project root)
+        var manifestRel = projectRoot.ProjectFilePath ?? "project.godot";
+        foreach (var (file, rel, length) in safeFiles)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var rel = ToRelative(root, file);
-            var ext = Path.GetExtension(file).ToLowerInvariant();
-            if (rel.Equals(projectRoot.ProjectFilePath ?? "project.godot", StringComparison.OrdinalIgnoreCase) || ext == ".import") continue;
+            if (!scopedRelPaths.Contains(rel)) continue;
 
-            var info = new FileInfo(file);
+            var ext = Path.GetExtension(file).ToLowerInvariant();
+            if (rel.Equals(manifestRel, StringComparison.OrdinalIgnoreCase) || ext is ".import" or ".uid") continue;
+
+            if (ext is ".scn" or ".res")
+            {
+                var binHash = await ComputeFileSha256Async(file, cancellationToken);
+                fileHashes.Add($"{rel}:{binHash}");
+                diagnostics.Add(new(rel, "info", "GODOT_BINARY_FORMAT_UNSUPPORTED", $"Binary Godot format '{ext}' is not parsed statically; metadata may be incomplete.", null, null));
+                continue;
+            }
+
             if (ext == ".tscn")
             {
-                if (info.Length > 1024 * 1024)
+                if (length > 1024 * 1024)
                     diagnostics.Add(new(rel, "warning", "GODOT_SCENE_OVERSIZED", "Scene file exceeds 1 MiB and may be difficult to review or maintain.", null, null));
-                if (info.Length > _settings.MaxTextFileBytes)
+                if (length > _settings.MaxTextFileBytes)
                 {
                     diagnostics.Add(new(rel, "warning", "GODOT_TEXT_FILE_TOO_LARGE", "Scene file exceeded text parser limit and was skipped.", null, null));
                     continue;
@@ -275,11 +285,16 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
                 fileHashes.Add($"{rel}:{hash}");
                 ScanSecrets(rel, text, diagnostics);
                 var parsed = ParseTscn(root, rel, text, hash, pathIndex, dependencies, diagnostics);
-                if (parsed is not null) scenes.Add(parsed);
+                if (parsed is not null)
+                {
+                    scenes.Add(parsed);
+                    if (!string.IsNullOrWhiteSpace(parsed.Uid) && parsed.Uid.StartsWith(GodotPathIdentity.UidScheme, StringComparison.Ordinal))
+                        uidTargets[parsed.Uid] = rel;
+                }
             }
             else if (ext == ".tres")
             {
-                if (info.Length > _settings.MaxTextFileBytes)
+                if (length > _settings.MaxTextFileBytes)
                 {
                     diagnostics.Add(new(rel, "warning", "GODOT_TEXT_FILE_TOO_LARGE", "Resource file exceeded text parser limit and was skipped.", null, null));
                     continue;
@@ -289,11 +304,14 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
                 var hash = ComputeSha256(text);
                 fileHashes.Add($"{rel}:{hash}");
                 ScanSecrets(rel, text, diagnostics);
-                resources.Add(ParseTres(root, rel, text, hash, pathIndex, dependencies, diagnostics));
+                var res = ParseTres(root, rel, text, hash, pathIndex, dependencies, diagnostics);
+                resources.Add(res);
+                if (!string.IsNullOrWhiteSpace(res.Uid) && res.Uid.StartsWith(GodotPathIdentity.UidScheme, StringComparison.Ordinal))
+                    uidTargets[res.Uid] = rel;
             }
             else if (ext is ".gd" or ".cs")
             {
-                if (info.Length > _settings.MaxTextFileBytes)
+                if (length > _settings.MaxTextFileBytes)
                 {
                     diagnostics.Add(new(rel, "warning", "GODOT_TEXT_FILE_TOO_LARGE", "Script file exceeded text parser limit and was skipped.", null, null));
                     continue;
@@ -303,19 +321,19 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
                 var hash = ComputeSha256(text);
                 fileHashes.Add($"{rel}:{hash}");
                 ScanSecrets(rel, text, diagnostics);
-                scripts.Add(ParseScript(root, rel, ext, text, hash, pathIndex, dependencies, diagnostics));
+                scripts.Add(ParseScriptMetadata(rel, ext, text, hash));
 
-                // The GDScript source is retained for the semantic code
-                // intelligence stage. Only GDScript is analysed semantically;
-                // C# scripts keep their metadata-only treatment until a C#
-                // syntax front end is introduced.
-                if (ext == ".gd") gdscriptSources[rel] = text;
+                if (ext == ".gd")
+                {
+                    gdscriptSources[rel] = text;
+                    gdscriptHashes[rel] = hash;
+                }
             }
             else if (AssetExtensions.TryGetValue(ext, out var assetMeta))
             {
                 var hash = await ComputeFileSha256Async(file, cancellationToken);
                 fileHashes.Add($"{rel}:{hash}");
-                if (ext is ".gdshader" or ".shader" && info.Length <= _settings.MaxTextFileBytes)
+                if (ext is ".gdshader" or ".shader" && length <= _settings.MaxTextFileBytes)
                 {
                     var shaderText = await TryReadTextAsync(file, rel, diagnostics, cancellationToken);
                     if (shaderText is not null)
@@ -328,13 +346,23 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
                 if (importFiles.TryGetValue($"{rel}.import", out var importFilePath))
                 {
                     var importText = await TryReadTextAsync(importFilePath, $"{rel}.import", diagnostics, cancellationToken);
-                    if (importText is not null) importMeta = ParseImportFile(importText);
+                    if (importText is not null)
+                    {
+                        fileHashes.Add($"{rel}.import:{ComputeSha256(importText)}");
+                        importMeta = ParseImportFile(importText);
+                        if (!string.IsNullOrWhiteSpace(importMeta.Uid) &&
+                            importMeta.Uid.StartsWith(GodotPathIdentity.UidScheme, StringComparison.Ordinal))
+                        {
+                            uidTargets[importMeta.Uid] = rel;
+                        }
+                    }
                 }
-                string? dimensionsJson = TryIdentifyImageDimensionsJson(file, assetMeta.AssetType, info.Length);
-                assets.Add(new ParsedAsset(rel, Path.GetFileName(file), assetMeta.AssetType, info.Length, assetMeta.MimeType, hash, importMeta, dimensionsJson));
+                var dimensionsJson = TryIdentifyImageDimensionsJson(file, assetMeta.AssetType, length);
+                assets.Add(new ParsedAsset(rel, Path.GetFileName(file), assetMeta.AssetType, length, assetMeta.MimeType, hash, importMeta, dimensionsJson));
             }
-            else if (ext is ".cfg" or ".json" or ".env" or ".ini" or ".txt" or ".md" && info.Length <= _settings.MaxTextFileBytes)
+            else if (ext is ".cfg" or ".json" or ".env" or ".ini" or ".txt" or ".md" && length <= _settings.MaxTextFileBytes)
             {
+                if (rel.Equals(".godforge/assets.json", StringComparison.OrdinalIgnoreCase)) continue;
                 var text = await TryReadTextAsync(file, rel, diagnostics, cancellationToken);
                 if (text is not null)
                 {
@@ -349,19 +377,28 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
             diagnostics.Add(new("", "warning", "GODOT_SCENE_NOT_FOUND", "No .tscn scenes were found in the repository.", null, null));
         }
 
-        // 3. Run the semantic code intelligence pipeline.
-        //
-        //    This is the single authoritative source of symbols, references and
-        //    module projections for the revision. Every other view is derived
-        //    from it, so the graph, the inspector and the API can never
-        //    disagree about the architecture.
-        var codeIntelligence = new GdscriptCodeIntelligencePipeline().Analyze(
+        // 4. Build autoload script map (script autoloads + scene autoload root script attachments),
+        //    protected resource targets, and scene node script attachment map.
+        var autoloadFiles = BuildAutoloadFiles(projectRoot, scenes, pathIndex, root);
+        var protectedResTargets = BuildProtectedResourceTargets(protectedAssetPaths, projectRootPath);
+        var sceneNodeScripts = BuildSceneNodeScriptMap(scenes, projectRootPath);
+
+        // 5. Run single-pass canonical GDScript code intelligence pipeline over the FULL project inventory
+        var codeIntelligence = new GdscriptCodeIntelligencePipeline(_gdscriptCache).Analyze(
             gdscriptSources,
             projectRootPath,
             projectRoot.AutoloadNames,
-            BuildAutoloadFiles(projectRoot, root),
-            existingRelPaths,
-            cancellationToken);
+            autoloadFiles,
+            scopedRelPaths,
+            cancellationToken,
+            protectedResTargets,
+            uidTargets,
+            sceneNodeScripts,
+            gdscriptHashes);
+        LastCodeIntelligenceMetrics = codeIntelligence.Metrics;
+
+        // Record GDScript extends/preload/load dependencies strictly from the single-pass token stream (ZERO regex on comments/strings!)
+        RecordGdscriptTokenDependencies(root, codeIntelligence.ResourceLiteralsByFile, pathIndex, uidTargets, dependencies, diagnostics);
 
         foreach (var warning in codeIntelligence.Warnings)
         {
@@ -389,6 +426,7 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
             .ThenBy(d => d.Line ?? 0)
             .ToList();
 
+        fileHashes.Add($"__meta__:parser={CurrentParserVersion}|pipeline={GdscriptCodeIntelligencePipeline.CurrentPipelineVersion}|resolver={GdscriptSymbolResolver.CurrentResolverVersion}|root={projectRootPath ?? ""}");
         fileHashes.Sort(StringComparer.Ordinal);
         var inputHash = ComputeSha256(string.Join("\n", fileHashes));
 
@@ -427,74 +465,25 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
             codeIntelligence.ResolverVersion);
     }
 
-    /// <summary>
-    /// Maps every autoload singleton name onto the repository-relative path of
-    /// the script that implements it.
-    /// </summary>
-    /// <remarks>
-    /// The autoload declarations live in <c>project.godot</c> as
-    /// <c>Name="*res://path/to/script.gd"</c>. The path is resolved against
-    /// the Godot project root so an autoload inside a nested project is mapped
-    /// to the right file.
-    /// </remarks>
-    private static IReadOnlyDictionary<string, string> BuildAutoloadFiles(
-        GodotProjectRootResult projectRoot,
-        string repositoryRoot)
-    {
-        var files = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (!projectRoot.HasProject || projectRoot.ProjectFilePath is null) return files;
-
-        var manifestPath = Path.Combine(
-            repositoryRoot,
-            projectRoot.ProjectFilePath.Replace('/', Path.DirectorySeparatorChar));
-
-        if (!File.Exists(manifestPath)) return files;
-
-        string content;
-        try
-        {
-            content = File.ReadAllText(manifestPath);
-        }
-        catch (IOException) { return files; }
-        catch (UnauthorizedAccessException) { return files; }
-
-        foreach (var line in content.Split('\n'))
-        {
-            var trimmed = line.Trim();
-            if (!trimmed.StartsWith('[')) continue;
-
-            var separator = trimmed.IndexOf('=', StringComparison.Ordinal);
-            if (separator <= 0) continue;
-
-            var name = trimmed[..separator].Trim();
-            var value = trimmed[(separator + 1)..].Trim().Trim('"');
-
-            if (name.Length == 0) continue;
-            if (!value.StartsWith("*res://", StringComparison.Ordinal)) continue;
-
-            var resolved = GodotProjectRootDiscovery.ResolveResPath(value[1..], projectRoot.ProjectRootPath);
-            if (resolved is null) continue;
-
-            files[name] = resolved;
-        }
-
-        return files;
-    }
-
     public async Task<IncrementalParseResult> ParseIncrementalAsync(
         string workspacePath,
         IReadOnlySet<string> changedRelativePaths,
         GodotParseResult? previousResult,
         CancellationToken cancellationToken = default)
     {
-        // Safe fallback to full analysis when baseline is absent, parser version changed,
-        // the manifest changed, or previous result had workspace-level anomalies/limits.
+        // Safe fallback to full analysis when baseline is absent/incompatible, manifest/protected-manifest/import/uid changed,
+        // or previous result had workspace-level limits or anomalies.
         if (previousResult is null ||
             !string.Equals(previousResult.ParserVersion, CurrentParserVersion, StringComparison.Ordinal) ||
+            (previousResult.ResolverVersion is not null &&
+             !string.Equals(previousResult.ResolverVersion, GdscriptSymbolResolver.CurrentResolverVersion, StringComparison.Ordinal)) ||
             !previousResult.HasProjectGodot ||
             changedRelativePaths.Count == 0 ||
-            changedRelativePaths.Any(p => p.EndsWith("project.godot", StringComparison.OrdinalIgnoreCase) || p.EndsWith(".import", StringComparison.OrdinalIgnoreCase)) ||
-            previousResult.Diagnostics.Any(d => d.Code is "GODOT_SYMLINK_ESCAPE" or "REPOSITORY_FILE_LIMIT_EXCEEDED" or "REPOSITORY_SIZE_LIMIT_EXCEEDED" or "GODOT_GENERATED_CACHE_COMMITTED" or "GODOT_SCENE_NOT_FOUND"))
+            changedRelativePaths.Any(RequiresFullFallbackPath) ||
+            previousResult.Diagnostics.Any(d => d.Code is
+                "GODOT_SYMLINK_ESCAPE" or "REPOSITORY_FILE_LIMIT_EXCEEDED" or "REPOSITORY_SIZE_LIMIT_EXCEEDED"
+                or "GODOT_GENERATED_CACHE_COMMITTED" or "GODOT_SCENE_NOT_FOUND" or "GODOT_PROJECT_ROOT_AMBIGUOUS"
+                or "GODOT_BINARY_FORMAT_UNSUPPORTED"))
         {
             var full = await ParseWorkspaceAsync(workspacePath, cancellationToken);
             return new IncrementalParseResult(full, "full", full.TotalFileCount, 0);
@@ -504,86 +493,40 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
         if (!Directory.Exists(root))
             throw new DirectoryNotFoundException("Repository workspace does not exist.");
 
-        // 1. Discover current safe file list & sizes (single metadata walk, avoiding duplicate FileInfo syscalls)
-        var safeFiles = new List<(string FullPath, long Length)>();
-        var dirStack = new Stack<string>();
-        dirStack.Push(root);
-        while (dirStack.Count > 0)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var currentDir = dirStack.Pop();
-            IEnumerable<string> subDirs;
-            try { subDirs = Directory.EnumerateDirectories(currentDir).OrderBy(d => d, StringComparer.Ordinal); }
-            catch (IOException) { continue; }
-            catch (UnauthorizedAccessException) { continue; }
-
-            foreach (var dir in subDirs)
-            {
-                var name = Path.GetFileName(dir);
-                if (IgnoredDirectories.Contains(name)) continue;
-                var dirInfo = new DirectoryInfo(dir);
-                if ((dirInfo.Attributes & FileAttributes.ReparsePoint) != 0 || dirInfo.LinkTarget is not null || GeneratedCacheDirectories.Contains(name))
-                {
-                    var full = await ParseWorkspaceAsync(workspacePath, cancellationToken);
-                    return new IncrementalParseResult(full, "full", full.TotalFileCount, 0);
-                }
-                dirStack.Push(dir);
-            }
-
-            IEnumerable<string> filesInDir;
-            try { filesInDir = Directory.EnumerateFiles(currentDir).OrderBy(f => f, StringComparer.Ordinal); }
-            catch (IOException) { continue; }
-            catch (UnauthorizedAccessException) { continue; }
-
-            foreach (var file in filesInDir)
-            {
-                var fileInfo = new FileInfo(file);
-                if ((fileInfo.Attributes & FileAttributes.ReparsePoint) != 0 || fileInfo.LinkTarget is not null)
-                {
-                    var full = await ParseWorkspaceAsync(workspacePath, cancellationToken);
-                    return new IncrementalParseResult(full, "full", full.TotalFileCount, 0);
-                }
-                safeFiles.Add((file, fileInfo.Length));
-            }
-        }
-
-        if (safeFiles.Count > _settings.MaxFiles)
+        // 1. Discover current safe file list & sizes (single metadata walk)
+        var probeDiags = new List<ParsedDiagnostic>();
+        var (safeFiles, generatedCacheDetected, symlinkEscapeDetected, fileLimitExceeded) = WalkSafeFiles(root, probeDiags, cancellationToken);
+        if (generatedCacheDetected || symlinkEscapeDetected || fileLimitExceeded)
         {
             var full = await ParseWorkspaceAsync(workspacePath, cancellationToken);
             return new IncrementalParseResult(full, "full", full.TotalFileCount, 0);
         }
 
         long totalBytes = 0;
-        var existingRelPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var relToFull = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var relToLength = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (file, length) in safeFiles)
+        var existingRelPaths = new HashSet<string>(PathComparer());
+        var relToFull = new Dictionary<string, string>(PathComparer());
+        var relToLength = new Dictionary<string, long>(PathComparer());
+        foreach (var (file, rel, length) in safeFiles)
         {
-            var rel = ToRelative(root, file);
             existingRelPaths.Add(rel);
             relToFull[rel] = file;
             relToLength[rel] = length;
             totalBytes += length;
         }
 
-        if (totalBytes > _settings.MaxRepositoryBytes || !existingRelPaths.Contains("project.godot"))
+        // FIXED: Separate quota enforcement from project manifest existence so MaxRepositoryBytes can NEVER be bypassed!
+        if (totalBytes > _settings.MaxRepositoryBytes)
         {
-            // A project whose manifest does not live at the repository root is
-            // still a valid project, so the manifest is looked up through the
-            // project root discovery before giving up.
-            var discovered = GodotProjectRootDiscovery.Discover(root);
-            if (!discovered.HasProject || !existingRelPaths.Contains(discovered.ProjectFilePath ?? "project.godot"))
-            {
-                var full = await ParseWorkspaceAsync(workspacePath, cancellationToken);
-                return new IncrementalParseResult(full, "full", full.TotalFileCount, 0);
-            }
+            var full = await ParseWorkspaceAsync(workspacePath, cancellationToken);
+            return new IncrementalParseResult(full, "full", full.TotalFileCount, 0);
         }
 
-        // The Godot project root must not change between revisions. When it
-        // does, every `res://` resolution changes and the incremental result
-        // could not be equivalent to a full analysis.
-        var projectRoot = GodotProjectRootDiscovery.Discover(root);
+        var projectRoot = GodotProjectRootDiscovery.Discover(
+            root,
+            maxManifestBytes: Math.Min(ManifestMaxBytes, _settings.MaxTextFileBytes),
+            cancellationToken: cancellationToken);
         if (!projectRoot.HasProject ||
+            projectRoot.IsAmbiguous ||
             !string.Equals(projectRoot.ProjectRootPath ?? string.Empty, previousResult.ProjectRootPath ?? string.Empty, StringComparison.Ordinal))
         {
             var full = await ParseWorkspaceAsync(workspacePath, cancellationToken);
@@ -591,24 +534,31 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
         }
 
         var projectRootPath = projectRoot.ProjectRootPath;
+        var manifestRel = projectRoot.ProjectFilePath ?? "project.godot";
 
-        // The protected-asset manifest participates in resolution here too, so an
-        // incremental parse never re-introduces a false `GODOT_RESOURCE_MISSING`.
+        var scopedRelPaths = new HashSet<string>(PathComparer());
+        foreach (var rel in existingRelPaths)
+        {
+            if (GodotPathIdentity.BelongsToProject(rel, projectRootPath, projectRoot.CandidateRoots))
+                scopedRelPaths.Add(rel);
+        }
+
+        // Check if any binary .scn/.res or .uid file exists -> fallback if newly introduced
         var manifestDiagnostics = new List<ParsedDiagnostic>();
-        var protectedAssetPaths = await LoadProtectedAssetManifestPathsAsync(root, manifestDiagnostics, cancellationToken);
-        var pathIndex = new ResourcePathIndex(existingRelPaths, protectedAssetPaths, projectRootPath);
+        var (protectedAssetPaths, protectedManifestHash) = await LoadProtectedAssetManifestPathsAsync(root, manifestDiagnostics, cancellationToken);
+        var pathIndex = new ResourcePathIndex(scopedRelPaths, protectedAssetPaths, projectRootPath);
 
-        // 2. Compute affected closure: changed files + reverse dependents whose missing-target status could flip
+        // 2. Compute affected closure using CANONICAL path identity (works identically for root & nested projects!)
         var normalizedChanged = changedRelativePaths
-            .Select(p => p.Replace('\\', '/').TrimStart('/'))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .Select(GodotPathIdentity.NormalizeRelative)
+            .ToHashSet(PathComparer());
 
-        var impacted = new HashSet<string>(normalizedChanged, StringComparer.OrdinalIgnoreCase);
-        var reverseDependents = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        var impacted = new HashSet<string>(normalizedChanged, PathComparer());
+        var reverseDependents = new Dictionary<string, List<string>>(PathComparer());
         foreach (var dep in previousResult.Dependencies)
         {
-            var targetRel = dep.TargetPath.StartsWith("res://", StringComparison.Ordinal) ? dep.TargetPath["res://".Length..] : dep.TargetPath;
-            var sourceRel = dep.SourcePath.StartsWith("res://", StringComparison.Ordinal) ? dep.SourcePath["res://".Length..] : dep.SourcePath;
+            var targetRel = GodotPathIdentity.ToRepositoryRelative(dep.TargetPath, projectRootPath);
+            var sourceRel = GodotPathIdentity.ToRepositoryRelative(dep.SourcePath, projectRootPath);
             if (!reverseDependents.TryGetValue(targetRel, out var list))
             {
                 list = [];
@@ -625,11 +575,12 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
             {
                 foreach (var src in revSources)
                 {
-                    if (src.Equals("project.godot", StringComparison.OrdinalIgnoreCase))
+                    if (src.Equals(manifestRel, StringComparison.OrdinalIgnoreCase))
                     {
-                        // Only fall back to full parse if the main scene file itself was deleted or newly created;
-                        // editing a script or sub-scene inside an existing main scene does not change project.godot.
-                        if (!existingRelPaths.Contains(current) || !previousResult.Scenes.Any(s => s.FilePath.Equals(current, StringComparison.OrdinalIgnoreCase)))
+                        if (!scopedRelPaths.Contains(current) ||
+                            (!previousResult.Scenes.Any(s => s.FilePath.Equals(current, StringComparison.OrdinalIgnoreCase)) &&
+                             !previousResult.Scripts.Any(s => s.FilePath.Equals(current, StringComparison.OrdinalIgnoreCase)) &&
+                             !previousResult.Assets.Any(a => a.FilePath.Equals(current, StringComparison.OrdinalIgnoreCase))))
                         {
                             var full = await ParseWorkspaceAsync(workspacePath, cancellationToken);
                             return new IncrementalParseResult(full, "full", full.TotalFileCount, 0);
@@ -641,57 +592,97 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
             }
         }
 
-        // 3. Carry forward unaffected parsed artifacts from previousResult
+        // 3. Carry forward unaffected parsed artifacts
         var scenes = previousResult.Scenes
-            .Where(s => existingRelPaths.Contains(s.FilePath) && !impacted.Contains(s.FilePath))
+            .Where(s => scopedRelPaths.Contains(s.FilePath) && !impacted.Contains(s.FilePath))
             .ToList();
         var scripts = previousResult.Scripts
-            .Where(s => existingRelPaths.Contains(s.FilePath) && !impacted.Contains(s.FilePath))
+            .Where(s => scopedRelPaths.Contains(s.FilePath) && !impacted.Contains(s.FilePath))
             .ToList();
         var resources = previousResult.Resources
-            .Where(r => existingRelPaths.Contains(r.FilePath) && !impacted.Contains(r.FilePath))
+            .Where(r => scopedRelPaths.Contains(r.FilePath) && !impacted.Contains(r.FilePath))
             .ToList();
         var assets = previousResult.Assets
-            .Where(a => existingRelPaths.Contains(a.FilePath) && !impacted.Contains(a.FilePath))
+            .Where(a => scopedRelPaths.Contains(a.FilePath) && !impacted.Contains(a.FilePath))
             .ToList();
         var dependencies = previousResult.Dependencies
             .Where(d =>
             {
-                var srcRel = d.SourcePath.StartsWith("res://", StringComparison.Ordinal) ? d.SourcePath["res://".Length..] : d.SourcePath;
-                return existingRelPaths.Contains(srcRel) && !impacted.Contains(srcRel);
+                var srcRel = GodotPathIdentity.ToRepositoryRelative(d.SourcePath, projectRootPath);
+                return scopedRelPaths.Contains(srcRel) && !impacted.Contains(srcRel);
             })
             .ToList();
+
+        // Separate diagnostics by producer: never carry forward stale manifest or semantic code-intel diagnostics!
         var diagnostics = previousResult.Diagnostics
-            .Where(d => !string.IsNullOrEmpty(d.FilePath) && existingRelPaths.Contains(d.FilePath) && !impacted.Contains(d.FilePath))
+            .Where(d =>
+                !string.IsNullOrEmpty(d.FilePath) &&
+                d.Code != "GODOT_SCRIPT_PARSE_WARNING" &&
+                d.Code != "GODOT_ASSET_MANIFEST_UNREADABLE" &&
+                d.Code != "GODOT_ASSET_MANIFEST_INVALID" &&
+                scopedRelPaths.Contains(d.FilePath) &&
+                !impacted.Contains(d.FilePath))
             .ToList();
-        // Manifest diagnostics are always regenerated (the manifest may have changed
-        // without any source file changing) and are never carried forward from the
-        // previous result, which would otherwise duplicate them.
         diagnostics.AddRange(manifestDiagnostics);
 
-        var importFiles = safeFiles
-            .Where(f => f.FullPath.EndsWith(".import", StringComparison.OrdinalIgnoreCase))
-            .ToDictionary(f => ToRelative(root, f.FullPath), f => f.FullPath, StringComparer.OrdinalIgnoreCase);
+        var importFiles = new Dictionary<string, string>(PathComparer());
+        var uidTargets = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (file, rel, _) in safeFiles)
+        {
+            if (!scopedRelPaths.Contains(rel)) continue;
+            if (rel.EndsWith(".import", StringComparison.OrdinalIgnoreCase))
+                importFiles[rel] = file;
+            else if (rel.EndsWith(".uid", StringComparison.OrdinalIgnoreCase) && relToLength.GetValueOrDefault(rel, long.MaxValue) <= _settings.MaxTextFileBytes)
+            {
+                var uidText = await TryReadTextAsync(file, rel, diagnostics, cancellationToken);
+                if (uidText is not null && uidText.Trim().StartsWith(GodotPathIdentity.UidScheme, StringComparison.Ordinal))
+                {
+                    var targetRel = rel[..^".uid".Length];
+                    if (scopedRelPaths.Contains(targetRel))
+                        uidTargets[uidText.Trim()] = targetRel;
+                }
+            }
+        }
 
-        // 4. Reparse only impacted files that exist in the current workspace
+        // Retain UIDs from carried-forward scenes, resources, and assets
+        foreach (var s in scenes)
+            if (!string.IsNullOrWhiteSpace(s.Uid) && s.Uid.StartsWith(GodotPathIdentity.UidScheme, StringComparison.Ordinal))
+                uidTargets[s.Uid] = s.FilePath;
+        foreach (var r in resources)
+            if (!string.IsNullOrWhiteSpace(r.Uid) && r.Uid.StartsWith(GodotPathIdentity.UidScheme, StringComparison.Ordinal))
+                uidTargets[r.Uid] = r.FilePath;
+        foreach (var a in assets)
+            if (a.ImportMetadata?.Uid is { } aUid && aUid.StartsWith(GodotPathIdentity.UidScheme, StringComparison.Ordinal))
+                uidTargets[aUid] = a.FilePath;
+
+        // 4. Reparse only impacted files within the project scope
         var reparsedCount = 0;
+        var reparsedGdSources = new Dictionary<string, string>(StringComparer.Ordinal);
+        var reparsedGdHashes = new Dictionary<string, string>(StringComparer.Ordinal);
+
         foreach (var rel in impacted.OrderBy(p => p, StringComparer.Ordinal))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!relToFull.TryGetValue(rel, out var file)) continue;
+            if (!scopedRelPaths.Contains(rel) || !relToFull.TryGetValue(rel, out var file)) continue;
             var ext = Path.GetExtension(file).ToLowerInvariant();
-            if (rel.Equals(projectRoot.ProjectFilePath ?? "project.godot", StringComparison.OrdinalIgnoreCase) || ext == ".import") continue;
+            if (rel.Equals(manifestRel, StringComparison.OrdinalIgnoreCase) || ext is ".import" or ".uid") continue;
 
             reparsedCount++;
-            var info = new FileInfo(file);
+            var length = relToLength[rel];
             if (DangerousExtensions.Contains(ext))
                 diagnostics.Add(new(rel, "warning", "GODOT_DANGEROUS_FILE", $"Executable or native binary file detected ({ext}). Untrusted binaries are never executed.", null, null));
 
+            if (ext is ".scn" or ".res")
+            {
+                diagnostics.Add(new(rel, "info", "GODOT_BINARY_FORMAT_UNSUPPORTED", $"Binary Godot format '{ext}' is not parsed statically; metadata may be incomplete.", null, null));
+                continue;
+            }
+
             if (ext == ".tscn")
             {
-                if (info.Length > 1024 * 1024)
+                if (length > 1024 * 1024)
                     diagnostics.Add(new(rel, "warning", "GODOT_SCENE_OVERSIZED", "Scene file exceeds 1 MiB and may be difficult to review or maintain.", null, null));
-                if (info.Length > _settings.MaxTextFileBytes)
+                if (length > _settings.MaxTextFileBytes)
                 {
                     diagnostics.Add(new(rel, "warning", "GODOT_TEXT_FILE_TOO_LARGE", "Scene file exceeded text parser limit and was skipped.", null, null));
                     continue;
@@ -701,11 +692,16 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
                 var hash = ComputeSha256(text);
                 ScanSecrets(rel, text, diagnostics);
                 var parsed = ParseTscn(root, rel, text, hash, pathIndex, dependencies, diagnostics);
-                if (parsed is not null) scenes.Add(parsed);
+                if (parsed is not null)
+                {
+                    scenes.Add(parsed);
+                    if (!string.IsNullOrWhiteSpace(parsed.Uid) && parsed.Uid.StartsWith(GodotPathIdentity.UidScheme, StringComparison.Ordinal))
+                        uidTargets[parsed.Uid] = rel;
+                }
             }
             else if (ext == ".tres")
             {
-                if (info.Length > _settings.MaxTextFileBytes)
+                if (length > _settings.MaxTextFileBytes)
                 {
                     diagnostics.Add(new(rel, "warning", "GODOT_TEXT_FILE_TOO_LARGE", "Resource file exceeded text parser limit and was skipped.", null, null));
                     continue;
@@ -714,11 +710,14 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
                 if (text is null) continue;
                 var hash = ComputeSha256(text);
                 ScanSecrets(rel, text, diagnostics);
-                resources.Add(ParseTres(root, rel, text, hash, pathIndex, dependencies, diagnostics));
+                var res = ParseTres(root, rel, text, hash, pathIndex, dependencies, diagnostics);
+                resources.Add(res);
+                if (!string.IsNullOrWhiteSpace(res.Uid) && res.Uid.StartsWith(GodotPathIdentity.UidScheme, StringComparison.Ordinal))
+                    uidTargets[res.Uid] = rel;
             }
             else if (ext is ".gd" or ".cs")
             {
-                if (info.Length > _settings.MaxTextFileBytes)
+                if (length > _settings.MaxTextFileBytes)
                 {
                     diagnostics.Add(new(rel, "warning", "GODOT_TEXT_FILE_TOO_LARGE", "Script file exceeded text parser limit and was skipped.", null, null));
                     continue;
@@ -727,12 +726,17 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
                 if (text is null) continue;
                 var hash = ComputeSha256(text);
                 ScanSecrets(rel, text, diagnostics);
-                scripts.Add(ParseScript(root, rel, ext, text, hash, pathIndex, dependencies, diagnostics));
+                scripts.Add(ParseScriptMetadata(rel, ext, text, hash));
+                if (ext == ".gd")
+                {
+                    reparsedGdSources[rel] = text;
+                    reparsedGdHashes[rel] = hash;
+                }
             }
             else if (AssetExtensions.TryGetValue(ext, out var assetMeta))
             {
                 var hash = await ComputeFileSha256Async(file, cancellationToken);
-                if (ext is ".gdshader" or ".shader" && info.Length <= _settings.MaxTextFileBytes)
+                if (ext is ".gdshader" or ".shader" && length <= _settings.MaxTextFileBytes)
                 {
                     var shaderText = await TryReadTextAsync(file, rel, diagnostics, cancellationToken);
                     if (shaderText is not null)
@@ -745,12 +749,17 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
                 if (importFiles.TryGetValue($"{rel}.import", out var importFilePath))
                 {
                     var importText = await TryReadTextAsync(importFilePath, $"{rel}.import", diagnostics, cancellationToken);
-                    if (importText is not null) importMeta = ParseImportFile(importText);
+                    if (importText is not null)
+                    {
+                        importMeta = ParseImportFile(importText);
+                        if (!string.IsNullOrWhiteSpace(importMeta.Uid) && importMeta.Uid.StartsWith(GodotPathIdentity.UidScheme, StringComparison.Ordinal))
+                            uidTargets[importMeta.Uid] = rel;
+                    }
                 }
-                string? dimensionsJson = TryIdentifyImageDimensionsJson(file, assetMeta.AssetType, info.Length);
-                assets.Add(new ParsedAsset(rel, Path.GetFileName(file), assetMeta.AssetType, info.Length, assetMeta.MimeType, hash, importMeta, dimensionsJson));
+                var dimensionsJson = TryIdentifyImageDimensionsJson(file, assetMeta.AssetType, length);
+                assets.Add(new ParsedAsset(rel, Path.GetFileName(file), assetMeta.AssetType, length, assetMeta.MimeType, hash, importMeta, dimensionsJson));
             }
-            else if (ext is ".cfg" or ".json" or ".env" or ".ini" or ".txt" or ".md" && info.Length <= _settings.MaxTextFileBytes)
+            else if (ext is ".cfg" or ".json" or ".env" or ".ini" or ".txt" or ".md" && length <= _settings.MaxTextFileBytes)
             {
                 var text = await TryReadTextAsync(file, rel, diagnostics, cancellationToken);
                 if (text is not null) ScanSecrets(rel, text, diagnostics);
@@ -762,33 +771,42 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
             diagnostics.Add(new("", "warning", "GODOT_SCENE_NOT_FOUND", "No .tscn scenes were found in the repository.", null, null));
         }
 
-        // 5. Semantic code intelligence update:
-        //    When NO `.gd` file changed, was added, or was removed (e.g., scene/resource/asset-only edits),
-        //    the GDScript symbol & reference tables are mathematically identical to `previousResult`, so we
-        //    reuse them directly and only re-project module file counts in O(N) without touching disk.
-        //    Whenever any `.gd` file IS added, removed, or modified, re-run the complete GDScript resolver
-        //    (reading sources with bounded parallelism) so global cross-file resolution stays 100% equivalent.
-        var previousGdPaths = previousResult.Scripts
+        // 5. Semantic code intelligence update with Level-1 per-file extraction cache:
+        //    - When NO `.gd` file changed AND no resource target added/removed/renamed AND no scene attachment changed,
+        //      reuse previous symbols & references directly in O(N) without touching `.gd` files on disk!
+        //    - Otherwise, run single-pass pipeline backed by `_gdscriptCache` so ONLY modified `.gd` files are
+        //      re-tokenized & re-extracted while unchanged files hit the per-file cache!
+        var previousGdHashes = previousResult.Scripts
             .Where(s => s.FilePath.EndsWith(".gd", StringComparison.OrdinalIgnoreCase))
-            .Select(s => s.FilePath)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .ToDictionary(s => s.FilePath, s => s.FileHash, StringComparer.Ordinal);
         var currentGdEntries = relToFull
-            .Where(kv => kv.Key.EndsWith(".gd", StringComparison.OrdinalIgnoreCase) &&
+            .Where(kv => scopedRelPaths.Contains(kv.Key) &&
+                         kv.Key.EndsWith(".gd", StringComparison.OrdinalIgnoreCase) &&
                          relToLength.GetValueOrDefault(kv.Key, long.MaxValue) <= _settings.MaxTextFileBytes)
             .ToList();
-        var gdFileSetUnchanged = currentGdEntries.Count == previousGdPaths.Count &&
-                                 currentGdEntries.All(kv => previousGdPaths.Contains(kv.Key));
+        var gdFileSetUnchanged = currentGdEntries.Count == previousGdHashes.Count &&
+                                 currentGdEntries.All(kv => previousGdHashes.ContainsKey(kv.Key));
         var anyGdImpacted = impacted.Any(p => p.EndsWith(".gd", StringComparison.OrdinalIgnoreCase));
+        var anyResourceAddedOrRemoved = normalizedChanged.Any(c =>
+            !previousResult.Scenes.Any(s => s.FilePath.Equals(c, StringComparison.OrdinalIgnoreCase)) &&
+            !previousResult.Scripts.Any(s => s.FilePath.Equals(c, StringComparison.OrdinalIgnoreCase)) &&
+            !previousResult.Resources.Any(r => r.FilePath.Equals(c, StringComparison.OrdinalIgnoreCase)) &&
+            !previousResult.Assets.Any(a => a.FilePath.Equals(c, StringComparison.OrdinalIgnoreCase))) ||
+            normalizedChanged.Any(c => !scopedRelPaths.Contains(c));
 
         CodeIntelligenceResult codeIntelligence;
         if (!anyGdImpacted &&
+            !anyResourceAddedOrRemoved &&
             gdFileSetUnchanged &&
             previousResult.Symbols is not null &&
-            previousResult.References is not null &&
-            string.Equals(previousResult.ResolverVersion, GdscriptSymbolResolver.CurrentResolverVersion, StringComparison.Ordinal))
+            previousResult.References is not null)
         {
+            // Re-carry semantic warnings if any existed on unchanged `.gd` files
+            foreach (var prevWarn in previousResult.Diagnostics.Where(d => d.Code == "GODOT_SCRIPT_PARSE_WARNING"))
+                diagnostics.Add(prevWarn);
+
             var reusedModules = CodeModuleProjection.Project(
-                existingRelPaths, previousResult.Symbols, previousResult.References, projectRootPath);
+                scopedRelPaths, previousResult.Symbols, previousResult.References, projectRootPath);
             var reusedEdges = CodeModuleProjection.ProjectEdges(
                 previousResult.Symbols, previousResult.References, reusedModules, projectRootPath);
             codeIntelligence = new CodeIntelligenceResult(
@@ -799,34 +817,83 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
                 reusedModules,
                 reusedEdges,
                 []);
+            LastCodeIntelligenceMetrics = new CodeIntelligenceMetrics(currentGdEntries.Count, 0, 0, currentGdEntries.Count, 0, previousResult.References.Count, 0, 0, 0);
         }
         else
         {
-            var gdscriptSources = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.Ordinal);
-            var readDiags = new System.Collections.Concurrent.ConcurrentBag<ParsedDiagnostic>();
-            await Parallel.ForEachAsync(
-                currentGdEntries,
-                new ParallelOptions
-                {
-                    MaxDegreeOfParallelism = Math.Min(8, Math.Max(2, Environment.ProcessorCount)),
-                    CancellationToken = cancellationToken
-                },
-                async (entry, ct) =>
-                {
-                    var localDiags = new List<ParsedDiagnostic>();
-                    var text = await TryReadTextAsync(entry.Value, entry.Key, localDiags, ct);
-                    foreach (var d in localDiags) readDiags.Add(d);
-                    if (text is not null) gdscriptSources[entry.Key] = text;
-                });
-            diagnostics.AddRange(readDiags);
+            var gdscriptSources = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+            var gdscriptHashes = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+            var readDiags = new ConcurrentBag<ParsedDiagnostic>();
+            var filesNeedingDiskRead = new List<KeyValuePair<string, string>>();
 
-            codeIntelligence = new GdscriptCodeIntelligencePipeline().Analyze(
+            foreach (var entry in currentGdEntries)
+            {
+                if (reparsedGdSources.TryGetValue(entry.Key, out var alreadyRead))
+                {
+                    gdscriptSources[entry.Key] = alreadyRead;
+                    gdscriptHashes[entry.Key] = reparsedGdHashes[entry.Key];
+                }
+                else if (previousGdHashes.TryGetValue(entry.Key, out var prevHash) &&
+                         _gdscriptCache.TryGet(GdscriptFileArtifactCache.BuildKey(entry.Key, prevHash, projectRootPath), out _))
+                {
+                    // Cache HIT for unchanged `.gd` file — ZERO disk read, ZERO re-hashing, ZERO re-tokenization!
+                    gdscriptSources[entry.Key] = string.Empty;
+                    gdscriptHashes[entry.Key] = prevHash;
+                }
+                else
+                {
+                    filesNeedingDiskRead.Add(entry);
+                }
+            }
+
+            if (filesNeedingDiskRead.Count > 0)
+            {
+                await Parallel.ForEachAsync(
+                    filesNeedingDiskRead,
+                    new ParallelOptions
+                    {
+                        MaxDegreeOfParallelism = Math.Min(8, Math.Max(2, Environment.ProcessorCount)),
+                        CancellationToken = cancellationToken
+                    },
+                    async (entry, ct) =>
+                    {
+                        var localDiags = new List<ParsedDiagnostic>();
+                        var text = await TryReadTextAsync(entry.Value, entry.Key, localDiags, ct);
+                        foreach (var d in localDiags) readDiags.Add(d);
+                        if (text is not null)
+                        {
+                            gdscriptSources[entry.Key] = text;
+                            gdscriptHashes[entry.Key] = previousGdHashes.TryGetValue(entry.Key, out var h) ? h : ComputeSha256(text);
+                        }
+                    });
+                diagnostics.AddRange(readDiags);
+            }
+
+            var autoloadFiles = BuildAutoloadFiles(projectRoot, scenes, pathIndex, root);
+            var protectedResTargets = BuildProtectedResourceTargets(protectedAssetPaths, projectRootPath);
+            var sceneNodeScripts = BuildSceneNodeScriptMap(scenes, projectRootPath);
+
+            codeIntelligence = new GdscriptCodeIntelligencePipeline(_gdscriptCache).Analyze(
                 gdscriptSources,
                 projectRootPath,
                 projectRoot.AutoloadNames,
-                BuildAutoloadFiles(projectRoot, root),
-                existingRelPaths,
-                cancellationToken);
+                autoloadFiles,
+                scopedRelPaths,
+                cancellationToken,
+                protectedResTargets,
+                uidTargets,
+                sceneNodeScripts,
+                gdscriptHashes);
+            LastCodeIntelligenceMetrics = codeIntelligence.Metrics;
+
+            // Record token-based GDScript dependencies ONLY for impacted `.gd` files (unaffected were carried forward)
+            if (codeIntelligence.ResourceLiteralsByFile is not null)
+            {
+                var impactedLiterals = codeIntelligence.ResourceLiteralsByFile
+                    .Where(kv => impacted.Contains(kv.Key))
+                    .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+                RecordGdscriptTokenDependencies(root, impactedLiterals, pathIndex, uidTargets, dependencies, diagnostics);
+            }
 
             foreach (var warning in codeIntelligence.Warnings)
             {
@@ -837,7 +904,6 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
             }
         }
 
-        // Canonical ordering + exact input hash from all parsed/project hashes
         var orderedScenes = scenes.OrderBy(s => s.FilePath, StringComparer.Ordinal).ToList();
         var orderedScripts = scripts.OrderBy(s => s.FilePath, StringComparer.Ordinal).ToList();
         var orderedResources = resources.OrderBy(r => r.FilePath, StringComparer.Ordinal).ToList();
@@ -855,27 +921,32 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
             .ThenBy(d => d.Line ?? 0)
             .ToList();
 
-        // Compute deterministic input hash identically to full parse
-        var manifestRelativePath = projectRoot.ProjectFilePath ?? "project.godot";
-        var projectText = await ReadBoundedTextAsync(relToFull[manifestRelativePath], _settings.MaxTextFileBytes, cancellationToken);
-        var hashMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        // Compute deterministic input hash IDENTICALLY to ParseWorkspaceAsync
+        var projectText = await ReadBoundedTextAsync(relToFull[manifestRel], _settings.MaxTextFileBytes, cancellationToken);
+        var hashMap = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            [manifestRelativePath] = ComputeSha256(projectText)
+            [manifestRel] = ComputeSha256(projectText)
         };
+        if (protectedManifestHash is not null)
+            hashMap[".godforge/assets.json"] = protectedManifestHash;
         foreach (var s in orderedScenes) hashMap[s.FilePath] = s.FileHash;
         foreach (var s in orderedScripts) hashMap[s.FilePath] = s.FileHash;
         foreach (var r in orderedResources) hashMap[r.FilePath] = r.FileHash;
         foreach (var a in orderedAssets) hashMap[a.FilePath] = a.FileHash;
         foreach (var kv in relToFull)
         {
+            if (!scopedRelPaths.Contains(kv.Key)) continue;
             if (hashMap.ContainsKey(kv.Key)) continue;
             var ext = Path.GetExtension(kv.Value).ToLowerInvariant();
-            if (ext is ".cfg" or ".json" or ".env" or ".ini" or ".txt" or ".md" && relToLength.GetValueOrDefault(kv.Key, long.MaxValue) <= _settings.MaxTextFileBytes)
+            if (ext is ".cfg" or ".json" or ".env" or ".ini" or ".txt" or ".md" or ".import" or ".uid" &&
+                relToLength.GetValueOrDefault(kv.Key, long.MaxValue) <= _settings.MaxTextFileBytes)
             {
+                if (kv.Key.Equals(".godforge/assets.json", StringComparison.OrdinalIgnoreCase)) continue;
                 var txt = await File.ReadAllTextAsync(kv.Value, cancellationToken);
                 hashMap[kv.Key] = ComputeSha256(txt);
             }
         }
+        hashMap["__meta__"] = $"parser={CurrentParserVersion}|pipeline={GdscriptCodeIntelligencePipeline.CurrentPipelineVersion}|resolver={GdscriptSymbolResolver.CurrentResolverVersion}|root={projectRootPath ?? ""}";
         var fileHashes = hashMap.Select(kv => $"{kv.Key}:{kv.Value}").OrderBy(x => x, StringComparer.Ordinal).ToList();
         var inputHash = ComputeSha256(string.Join("\n", fileHashes));
 
@@ -889,9 +960,9 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
             CurrentParserVersion,
             validationStatus,
             true,
-            previousResult.ProjectName,
-            previousResult.GodotVersion,
-            previousResult.MainScene,
+            projectRoot.ProjectName,
+            projectRoot.GodotVersion,
+            projectRoot.MainScene,
             inputHash,
             safeFiles.Count,
             totalBytes,
@@ -915,64 +986,233 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
         return new IncrementalParseResult(result, "incremental", reparsedCount, reusedCount);
     }
 
-    /// <summary>
-    /// Converts a repository-relative path into the <c>res://</c> path of the
-    /// Godot project it belongs to.
-    /// </summary>
-    /// <remarks>
-    /// The <c>res://</c> namespace is relative to the Godot project root, not
-    /// the repository root. A file outside the project root has no
-    /// <c>res://</c> representation, so its repository-relative path is used.
-    /// </remarks>
-    private static string ToProjectResPath(string repositoryRelativePath, ResourcePathIndex pathIndex)
+    private static bool RequiresFullFallbackPath(string path)
     {
-        var projectRoot = pathIndex.ProjectRootPath;
-        if (string.IsNullOrEmpty(projectRoot)) return "res://" + repositoryRelativePath.Replace('\\', '/').TrimStart('/');
-
-        var normalized = repositoryRelativePath.Replace('\\', '/').TrimStart('/');
-        var prefix = projectRoot.Trim('/') + "/";
-        if (!normalized.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return "res://" + normalized;
-
-        return "res://" + normalized[prefix.Length..];
+        var norm = GodotPathIdentity.NormalizeRelative(path);
+        return norm.EndsWith("project.godot", StringComparison.OrdinalIgnoreCase) ||
+               norm.EndsWith(".import", StringComparison.OrdinalIgnoreCase) ||
+               norm.EndsWith(".uid", StringComparison.OrdinalIgnoreCase) ||
+               norm.Equals(".godforge/assets.json", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>
-    /// Validates the <c>project.godot</c> manifest.
-    ///
-    /// <para>
-    /// The manifest values themselves are read by
-    /// <see cref="GodotProjectRootDiscovery"/>, which owns the knowledge of how
-    /// a manifest is structured. This method only verifies that the manifest
-    /// carries the directives GodForge needs.
-    /// </para>
-    /// </summary>
-    private static void ValidateProjectGodot(
-        string content,
+    private (List<(string FullPath, string RelPath, long Length)> SafeFiles, bool GeneratedCacheDetected, bool SymlinkEscapeDetected, bool FileLimitExceeded) WalkSafeFiles(
+        string root,
         List<ParsedDiagnostic> diagnostics,
-        string manifestRelativePath)
+        CancellationToken cancellationToken)
     {
-        string? configVersion = null;
-        string? projectName = null;
+        var safeFiles = new List<(string FullPath, string RelPath, long Length)>();
+        var generatedCacheDetected = false;
+        var symlinkEscapeDetected = false;
+        var fileLimitExceeded = false;
 
-        foreach (var rawLine in content.Split('\n'))
+        var dirStack = new Stack<string>();
+        dirStack.Push(root);
+        while (dirStack.Count > 0)
         {
-            var line = rawLine.Trim();
-            if (line.Length == 0 || line.StartsWith(';')) continue;
-            if (line.StartsWith("config_version=", StringComparison.Ordinal))
+            cancellationToken.ThrowIfCancellationRequested();
+            var currentDir = dirStack.Pop();
+            IEnumerable<string> subDirs;
+            try { subDirs = Directory.EnumerateDirectories(currentDir).OrderBy(d => d, StringComparer.Ordinal); }
+            catch (IOException) { continue; }
+            catch (UnauthorizedAccessException) { continue; }
+
+            foreach (var dir in subDirs)
             {
-                configVersion = line["config_version=".Length..].Trim();
+                var name = Path.GetFileName(dir);
+                if (IgnoredDirectories.Contains(name)) continue;
+                var dirInfo = new DirectoryInfo(dir);
+                if ((dirInfo.Attributes & FileAttributes.ReparsePoint) != 0 || dirInfo.LinkTarget is not null)
+                {
+                    symlinkEscapeDetected = true;
+                    diagnostics.Add(new(ToRelative(root, dir), "critical", "GODOT_SYMLINK_ESCAPE", "Symbolic link directory rejected for workspace safety.", null, null));
+                    continue;
+                }
+                if (GeneratedCacheDirectories.Contains(name))
+                {
+                    generatedCacheDetected = true;
+                    continue;
+                }
+                dirStack.Push(dir);
             }
-            else if (line.StartsWith("config/name=", StringComparison.Ordinal))
+
+            IEnumerable<string> filesInDir;
+            try { filesInDir = Directory.EnumerateFiles(currentDir).OrderBy(f => f, StringComparer.Ordinal); }
+            catch (IOException) { continue; }
+            catch (UnauthorizedAccessException) { continue; }
+
+            foreach (var file in filesInDir)
             {
-                projectName = Unquote(line["config/name=".Length..].Trim());
+                var fileInfo = new FileInfo(file);
+                var rel = ToRelative(root, file);
+                if ((fileInfo.Attributes & FileAttributes.ReparsePoint) != 0 || fileInfo.LinkTarget is not null)
+                {
+                    symlinkEscapeDetected = true;
+                    diagnostics.Add(new(rel, "critical", "GODOT_SYMLINK_ESCAPE", "Symbolic link file rejected for workspace safety.", null, null));
+                    continue;
+                }
+                safeFiles.Add((file, rel, fileInfo.Length));
             }
         }
 
-        if (configVersion is null && projectName is null)
+        safeFiles.Sort((a, b) => string.CompareOrdinal(a.RelPath, b.RelPath));
+        if (safeFiles.Count > _settings.MaxFiles)
         {
-            diagnostics.Add(new(manifestRelativePath, "critical", "GODOT_PROJECT_FILE_INVALID", "project.godot is missing expected config_version or config/name directives.", 1, null));
+            fileLimitExceeded = true;
+            safeFiles = safeFiles.Take(_settings.MaxFiles).ToList();
+        }
+
+        return (safeFiles, generatedCacheDetected, symlinkEscapeDetected, fileLimitExceeded);
+    }
+
+    /// <summary>
+    /// Maps every <c>[autoload]</c> singleton declared in <c>project.godot</c> onto the repository-relative path
+    /// of the script implementing it (supporting both direct `.gd` script autoloads and `.tscn` scene autoloads
+    /// whose root node attaches a script).
+    /// </summary>
+    private static IReadOnlyDictionary<string, string> BuildAutoloadFiles(
+        GodotProjectRootResult projectRoot,
+        IReadOnlyList<ParsedScene> scenes,
+        ResourcePathIndex pathIndex,
+        string workspaceRoot)
+    {
+        var files = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (!projectRoot.HasProject || projectRoot.AutoloadEntries is null || projectRoot.AutoloadEntries.Count == 0)
+            return files;
+
+        var sceneByPath = scenes.ToDictionary(s => s.FilePath, s => s, PathComparer());
+
+        foreach (var entry in projectRoot.AutoloadEntries)
+        {
+            if (string.IsNullOrWhiteSpace(entry.RepositoryRelativePath)) continue;
+            if (!GodotPathIdentity.IsSafeWorkspaceRelativePath(workspaceRoot, entry.RepositoryRelativePath)) continue;
+            if (!pathIndex.Exists(entry.RepositoryRelativePath)) continue;
+
+            if (!entry.IsScene)
+            {
+                files[entry.Name] = entry.RepositoryRelativePath;
+            }
+            else if (sceneByPath.TryGetValue(entry.RepositoryRelativePath, out var autoloadScene))
+            {
+                // Resolve root node script attachment for scene autoloads
+                var rootNode = autoloadScene.Nodes.FirstOrDefault(n => n.NodePath == ".") ?? autoloadScene.Nodes.FirstOrDefault();
+                if (rootNode?.ScriptPath is { } scriptResPath)
+                {
+                    var scriptRel = GodotPathIdentity.ResolveResPath(scriptResPath, projectRoot.ProjectRootPath);
+                    if (scriptRel is not null &&
+                        GodotPathIdentity.IsSafeWorkspaceRelativePath(workspaceRoot, scriptRel) &&
+                        pathIndex.Exists(scriptRel))
+                    {
+                        files[entry.Name] = scriptRel;
+                    }
+                }
+            }
+        }
+
+        return files;
+    }
+
+    private static IReadOnlyDictionary<string, string> BuildProtectedResourceTargets(
+        HashSet<string> protectedAssetPaths,
+        string? projectRootPath)
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var rel in protectedAssetPaths)
+        {
+            var resUri = GodotPathIdentity.ToResPath(rel, projectRootPath);
+            map[resUri] = rel;
+        }
+        return map;
+    }
+
+    private static IReadOnlyDictionary<(string ScriptFilePath, string NodePath), IReadOnlyList<string>> BuildSceneNodeScriptMap(
+        IReadOnlyList<ParsedScene> scenes,
+        string? projectRootPath)
+    {
+        var map = new Dictionary<(string ScriptFilePath, string NodePath), HashSet<string>>();
+
+        foreach (var scene in scenes)
+        {
+            var nodeScriptsByPath = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var node in scene.Nodes)
+            {
+                if (node.ScriptPath is null) continue;
+                var resolved = GodotPathIdentity.ResolveResPath(node.ScriptPath, projectRootPath);
+                if (resolved is not null)
+                    nodeScriptsByPath[node.NodePath] = resolved;
+            }
+
+            foreach (var ownerNode in scene.Nodes)
+            {
+                if (!nodeScriptsByPath.TryGetValue(ownerNode.NodePath, out var ownerScriptRel)) continue;
+
+                foreach (var childNode in scene.Nodes)
+                {
+                    if (!nodeScriptsByPath.TryGetValue(childNode.NodePath, out var childScriptRel)) continue;
+                    string? relativeChildPath = null;
+                    if (ownerNode.NodePath == "." && childNode.NodePath != ".")
+                    {
+                        relativeChildPath = childNode.NodePath;
+                    }
+                    else if (childNode.NodePath.StartsWith(ownerNode.NodePath + "/", StringComparison.Ordinal))
+                    {
+                        relativeChildPath = childNode.NodePath[(ownerNode.NodePath.Length + 1)..];
+                    }
+
+                    if (relativeChildPath is null) continue;
+                    var key = (ownerScriptRel, relativeChildPath);
+                    if (!map.TryGetValue(key, out var set))
+                        map[key] = set = new HashSet<string>(StringComparer.Ordinal);
+                    set.Add(childScriptRel);
+                }
+            }
+        }
+
+        return map.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<string>)kv.Value.OrderBy(v => v, StringComparer.Ordinal).ToList());
+    }
+
+    private static void RecordGdscriptTokenDependencies(
+        string root,
+        IReadOnlyDictionary<string, IReadOnlyList<GdResourceLiteral>>? literalsByFile,
+        ResourcePathIndex pathIndex,
+        IReadOnlyDictionary<string, string> uidTargets,
+        List<ParsedDependency> dependencies,
+        List<ParsedDiagnostic> diagnostics)
+    {
+        if (literalsByFile is null) return;
+
+        foreach (var (relPath, literals) in literalsByFile.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+        {
+            var sourceResPath = ToProjectResPath(relPath, pathIndex);
+            foreach (var lit in literals)
+            {
+                if (lit.LiteralPath.StartsWith(GodotPathIdentity.UidScheme, StringComparison.Ordinal))
+                {
+                    if (uidTargets.TryGetValue(lit.LiteralPath, out var targetRel))
+                    {
+                        var targetRes = GodotPathIdentity.ToResPath(targetRel, pathIndex.ProjectRootPath);
+                        dependencies.Add(new("script", sourceResPath, InferTargetType(targetRes, null), targetRes, lit.Operation, false));
+                    }
+                    continue;
+                }
+
+                ValidateAndRecordDependency(
+                    root,
+                    "script",
+                    sourceResPath,
+                    lit.LiteralPath,
+                    InferTargetType(lit.LiteralPath, null),
+                    lit.Operation,
+                    pathIndex,
+                    dependencies,
+                    diagnostics,
+                    relPath,
+                    lit.Line);
+            }
         }
     }
+
+    private static string ToProjectResPath(string repositoryRelativePath, ResourcePathIndex pathIndex)
+        => GodotPathIdentity.ToResPath(repositoryRelativePath, pathIndex.ProjectRootPath);
 
     private static ParsedScene? ParseTscn(
         string root,
@@ -1001,6 +1241,7 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
         var currentGroups = new List<string>();
         var currentProps = new Dictionary<string, string>(StringComparer.Ordinal);
         var currentRefs = new List<ParsedNodeReference>();
+        var currentPropertyKey = string.Empty;
         var nodeOrder = 0;
         string? rootNodeName = null;
         string? rootNodeType = null;
@@ -1025,6 +1266,7 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
             currentParentPath = "";
             currentDepth = 0;
             currentScriptPath = null;
+            currentPropertyKey = string.Empty;
             currentGroups.Clear();
             currentProps.Clear();
             currentRefs.Clear();
@@ -1129,24 +1371,38 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
             else if (currentNodePath is not null)
             {
                 var eq = line.IndexOf('=');
-                if (eq <= 0) continue;
-                var key = line[..eq].Trim();
-                var val = line[(eq + 1)..].Trim();
-                if (currentProps.Count < 64)
-                    currentProps[key] = val.Length > 300 ? val[..300] : val;
-
-                var extMatch = PropExtResourceRegex.Match(val);
-                if (extMatch.Success && extResources.TryGetValue(extMatch.Groups["id"].Value, out var extRes))
+                string key;
+                string val;
+                if (eq > 0 && !line.StartsWith('"') && !line.StartsWith('[') && !line.StartsWith('{'))
                 {
-                    var exists = CheckResPathExists(root, extRes.Path, pathIndex);
-                    if (key == "script")
+                    key = line[..eq].Trim();
+                    val = line[(eq + 1)..].Trim();
+                    currentPropertyKey = key;
+                    // Bounded display preview (64 props x 300 chars), completely separated from semantic ExtResource extraction!
+                    if (currentProps.Count < 64)
+                        currentProps[key] = val.Length > 300 ? val[..300] : val;
+                }
+                else
+                {
+                    // Multiline array/dict continuation line: still scan all ExtResource(...) references!
+                    key = string.IsNullOrEmpty(currentPropertyKey) ? "property" : currentPropertyKey;
+                    val = line;
+                }
+
+                foreach (Match extMatch in PropExtResourceRegex.Matches(val))
+                {
+                    if (extResources.TryGetValue(extMatch.Groups["id"].Value, out var extRes))
                     {
-                        currentScriptPath = extRes.Path;
-                        currentRefs.Add(new(key, "script", extRes.Path, extRes.Uid, exists));
-                    }
-                    else
-                    {
-                        currentRefs.Add(new(key, InferTargetType(extRes.Path, extRes.Type), extRes.Path, extRes.Uid, exists));
+                        var exists = CheckResPathExists(root, extRes.Path, pathIndex);
+                        if (key == "script")
+                        {
+                            currentScriptPath = extRes.Path;
+                            currentRefs.Add(new(key, "script", extRes.Path, extRes.Uid, exists));
+                        }
+                        else
+                        {
+                            currentRefs.Add(new(key, InferTargetType(extRes.Path, extRes.Type), extRes.Path, extRes.Uid, exists));
+                        }
                     }
                 }
             }
@@ -1237,15 +1493,7 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
         return new ParsedResource(relPath, resourceType, uid, fileHash, props);
     }
 
-    private static ParsedScript ParseScript(
-        string root,
-        string relPath,
-        string ext,
-        string content,
-        string fileHash,
-        ResourcePathIndex pathIndex,
-        List<ParsedDependency> dependencies,
-        List<ParsedDiagnostic> diagnostics)
+    private static ParsedScript ParseScriptMetadata(string relPath, string ext, string content, string fileHash)
     {
         string? className = null;
         string? extendsType = null;
@@ -1313,13 +1561,6 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
                     symbols.Add(new("method", methodMatch.Groups["name"].Value, line, i + 1));
                 }
             }
-
-            foreach (Match depMatch in ScriptRefRegex.Matches(line))
-            {
-                var op = depMatch.Groups["op"].Value.ToLowerInvariant();
-                var target = depMatch.Groups["path"].Value;
-                ValidateAndRecordDependency(root, "script", ToProjectResPath(relPath, pathIndex), target, InferTargetType(target, null), op, pathIndex, dependencies, diagnostics, relPath, i + 1);
-            }
         }
 
         return new ParsedScript(relPath, className, extendsType, lines.Length, publicMethods, signalCount, exportCount, fileHash, symbols);
@@ -1376,7 +1617,7 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
             if (codec is not null && codec.Info.Width > 0 && codec.Info.Height > 0)
                 return $"{{\"width\":{codec.Info.Width},\"height\":{codec.Info.Height}}}";
         }
-        catch { /* non-raster or malformed image — never fail static analysis */ }
+        catch { /* non-raster or malformed image */ }
         return null;
     }
 
@@ -1393,12 +1634,10 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
         string sourceRelPath,
         int lineNumber)
     {
-        if (!targetResPath.StartsWith("res://", StringComparison.Ordinal)) return;
+        if (!targetResPath.StartsWith(GodotPathIdentity.ResScheme, StringComparison.Ordinal)) return;
 
-        // The `res://` path is resolved against the Godot project root, which is
-        // not necessarily the repository root.
-        var targetRel = GodotProjectRootDiscovery.ResolveResPath(targetResPath, pathIndex.ProjectRootPath);
-        if (targetRel is null || !IsSafeRelativePath(root, targetRel))
+        var targetRel = GodotPathIdentity.ResolveResPath(targetResPath, pathIndex.ProjectRootPath);
+        if (targetRel is null || !GodotPathIdentity.IsSafeWorkspaceRelativePath(root, targetRel))
         {
             diagnostics.Add(new(sourceRelPath, "critical", "GODOT_RESOURCE_PATH_INVALID", $"Resource path escapes repository root: {targetResPath}", lineNumber, null));
             dependencies.Add(new(sourceType, sourceResPath, targetType, targetResPath, relation, true));
@@ -1421,7 +1660,7 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
             if (SecretPatternRegex.IsMatch(lines[i]))
             {
                 diagnostics.Add(new(relPath, "critical", "GODOT_SECRET_DETECTED", "Potential credential or private key pattern detected (value redacted).", i + 1, null));
-                return; // One diagnostic per file to avoid noise and never leak content
+                return;
             }
         }
     }
@@ -1443,18 +1682,9 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
 
     private static bool CheckResPathExists(string root, string resPath, ResourcePathIndex pathIndex)
     {
-        if (!resPath.StartsWith("res://", StringComparison.Ordinal)) return false;
-        var rel = GodotProjectRootDiscovery.ResolveResPath(resPath, pathIndex.ProjectRootPath);
-        return rel is not null && IsSafeRelativePath(root, rel) && pathIndex.Exists(rel);
-    }
-
-    private static bool IsSafeRelativePath(string root, string relativePath)
-    {
-        if (string.IsNullOrWhiteSpace(relativePath) || relativePath.Contains("..", StringComparison.Ordinal)) return false;
-        var normalizedRoot = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        var full = Path.GetFullPath(Path.Combine(root, relativePath.Replace('/', Path.DirectorySeparatorChar)));
-        var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        return full.StartsWith(normalizedRoot, cmp);
+        if (!resPath.StartsWith(GodotPathIdentity.ResScheme, StringComparison.Ordinal)) return false;
+        var rel = GodotPathIdentity.ResolveResPath(resPath, pathIndex.ProjectRootPath);
+        return rel is not null && GodotPathIdentity.IsSafeWorkspaceRelativePath(root, rel) && pathIndex.Exists(rel);
     }
 
     private static string InferTargetType(string resPath, string? godotType)
@@ -1477,101 +1707,51 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
         _ => "references"
     };
 
+    private static StringComparer PathComparer()
+        => OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
     private static string ToRelative(string root, string fullPath) => Path.GetRelativePath(root, fullPath).Replace('\\', '/');
     private static string Unquote(string s) => s.Trim().Trim('"');
 
-    /// <summary>
-    /// Resolves whether a <c>res://</c> reference is satisfiable in the current revision.
-    ///
-    /// A path is satisfiable when it is present in the Git working tree OR when it is
-    /// declared in the committed protected-asset manifest (the Asset Vault serves it).
-    /// This is what prevents a valid protected-asset reference from being reported as
-    /// <c>GODOT_RESOURCE_MISSING</c>.
-    /// </summary>
-    private sealed class ResourcePathIndex
+    private sealed class ResourcePathIndex(
+        HashSet<string> workspacePaths,
+        HashSet<string> protectedAssetPaths,
+        string? projectRootPath)
     {
-        private readonly HashSet<string> _workspacePaths;
-        private readonly HashSet<string> _protectedAssetPaths;
-        private readonly string? _projectRootPath;
+        public string? ProjectRootPath => projectRootPath;
 
-        public ResourcePathIndex(
-            HashSet<string> workspacePaths,
-            HashSet<string> protectedAssetPaths,
-            string? projectRootPath)
-        {
-            _workspacePaths = workspacePaths;
-            _protectedAssetPaths = protectedAssetPaths;
-            _projectRootPath = projectRootPath;
-        }
-
-        /// <summary>
-        /// The Godot project root, relative to the repository root.
-        /// </summary>
-        public string? ProjectRootPath => _projectRootPath;
-
-        /// <summary>
-        /// True when the repository-relative path exists in the revision.
-        /// </summary>
         public bool Exists(string relativePath) =>
-            _workspacePaths.Contains(relativePath) || _protectedAssetPaths.Contains(relativePath);
-
-        /// <summary>
-        /// True when the repository-relative path is served by the Asset Vault.
-        /// </summary>
-        public bool IsProtected(string relativePath) =>
-            !_workspacePaths.Contains(relativePath) && _protectedAssetPaths.Contains(relativePath);
-
-        /// <summary>
-        /// Resolves a <c>res://</c> path against the Godot project root and
-        /// reports whether the target exists.
-        /// </summary>
-        public bool ResExists(string resPath)
-        {
-            var resolved = GodotProjectRootDiscovery.ResolveResPath(resPath, _projectRootPath);
-            return resolved is not null && Exists(resolved);
-        }
+            workspacePaths.Contains(relativePath) || protectedAssetPaths.Contains(relativePath);
     }
 
-    /// <summary>
-    /// Loads the declared protected-asset paths from <c>.godforge/assets.json</c>.
-    ///
-    /// The manifest is auxiliary metadata: a missing or malformed manifest MUST NOT fail
-    /// the analysis. A malformed manifest produces an explicit diagnostic so the issue is
-    /// visible, and the analysis continues with the workspace-only view.
-    /// </summary>
-    private static async Task<HashSet<string>> LoadProtectedAssetManifestPathsAsync(
+    private static async Task<(HashSet<string> Paths, string? ManifestHash)> LoadProtectedAssetManifestPathsAsync(
         string root,
         List<ParsedDiagnostic> diagnostics,
         CancellationToken cancellationToken)
     {
-        var empty = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var empty = new HashSet<string>(PathComparer());
         var manifestPath = Path.Combine(root, ".godforge", "assets.json");
-        if (!File.Exists(manifestPath)) return empty;
+        if (!File.Exists(manifestPath)) return (empty, null);
 
         string content;
         try
         {
-            content = await ReadBoundedTextAsync(manifestPath, _manifestMaxBytes, cancellationToken);
+            content = await ReadBoundedTextAsync(manifestPath, ManifestMaxBytes, cancellationToken);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DecoderFallbackException)
         {
             diagnostics.Add(new(".godforge/assets.json", "warning", "GODOT_ASSET_MANIFEST_UNREADABLE", "The protected asset manifest could not be read.", null, null));
-            return empty;
+            return (empty, null);
         }
 
+        var manifestHash = ComputeSha256(content);
         var paths = RevisionAssetManifest.TryExtractPaths(content);
         if (paths.Count == 0 && !string.IsNullOrWhiteSpace(content))
         {
             diagnostics.Add(new(".godforge/assets.json", "warning", "GODOT_ASSET_MANIFEST_INVALID", "The protected asset manifest could not be parsed; protected asset references may be reported as missing.", null, null));
         }
-        return paths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return (paths.ToHashSet(PathComparer()), manifestHash);
     }
-
-    /// <summary>
-    /// Upper bound for the auxiliary protected-asset manifest. The manifest is metadata,
-    /// not source, so it is intentionally read with a tighter limit than scene files.
-    /// </summary>
-    private const long _manifestMaxBytes = 1024 * 1024;
 
     private static async Task<string?> TryReadTextAsync(string file, string rel, List<ParsedDiagnostic> diagnostics, CancellationToken ct)
     {

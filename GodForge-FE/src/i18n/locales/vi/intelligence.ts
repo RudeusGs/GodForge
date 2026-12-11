@@ -305,6 +305,7 @@ export const intelligenceVi = {
             instantiation: 'Khởi tạo',
             signal_emit: 'Phát tín hiệu',
             signal_connect: 'Kết nối tín hiệu',
+            signal_disconnect: 'Ngắt kết nối tín hiệu',
             callback_reference: 'Tham chiếu callback',
             inheritance: 'Kế thừa',
             override: 'Ghi đè',

@@ -226,6 +226,7 @@ export function roleForReferenceKind(
         case 'signal_emit':
             return 'signal-emit';
         case 'signal_connect':
+        case 'signal_disconnect':
             return 'signal-subscription';
         default:
             break;
@@ -320,6 +321,8 @@ export function describeRelationship(
             return `${source} emits the signal ${target}.`;
         case 'signal_connect':
             return `${source} connects to the signal ${target}.`;
+        case 'signal_disconnect':
+            return `${source} disconnects from the signal ${target}.`;
         case 'class_reference':
             return `${source} references the class ${target}.`;
         case 'instantiation':

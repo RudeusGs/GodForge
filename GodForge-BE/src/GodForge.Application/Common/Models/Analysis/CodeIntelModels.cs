@@ -39,6 +39,7 @@ public static class CodeReferenceKinds
     public const string Instantiation = "instantiation";
     public const string SignalEmit = "signal_emit";
     public const string SignalConnect = "signal_connect";
+    public const string SignalDisconnect = "signal_disconnect";
     public const string CallbackReference = "callback_reference";
     public const string Inheritance = "inheritance";
     public const string Override = "override";

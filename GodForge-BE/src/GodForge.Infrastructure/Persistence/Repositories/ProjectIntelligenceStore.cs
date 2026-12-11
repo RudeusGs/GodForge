@@ -653,6 +653,10 @@ public sealed partial class ProjectIntelligenceStore(
             : parsedDiags.Any(d => d.Severity is "critical" or "warning") ? "warning"
             : "valid";
 
+        var resolverVersion = string.Equals(analysisRun.ParserVersion, GodotParserEngine.CurrentParserVersion, StringComparison.Ordinal)
+            ? GdscriptSymbolResolver.CurrentResolverVersion
+            : null;
+
         return new GodotParseResult(
             analysisRun.ParserVersion,
             validationStatus,
@@ -668,7 +672,8 @@ public sealed partial class ProjectIntelligenceStore(
             parsedResources,
             parsedAssets,
             parsedDeps,
-            parsedDiags);
+            parsedDiags,
+            ResolverVersion: resolverVersion);
     }
 
     public async Task<IReadOnlySet<string>> GetActiveSuppressionKeysAsync(Guid projectId, DateTimeOffset now, CancellationToken cancellationToken = default)
