@@ -3,14 +3,6 @@ set -eu
 
 ENV_FILE="${GODFORGE_BOOTSTRAP_ENV:-/var/lib/gitea/.godforge-bootstrap.env}"
 
-# If tokens were already generated in a previous run and still look valid, skip immediately.
-if [ -f "$ENV_FILE" ] && grep -q '^Forgejo__ApiToken=[a-f0-9]\{40\}$' "$ENV_FILE" \
-   && grep -q '^ForgejoIdentityProvisioning__AdminApiToken=[a-f0-9]\{40\}$' "$ENV_FILE" \
-   && grep -q '^Forgejo__WebhookSecret=[a-f0-9]\{64\}$' "$ENV_FILE"; then
-    echo "[forgejo-bootstrap] Existing Forgejo tokens found in $ENV_FILE; reusing."
-    exit 0
-fi
-
 echo "[forgejo-bootstrap] Waiting for Forgejo HTTP API..."
 i=0
 while [ "$i" -lt 60 ]; do
@@ -33,22 +25,46 @@ gen_hex() {
 ensure_user() {
     username="$1"
     is_admin="$2"
-    password="Fg!$(gen_hex 16)"
+    password="$3"
+    email="$4"
     if [ "$is_admin" = "true" ]; then
         forgejo admin user create \
             --username "$username" \
             --password "$password" \
-            --email "${username}@godforge.local" \
+            --email "$email" \
             --must-change-password=false \
             --admin >/dev/null 2>&1 || true
     else
         forgejo admin user create \
             --username "$username" \
             --password "$password" \
-            --email "${username}@godforge.local" \
+            --email "$email" \
             --must-change-password=false >/dev/null 2>&1 || true
     fi
 }
+
+# Ensure interactive Forgejo UI admin account exists for local demos when configured.
+if [ -n "${FORGEJO_ADMIN_USER:-}" ] && [ -n "${FORGEJO_ADMIN_PASSWORD:-}" ]; then
+    ensure_user \
+        "${FORGEJO_ADMIN_USER}" \
+        "true" \
+        "${FORGEJO_ADMIN_PASSWORD}" \
+        "${FORGEJO_ADMIN_EMAIL:-${FORGEJO_ADMIN_USER}@godforge.local}"
+fi
+
+# Live-verify existing bootstrapped tokens against Forgejo before reusing them.
+if [ -f "$ENV_FILE" ]; then
+    EXISTING_SERVICE_TOKEN="$(sed -n 's/^Forgejo__ApiToken=\([a-f0-9]\{40\}\)$/\1/p' "$ENV_FILE" | head -n 1)"
+    EXISTING_PROVISIONER_TOKEN="$(sed -n 's/^ForgejoIdentityProvisioning__AdminApiToken=\([a-f0-9]\{40\}\)$/\1/p' "$ENV_FILE" | head -n 1)"
+    EXISTING_WEBHOOK_SECRET="$(sed -n 's/^Forgejo__WebhookSecret=\([a-f0-9]\{64\}\)$/\1/p' "$ENV_FILE" | head -n 1)"
+    if [ -n "$EXISTING_SERVICE_TOKEN" ] && [ -n "$EXISTING_PROVISIONER_TOKEN" ] && [ -n "$EXISTING_WEBHOOK_SECRET" ] \
+       && wget -q -O /dev/null --header="Authorization: token ${EXISTING_SERVICE_TOKEN}" "http://forgejo:3000/api/v1/user" \
+       && wget -q -O /dev/null --header="Authorization: token ${EXISTING_PROVISIONER_TOKEN}" "http://forgejo:3000/api/v1/user"; then
+        echo "[forgejo-bootstrap] Verified existing Forgejo tokens in $ENV_FILE; reusing."
+        exit 0
+    fi
+    echo "[forgejo-bootstrap] Existing tokens in $ENV_FILE are missing or invalid; regenerating..."
+fi
 
 gen_token() {
     username="$1"
@@ -61,8 +77,8 @@ gen_token() {
         --raw | tail -n 1 | tr -d '\r\n '
 }
 
-ensure_user "godforge-service" "false"
-ensure_user "godforge-provisioner" "true"
+ensure_user "godforge-service" "false" "Fg!$(gen_hex 16)" "godforge-service@godforge.local"
+ensure_user "godforge-provisioner" "true" "Fg!$(gen_hex 16)" "godforge-provisioner@godforge.local"
 
 SERVICE_TOKEN="$(gen_token "godforge-service" "write:user,write:repository")"
 PROVISIONER_TOKEN="$(gen_token "godforge-provisioner" "write:admin,write:user")"
