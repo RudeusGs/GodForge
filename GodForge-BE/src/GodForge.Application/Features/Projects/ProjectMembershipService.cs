@@ -4,6 +4,7 @@ using GodForge.Application.Common.Interfaces.Repositories;
 using GodForge.Application.Common.Models;
 using GodForge.Application.Common.Security;
 using GodForge.Application.Common.Text;
+using GodForge.Application.Features.Delivery;
 using GodForge.Application.Features.Profiles;
 using GodForge.Application.Features.Projects.DTOs;
 using GodForge.Domain.Entities.Core;
@@ -17,6 +18,8 @@ public sealed class ProjectMembershipService : ProjectOperationServiceBase, IPro
     private readonly IUserRepository _users;
     private readonly IIdempotencyRepository _idempotency;
     private readonly IProfileUsernameLookup? _usernames;
+    private readonly IDeliveryPlatformService? _delivery;
+    private readonly IWorkspaceRealtimePublisher? _realtime;
 
     public ProjectMembershipService(
         IProjectRepository projects,
@@ -27,12 +30,16 @@ public sealed class ProjectMembershipService : ProjectOperationServiceBase, IPro
         IClock clock,
         IUnitOfWork unitOfWork,
         IIdempotencyRepository idempotency,
-        IProfileUsernameLookup? usernames = null)
+        IProfileUsernameLookup? usernames = null,
+        IDeliveryPlatformService? delivery = null,
+        IWorkspaceRealtimePublisher? realtime = null)
         : base(projects, members, organizationMembers, auditWriter, clock, unitOfWork)
     {
         _users = users;
         _idempotency = idempotency;
         _usernames = usernames;
+        _delivery = delivery;
+        _realtime = realtime;
     }
 
     public async Task<Result<ProjectOwnershipTransferDto>> TransferOwnershipAsync(Guid actorId, Guid projectId, Guid newOwnerUserId, string retainCurrentOwnerAs, long version, CancellationToken cancellationToken)
@@ -306,6 +313,11 @@ public sealed class ProjectMembershipService : ProjectOperationServiceBase, IPro
             }
 
             target.Remove(_clock.UtcNow);
+            if (_delivery is not null)
+            {
+                await _delivery.HandleMemberAccessRevokedAsync(
+                    projectId, userId, actorId == userId ? "Member left project" : "Member removed from project", cancellationToken);
+            }
             await _auditWriter.WriteAuditAsync(
                 actorId, projectId, "project.member_removed", "project-member", target.Id, "succeeded",
                 new { userId, target.Version }, cancellationToken);
@@ -314,6 +326,23 @@ public sealed class ProjectMembershipService : ProjectOperationServiceBase, IPro
                 return await RollbackAsync(save, cancellationToken);
 
             await _unitOfWork.CommitTransactionAsync(cancellationToken);
+            if (_realtime is not null)
+            {
+                try
+                {
+                    await _realtime.PublishControlEventAsync(
+                        new WorkspaceRealtimeControlEvent(
+                            WorkspaceAccessRevocationScope.ProjectMembership,
+                            UserId: userId,
+                            ProjectId: projectId,
+                            Reason: actorId == userId ? "project.member_left" : "project.member_removed"),
+                        cancellationToken);
+                }
+                catch
+                {
+                    // Best-effort push; delivery-time revalidation remains authoritative.
+                }
+            }
             return Result.Success();
         }
         catch

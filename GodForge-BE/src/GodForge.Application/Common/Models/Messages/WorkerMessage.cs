@@ -58,3 +58,10 @@ public sealed record ReportExportJobMessage : WorkerMessage
     public string OutputLocale { get; init; } = OutputLocales.Default;
     public bool IncludeAiAdvisory { get; init; } = true;
 }
+
+public sealed record AiContextExportJobMessage : WorkerMessage
+{
+    public Guid ExportId { get; init; }
+    public Guid RequestedByUserId { get; init; }
+    public string RequestJson { get; init; } = "{}";
+}

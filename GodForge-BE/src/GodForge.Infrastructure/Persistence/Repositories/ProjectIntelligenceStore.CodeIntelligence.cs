@@ -66,41 +66,45 @@ public sealed partial class ProjectIntelligenceStore
         if (snap is null) return null;
 
         var modules = await context.CodeModules.AsNoTracking()
-            .Where(m => m.MetadataRunId == meta.Id)
+            .Where(m => m.SnapshotId == meta.SnapshotId && m.MetadataRunId == meta.Id)
             .OrderBy(m => m.ModuleKey)
             .Take(MaxArchitectureModules)
             .ToListAsync(cancellationToken);
 
         var edges = await context.CodeModuleEdges.AsNoTracking()
-            .Where(e => e.MetadataRunId == meta.Id)
+            .Where(e => e.SnapshotId == meta.SnapshotId && e.MetadataRunId == meta.Id)
             .OrderBy(e => e.SourceModuleKey).ThenBy(e => e.TargetModuleKey).ThenBy(e => e.RelationKind)
             .Take(MaxArchitectureEdges)
             .ToListAsync(cancellationToken);
 
         var symbolCount = await context.CodeSymbols.AsNoTracking()
-            .Where(s => s.MetadataRunId == meta.Id).CountAsync(cancellationToken);
+            .Where(s => s.SnapshotId == meta.SnapshotId && s.MetadataRunId == meta.Id).CountAsync(cancellationToken);
         var referenceCount = await context.CodeReferences.AsNoTracking()
-            .Where(r => r.MetadataRunId == meta.Id).CountAsync(cancellationToken);
+            .Where(r => r.SnapshotId == meta.SnapshotId && r.MetadataRunId == meta.Id).CountAsync(cancellationToken);
         var unresolvedCount = await context.CodeReferences.AsNoTracking()
-            .Where(r => r.MetadataRunId == meta.Id &&
+            .Where(r => r.SnapshotId == meta.SnapshotId && r.MetadataRunId == meta.Id &&
                 (r.ResolutionStatus == CodeResolutionStatuses.Unresolved ||
                  r.ResolutionStatus == CodeResolutionStatuses.Dynamic ||
                  r.ResolutionStatus == CodeResolutionStatuses.MultipleCandidates))
             .CountAsync(cancellationToken);
 
         var project = await context.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == projectId, cancellationToken);
+        var mainScene = await context.Dependencies.AsNoTracking()
+            .Where(d => d.MetadataRunId == meta.Id && d.Relation == "main_scene")
+            .Select(d => d.TargetPath)
+            .FirstOrDefaultAsync(cancellationToken);
 
         var parserVersion = await context.CodeSymbols.AsNoTracking()
-            .Where(s => s.MetadataRunId == meta.Id)
+            .Where(s => s.SnapshotId == meta.SnapshotId && s.MetadataRunId == meta.Id)
             .Select(s => s.ParserVersion)
             .FirstOrDefaultAsync(cancellationToken);
         var resolverVersion = await context.CodeReferences.AsNoTracking()
-            .Where(r => r.MetadataRunId == meta.Id)
+            .Where(r => r.SnapshotId == meta.SnapshotId && r.MetadataRunId == meta.Id)
             .Select(r => r.ResolverVersion)
             .FirstOrDefaultAsync(cancellationToken);
 
         var autoloads = await context.CodeSymbols.AsNoTracking()
-            .Where(s => s.MetadataRunId == meta.Id && s.SymbolKind == CodeSymbolKinds.Autoload)
+            .Where(s => s.SnapshotId == meta.SnapshotId && s.MetadataRunId == meta.Id && s.SymbolKind == CodeSymbolKinds.Autoload)
             .OrderBy(s => s.Name)
             .Select(s => s.Name)
             .ToListAsync(cancellationToken);
@@ -109,7 +113,7 @@ public sealed partial class ProjectIntelligenceStore
             snap.CommitHash,
             modules.Select(m => m.ProjectRootPath).FirstOrDefault(p => !string.IsNullOrEmpty(p)),
             project?.Name,
-            null,
+            mainScene,
             autoloads,
             parserVersion ?? GodotParserEngine.CurrentParserVersion,
             resolverVersion ?? "1.0.0",

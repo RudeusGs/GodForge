@@ -5,6 +5,7 @@ using GodForge.Worker;
 DotNetEnv.Env.TraversePath().Load();
 
 var builder = Host.CreateApplicationBuilder(args);
+GodForge.Infrastructure.Configuration.ProductionSecurityGuard.ValidateIfProduction(builder.Configuration, builder.Environment, requireJwt: false);
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddWorkerServices();
 

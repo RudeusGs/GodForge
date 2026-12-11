@@ -3,7 +3,9 @@ import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { detectLanguageLabel, tokenizeCodeLine } from '@/utils/codeTokenizer';
 import { formatLocaleBytes } from '@/i18n';
+import type { ReviewThread } from '@/api/delivery.api';
 import GfBadge from '@/components/ui/GfBadge.vue';
+import DiscussionThreadPanel from '@/components/delivery/DiscussionThreadPanel.vue';
 
 export interface CodeViewerTab {
     id: string;
@@ -24,6 +26,12 @@ const props = withDefaults(defineProps<{
     expandable?: boolean;
     expanded?: boolean;
     highlightLine?: number | null;
+    reviewProjectId?: string | null;
+    reviewEnabled?: boolean;
+    canReviewComment?: boolean;
+    canReviewModerate?: boolean;
+    currentUserId?: string | null;
+    reviewThreads?: ReviewThread[];
 }>(), {
     commitSha: null,
     branch: null,
@@ -35,6 +43,12 @@ const props = withDefaults(defineProps<{
     expandable: false,
     expanded: false,
     highlightLine: null,
+    reviewProjectId: null,
+    reviewEnabled: false,
+    canReviewComment: false,
+    canReviewModerate: false,
+    currentUserId: null,
+    reviewThreads: () => [],
 });
 
 const emit = defineEmits<{
@@ -42,7 +56,39 @@ const emit = defineEmits<{
     (e: 'close-tab', id: string): void;
     (e: 'close-other-tabs', id: string): void;
     (e: 'toggle-expand'): void;
+    (e: 'review-threads-updated', threads: ReviewThread[]): void;
 }>();
+
+const selectedStartLine = ref<number | null>(null);
+const selectedEndLine = ref<number | null>(null);
+const reviewPanelOpen = ref(false);
+
+const threadCountByLine = computed(() => {
+    const map = new Map<number, number>();
+    for (const th of props.reviewThreads) {
+        if (!th.startLine) continue;
+        map.set(th.startLine, (map.get(th.startLine) ?? 0) + 1);
+    }
+    return map;
+});
+
+function handleLineClick(lineNumber: number, event: MouseEvent) {
+    if (!props.reviewEnabled || !props.reviewProjectId || !props.commitSha) return;
+    if (event.shiftKey && selectedStartLine.value !== null) {
+        selectedEndLine.value = Math.max(selectedStartLine.value, lineNumber);
+        selectedStartLine.value = Math.min(selectedStartLine.value, lineNumber);
+    } else {
+        selectedStartLine.value = lineNumber;
+        selectedEndLine.value = lineNumber;
+    }
+    reviewPanelOpen.value = true;
+}
+
+function isLineSelected(lineNumber: number): boolean {
+    if (selectedStartLine.value === null) return false;
+    const end = selectedEndLine.value ?? selectedStartLine.value;
+    return lineNumber >= selectedStartLine.value && lineNumber <= end;
+}
 
 const { t } = useI18n();
 const searchOpen = ref(false);
@@ -342,9 +388,46 @@ function tokenClass(kind: string): string {
                 :class="{
                     'bg-[var(--gf-syn-match-active)]': activeMatchLine === line.number,
                     'bg-[var(--gf-syn-match-bg)]': activeMatchLine !== line.number && matchingSet.has(line.number),
-                    'bg-[var(--gf-brand-soft)]': focusedLine === line.number && activeMatchLine !== line.number,
+                    'bg-[var(--gf-brand-soft)]': (focusedLine === line.number || isLineSelected(line.number)) && activeMatchLine !== line.number,
                 }"
-            ><span class="mr-4 inline-block w-9 shrink-0 select-none text-right text-[var(--gf-text-muted)]">{{ line.number }}</span><span class="min-w-0 flex-1"><template v-for="(tok, tIdx) in line.tokens" :key="tIdx"><span :class="tokenClass(tok.kind)">{{ tok.text }}</span></template>{{ line.raw === '' ? ' ' : '' }}</span></span></code></pre>
+            ><button
+                v-if="reviewEnabled && reviewProjectId && commitSha"
+                type="button"
+                class="mr-3 inline-flex w-12 shrink-0 select-none items-center justify-end gap-1 text-right text-[var(--gf-text-muted)] hover:text-[var(--gf-brand)]"
+                :title="t('delivery.discussions.clickLineToReview')"
+                @click="handleLineClick(line.number, $event)"
+            ><span v-if="threadCountByLine.get(line.number)" class="rounded bg-[var(--gf-brand)] px-1 text-[9px] font-bold text-white">{{ threadCountByLine.get(line.number) }}</span><span>{{ line.number }}</span></button><span v-else class="mr-4 inline-block w-9 shrink-0 select-none text-right text-[var(--gf-text-muted)]">{{ line.number }}</span><span class="min-w-0 flex-1"><template v-for="(tok, tIdx) in line.tokens" :key="tIdx"><span :class="tokenClass(tok.kind)">{{ tok.text }}</span></template>{{ line.raw === '' ? ' ' : '' }}</span></span></code></pre>
+        </div>
+
+        <!-- Optional Collapsible Inline Source Review Panel -->
+        <div
+            v-if="reviewEnabled && reviewProjectId && commitSha && reviewPanelOpen && selectedStartLine"
+            class="max-h-72 overflow-y-auto border-t border-[var(--gf-brand)]/40 bg-[var(--gf-surface)] p-3"
+        >
+            <div class="mb-2 flex items-center justify-between gap-2 text-xs">
+                <span class="font-mono font-semibold text-[var(--gf-brand)]">
+                    {{ filePath }}:{{ selectedStartLine }}<template v-if="selectedEndLine && selectedEndLine !== selectedStartLine">-{{ selectedEndLine }}</template>
+                </span>
+                <button type="button" class="text-xs text-[var(--gf-text-muted)] hover:underline" @click="reviewPanelOpen = false">
+                    {{ t('common.actions.close') }}
+                </button>
+            </div>
+            <DiscussionThreadPanel
+                :project-id="reviewProjectId"
+                context-type="source_range"
+                :target-id="`${filePath}:${selectedStartLine}`"
+                :branch-name="branch"
+                :commit-sha="commitSha"
+                :file-path="filePath"
+                :start-line="selectedStartLine"
+                :end-line="selectedEndLine"
+                diff-side="file"
+                :can-create="canReviewComment"
+                :can-moderate="canReviewModerate"
+                :current-user-id="currentUserId"
+                compact
+                @updated="emit('review-threads-updated', $event)"
+            />
         </div>
     </div>
 </template>

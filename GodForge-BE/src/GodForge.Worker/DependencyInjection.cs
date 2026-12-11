@@ -26,9 +26,11 @@ public static class DependencyInjection
         services.AddScoped<RepositorySyncHandler>();
         services.AddScoped<AutoAnalysisScheduler>();
         services.AddScoped<ReportExportWorkerHandler>();
+        services.AddScoped<AiContextExportWorkerHandler>();
         services.AddHostedService<GodForge.Infrastructure.HostedGit.HostedPermissionDriftService>();
         services.AddHostedService<WorkerHeartbeatService>();
         services.AddHostedService<RetentionMaintenanceService>();
+        services.AddHostedService<DeliveryReminderHostedService>();
         services.AddHostedService<RabbitMqWorkerService>();
 
         return services;

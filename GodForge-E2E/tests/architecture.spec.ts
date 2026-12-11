@@ -181,7 +181,8 @@ test.describe('Frontend Architecture Invariants (Shell Persistence, Scroll Isola
     const nav = page.getByRole('navigation', { name: 'Navigation', exact: true });
     await page.getByRole('main').getByRole('link', { name: 'Open Dependency Canvas', exact: true }).click();
     await expect(page).toHaveURL(/\/graph$/);
-    await expect(page.locator('.vue-flow__node')).toHaveCount(3);
+    // Default Architecture mode collapses the 3 fixture files (scenes/main.tscn, scripts/player.gd, scripts/enemy.gd) into 2 module nodes.
+    await expect(page.locator('.vue-flow__node')).toHaveCount(2);
 
     await nav.getByRole('link', { name: 'Repository', exact: true }).click();
     await expect(page).toHaveURL(/\/repository$/);
@@ -243,7 +244,8 @@ test.describe('Frontend Architecture Invariants (Shell Persistence, Scroll Isola
     const counts = await setupStudioContract(context);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/organizations/org-1/projects/proj-1/graph');
-    await expect(page.locator('.vue-flow__node')).toHaveCount(3);
+    // Default Architecture mode collapses scenes/ and scripts/ into 2 module nodes.
+    await expect(page.locator('.vue-flow__node')).toHaveCount(2);
 
     // Inspector MUST be closed by default when no node is selected
     await expect(page.locator('aside[aria-label="Toggle inspector"]')).toHaveCount(0);

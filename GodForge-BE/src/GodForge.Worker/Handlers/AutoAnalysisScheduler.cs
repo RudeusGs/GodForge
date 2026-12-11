@@ -3,9 +3,12 @@ using GodForge.Application.Common.Constants;
 using GodForge.Application.Common.Interfaces;
 using GodForge.Application.Common.Interfaces.Repositories;
 using GodForge.Application.Common.Models.Messages;
+using GodForge.Application.Features.Delivery.Services;
 using GodForge.Domain.Entities.Ops;
 using GodForge.Domain.Entities.Repo;
 using GodForge.Domain.Enums;
+using GodForge.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
 
 namespace GodForge.Worker.Handlers;
 
@@ -33,7 +36,8 @@ public sealed class AutoAnalysisScheduler(
     IJobRepository jobs,
     IOutboxWriter outbox,
     IUnitOfWork unitOfWork,
-    IClock clock)
+    IClock clock,
+    GodForgeDbContext? db = null)
 {
     /// <summary>
     /// The maximum number of attempts of an automatically scheduled analysis.
@@ -62,10 +66,30 @@ public sealed class AutoAnalysisScheduler(
         // enabled it must never be analyzed behind the user's back.
         if (!repository.AutoAnalyzeEnabled) return null;
 
-        // Only the default branch is analyzed automatically. Analyzing every
-        // pushed topic branch would multiply the analysis load without adding
-        // architectural insight for the default branch.
-        if (!string.Equals(branch, repository.DefaultBranch, StringComparison.Ordinal)) return null;
+        // Support default branch PLUS configured development branch patterns and open PR head branches (Part 25).
+        var isEligibleBranch = string.Equals(branch, repository.DefaultBranch, StringComparison.Ordinal);
+        if (!isEligibleBranch && db is not null)
+        {
+            var policy = await db.ProjectDeliveryPolicies.AsNoTracking()
+                .FirstOrDefaultAsync(p => p.ProjectId == repository.ProjectId, cancellationToken);
+            if (policy is not null)
+            {
+                try
+                {
+                    var patterns = JsonSerializer.Deserialize<List<string>>(policy.AutoAnalyzeBranchesJson) ?? [];
+                    if (patterns.Any(p => GitWorkItemKeyParser.MatchesBranchPattern(branch, p)))
+                        isEligibleBranch = true;
+                }
+                catch (JsonException) { }
+
+                if (!isEligibleBranch && policy.AutoAnalyzePullRequests)
+                {
+                    isEligibleBranch = await db.PullRequests.AsNoTracking()
+                        .AnyAsync(pr => pr.RepositoryId == repository.Id && pr.State == PullRequestState.Open && pr.SourceBranch == branch, cancellationToken);
+                }
+            }
+        }
+        if (!isEligibleBranch) return null;
 
         if (string.IsNullOrWhiteSpace(commitSha)) return null;
 

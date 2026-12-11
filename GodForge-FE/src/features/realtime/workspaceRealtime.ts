@@ -10,7 +10,10 @@ export type WorkspaceRealtimeEventType =
     | 'finding.updated'
     | 'asset.updated'
     | 'git-identity.updated'
-    | 'notification.created';
+    | 'notification.created'
+    | 'discussion.updated'
+    | 'pull_request.updated'
+    | 'work_item.updated';
 
 export interface WorkspaceRealtimeEvent {
     eventType: WorkspaceRealtimeEventType | string;

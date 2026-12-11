@@ -65,6 +65,13 @@ M1 settings controls: strict own-user full request DTOs prevent target-user inje
 - `SEC-29`: errors exclude stack traces, SQL, credentials, raw provider payloads and workspace paths.
 - `SEC-30`: state-changing APIs validate allowed fields and prevent mass assignment.
 
+## Collaborative Delivery & Forgejo Enforcement Boundary
+
+- `SEC-35`: Forgejo native branch protection is verified strictly by read-back before claiming protection (`enable_push = false`, `enable_push_whitelist = false`, `push_whitelist_deploy_keys = false`, `enable_merge_whitelist = true`, exact `merge_whitelist_usernames = [<service-account>]`, empty `merge_whitelist_teams`, `dismiss_stale_approvals`, `block_on_rejected_reviews`). Missing provider response fields or unidentifiable service account identity always fail closed.
+- `SEC-36`: GodForge-specific quality gates (multi-user distinct reviewer approvals, non-self-approval across GodForge roles, unresolved inline discussions, deterministic static analysis on PR head, post-merge analysis on target branch, and multi-PR delivery acceptance) cannot be enforced natively by Forgejo under a single brokered service token (Forgejo rejects self-approval by the PR-creating service token with HTTP 422). Enforcement is guaranteed by combining Forgejo's native direct-push block and exclusive service-account merge whitelist (`merge_whitelist_usernames = [godforge-service]`, blocking all non-admin human merges directly in Forgejo) with GodForge's merge gateway (`POST /pulls/{n}/merge` pinned to `head_commit_id`).
+- `SEC-37`: **Documented & audited administrator exception:** Forgejo repository/site administrators (such as the isolated provisioner or local instance admin) are exempt from Forgejo branch protection (`apply_to_admins = false`). This exception is explicitly surfaced on `ProviderBranchProtectionStatus.AdminExceptionNote` and recorded in the `project.delivery_policy_updated` audit log whenever policy synchronization occurs.
+- `SEC-38`: Developers may propose Git/PR links (`isDeliveryEvidence = false`) only for artifacts with a verified relationship to the work item. Automatic Git linking (`branch_name`, `commit_message`, `pr_title`, `pr_description`) creates proposed/informational links only and skips `done`/`cancelled` work items so it can never bypass evidence governance. Promoting, demoting, or removing required delivery evidence requires governance/acceptance authority, a documented `reason`, aggregate optimistic concurrency (`WorkItem.Version`), and an immutable audit record (`work_item.git_link_promoted`, `work_item.git_link_demoted`, `work_item.git_link_removed`).
+
 ## Data and operations
 
 - `SEC-31`: Restricted data classification handling follows `../DATA_CLASSIFICATION.md`.

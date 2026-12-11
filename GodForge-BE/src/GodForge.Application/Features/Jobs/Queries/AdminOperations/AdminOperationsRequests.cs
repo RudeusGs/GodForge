@@ -102,6 +102,7 @@ public sealed class RequeueDeadLetterCommandHandler(
                 WorkerQueueNames.HostedRepositoryReconcile => JsonSerializer.Deserialize<HostedRepositoryReconcileJobMessage>(payloadJson, JsonOptions),
                 WorkerQueueNames.RepositoryPipeline => JsonSerializer.Deserialize<RepositoryAnalysisJobMessage>(payloadJson, JsonOptions),
                 WorkerQueueNames.ReportExport => JsonSerializer.Deserialize<ReportExportJobMessage>(payloadJson, JsonOptions),
+                WorkerQueueNames.RepositoryContext => JsonSerializer.Deserialize<AiContextExportJobMessage>(payloadJson, JsonOptions),
                 WorkerQueueNames.ForgejoIdentityProvision => JsonSerializer.Deserialize<ForgejoIdentityProvisionJobMessage>(payloadJson, JsonOptions),
                 _ => null
             };

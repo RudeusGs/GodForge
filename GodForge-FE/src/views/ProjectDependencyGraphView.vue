@@ -16,13 +16,33 @@ import {
     type GraphNodeItem,
     type HealthFindingItem,
 } from '@/api/intelligence.api';
+import {
+    codeIntelligenceApi,
+    type CodeSymbol,
+    type FilteredGraphResult,
+} from '@/api/codeIntelligence.api';
+import {
+    applyQuickFilterPreset,
+    buildActiveFilterChips,
+    createDefaultUnifiedGraphFilter,
+    isAdvancedFilterActive,
+    removeFilterChip,
+    toFilteredGraphRequest,
+    type ActiveFilterChip,
+    type GraphQuickPresetId,
+    type UnifiedGraphFilterState,
+} from '@/features/graph/unifiedGraphFilter';
 import { useAuthStore } from '@/stores/auth.store';
 import { useProjectIntelligenceContext } from '@/features/intelligence/useProjectContext';
 import { useGraphSource } from '@/features/graph/useGraphSource';
 import {
     classifyGraphNode,
     clearGraphPrefs,
+    computeArchitectureModuleLayout,
+    computeFileFocusLayout,
     computeGraphLayout,
+    computeModuleExplorationLayout,
+    computeSceneExplorationLayout,
     computeViewportBounds,
     isNodeWithinBounds,
     loadGraphPrefs,
@@ -38,11 +58,20 @@ import {
     normalizeGraphMode,
 } from '@/features/graph/graphModes';
 import {
-    applyModuleCollapse,
     deriveModuleAssignment,
     groupNodesByModule,
     sortedModuleKeys,
 } from '@/features/graph/modulePaths';
+import {
+    aggregateDirectionalEdges,
+    buildArchitectureProjection,
+    buildFileFocusProjection,
+    buildModuleExplorationProjection,
+    buildSceneExplorationProjection,
+    extractModuleKey,
+    isModuleNodeId,
+    type AggregatedDirectionalEdge,
+} from '@/features/graph/graphProjection';
 import {
     buildNodeHealth,
     groupHealthFindingsByPath,
@@ -50,42 +79,53 @@ import {
 import { normalizeRelationKind, relationLabelKeyFor } from '@/features/graph/relationLabels';
 import { createZoomTierResolver, tierChanged } from '@/features/graph/zoomHysteresis';
 import type {
+    AssetVisualMode,
     GraphFlowEdgeData,
     GraphFlowNodeData,
     GraphMode,
+    GraphModuleNodeData,
+    SelectedGraphRelationship,
     ZoomTier,
 } from '@/features/graph/graphTypes';
+import { isPreviewableImagePath, isPreviewableMediaPath } from '@/api/media.api';
 import { isTextSourcePath, normalizeRepoPath } from '@/utils/codeTokenizer';
 
 import ResourceState from '@/components/workspace/ResourceState.vue';
-import GfBadge from '@/components/ui/GfBadge.vue';
 import GfEmptyState from '@/components/ui/GfEmptyState.vue';
 import SplitPane from '@/layouts/SplitPane.vue';
 import StudioInspector, { type InspectorTab } from '@/components/studio/StudioInspector.vue';
 import EnhancedDependencyNode from '@/components/graph/EnhancedDependencyNode.vue';
 import GraphRelationEdge from '@/components/graph/GraphRelationEdge.vue';
-import GraphModuleGroupNode, { type ModuleGroupNodeData } from '@/components/graph/GraphModuleGroupNode.vue';
+import GraphModuleGroupNode from '@/components/graph/GraphModuleGroupNode.vue';
+import GraphModeSelector from '@/components/graph/GraphModeSelector.vue';
+import GraphPresetDropdown from '@/components/graph/GraphPresetDropdown.vue';
+import GraphActiveFiltersPopover from '@/components/graph/GraphActiveFiltersPopover.vue';
+import GraphStatusBar from '@/components/graph/GraphStatusBar.vue';
 import GraphNavigator from '@/components/graph/GraphNavigator.vue';
 import GraphCanvasToolbar from '@/components/graph/GraphCanvasToolbar.vue';
 import GraphInspectorContent from '@/components/graph/GraphInspectorContent.vue';
+import GraphRelationshipInspectorContent from '@/components/graph/GraphRelationshipInspectorContent.vue';
 import GraphTableView from '@/components/graph/GraphTableView.vue';
 import GraphContextMenu from '@/components/graph/GraphContextMenu.vue';
+import GraphAdvancedFilterPanel from '@/components/graph/GraphAdvancedFilterPanel.vue';
+import AiContextExportDialog from '@/components/code-intelligence/AiContextExportDialog.vue';
+import DependencyPathFinder from '@/components/code-intelligence/DependencyPathFinder.vue';
 
 const router = useRouter();
 const auth = useAuthStore();
 const { t } = useI18n();
 const focusMode = inject<Ref<boolean>>('studioFocusMode', ref(false));
-const { org, project, revisions, selectedCommit, loading, error, loadContext, realtimeVersion } = useProjectIntelligenceContext();
+const { org, project, revisions, selectedCommit, loading, error, loadContext, realtimeVersion, canExport } = useProjectIntelligenceContext();
 
-/**
- * Custom edge type that renders the localized relation name.
- *
- * Vue Flow resolves edge slots as `edge-${type}`, so the relation label has
- * to come from a dedicated edge component rather than a generic
- * `#edge-label` slot. The component is marked raw so Vue does not make it a
- * reactive proxy, which would break the Vue Flow component resolution and
- * warn about unnecessary reactivity overhead.
- */
+const assetVisualMode = ref<AssetVisualMode>('icons');
+const userSelectedAssetVisualMode = ref(false);
+
+function setAssetVisualMode(mode: AssetVisualMode) {
+    assetVisualMode.value = mode;
+    userSelectedAssetVisualMode.value = true;
+    updateNodeVisualFlags();
+}
+
 const edgeTypes = { relation: markRaw(GraphRelationEdge) };
 
 const {
@@ -96,71 +136,71 @@ const {
     setCenter,
     setViewport,
     viewport,
+    onNodesInitialized,
     onNodeDragStop,
     onNodeClick,
+    onEdgeClick,
     onNodeContextMenu,
     onPaneClick,
 } = useVueFlow({ id: 'godforge-dependency-canvas' });
 
 const graph = shallowRef<BoundedDependencyGraph | null>(null);
+const filteredResult = shallowRef<FilteredGraphResult | null>(null);
+const unifiedFilter = ref<UnifiedGraphFilterState>(createDefaultUnifiedGraphFilter(null));
+const advancedFilterOpen = ref(false);
+const exportDialogOpen = ref(false);
+const pathFinderOpen = ref(false);
 const graphLoading = ref(false);
 const viewMode = ref<'canvas' | 'table'>('canvas');
-const nodeTypeFilter = ref('');
 const search = ref('');
-const missingOnly = ref(false);
-const cyclesOnly = ref(false);
-const depth = ref(3);
+const depth = ref(2);
 
 const activeTool = ref<'select' | 'pan'>('select');
 const spacePressed = ref(false);
 const layoutMode = ref<GraphLayoutMode>('LR');
 const showGrid = ref(true);
 const snapToGrid = ref(false);
+const showMinimap = ref(false);
+const showNodeLabels = ref(true);
+const showEdgeLabels = ref(false);
 const showLegend = ref(false);
 const navigatorOpen = ref(true);
 const inspectorOpen = ref(false);
 const inspectorFullscreen = ref(false);
 const highlightDirection = ref<'none' | 'outbound' | 'inbound'>('none');
 const impactMode = ref(false);
-const preImpactState = ref<{ nodeType: string; search: string } | null>(null);
 
 const nodePositions = ref<Record<string, NodePosition>>({});
-const flowNodes = shallowRef<Node<GraphFlowNodeData>[]>([]);
+const flowNodes = shallowRef<Node[]>([]);
 const flowEdges = shallowRef<Edge<GraphFlowEdgeData>[]>([]);
 const selectedNode = ref<GraphNodeItem | null>(null);
+const selectedRelationship = ref<SelectedGraphRelationship | null>(null);
 const inspectorTab = ref('code');
+const highlightSourceLine = ref<number | null>(null);
 const toastMessage = ref('');
 
-/**
- * Visualization mode.
- *
- * - `hierarchy` : full dependency graph (default)
- * - `module`    : nodes grouped by folder module, collapsible
- * - `focus`     : bounded neighbourhood around the selected node
- * - `health`    : nodes coloured by deterministic health findings
- */
+/** Exploration mode — starts in Project Architecture (collapsed modules). */
 const graphMode = ref<GraphMode>(DEFAULT_GRAPH_MODE);
 
-/**
- * Current zoom detail tier.
- *
- * Updated through the hysteresis resolver so the tier never flickers while
- * the zoom oscillates around a threshold.
- */
+/** Active module when exploring inside Module Mode. */
+const activeModuleKey = ref<string | null>(null);
+
+/** External modules explicitly expanded on demand in Module Mode. */
+const expandedExternalModules = ref<Set<string>>(new Set<string>());
+
+/** Current zoom detail tier (hysteresis-protected). */
 const zoomTier = ref<ZoomTier>('normal');
 const zoomResolver = createZoomTierResolver(1);
 
-/** Modules collapsed in Module Mode. */
-const collapsedModules = ref<Set<string>>(new Set<string>());
-
-/** Deterministic health findings for the current revision (Health Mode). */
+/** Deterministic health findings for the current revision. */
 const healthFindings = computed<HealthFindingItem[]>(() => loadedHealthFindings.value ?? []);
-
-/** When true, only nodes with deterministic findings are shown (Health Mode). */
 const healthOnlyFilter = ref(false);
-
-/** Health findings currently applied to the rendered nodes. */
 const healthFindingsByPath = computed(() => groupHealthFindingsByPath(healthFindings.value));
+
+/** Indexed symbols for the currently selected script node. */
+const nodeSymbols = ref<CodeSymbol[]>([]);
+const symbolsLoading = ref(false);
+let symbolsRequestGen = 0;
 
 let graphRequestGen = 0;
 let searchDebounce: ReturnType<typeof setTimeout> | null = null;
@@ -193,33 +233,27 @@ const {
 } = useGraphSource(project, selectedCommit, selectedNode);
 
 const currentUserId = computed(() => auth.user?.id ?? 'anon');
-const currentBranch = computed(() => revisions.value.find(r => r.commitSha === selectedCommit.value)?.branch ?? null);
+const currentRevision = computed(() => revisions.value.find(r => r.commitSha === selectedCommit.value) ?? null);
+const currentBranch = computed(() => currentRevision.value?.branch ?? null);
 const currentZoomPct = computed(() => Math.round((viewport.value?.zoom ?? 1) * 100));
 
-function isEdgeMissing(edge: GraphEdgeItem): boolean {
-    const target = graph.value?.nodes.find(n => n.nodeKey === edge.targetNodeKey);
-    return Boolean(target?.isMissing);
-}
-
-function isEdgeCycle(edge: GraphEdgeItem): boolean {
-    const source = graph.value?.nodes.find(n => n.nodeKey === edge.sourceNodeKey);
-    const target = graph.value?.nodes.find(n => n.nodeKey === edge.targetNodeKey);
-    return Boolean(source?.inCycle && target?.inCycle);
-}
-
-const visibleRawNodes = computed(() => {
-    const all = graph.value?.nodes ?? [];
-    return all.filter(n => {
-        if (missingOnly.value && !n.isMissing) return false;
-        if (cyclesOnly.value && !n.inCycle) return false;
-        return true;
-    });
+/** Only populated when the backend reports an actual incomplete/failed analysis status. */
+const incompleteAnalysisMessage = computed<string | null>(() => {
+    const rev = currentRevision.value;
+    if (!rev) return null;
+    const st = (rev.status || '').toLowerCase();
+    if (st && !['ready', 'completed', 'succeeded', 'valid'].includes(st)) {
+        return t('intelligence.graph.incompleteAnalysisStatus', { status: rev.status });
+    }
+    return null;
 });
 
-/**
- * Module assignments for the currently visible nodes.
- * Derived from the node path — never fabricated by the client.
- */
+const activeFilterChips = computed(() => buildActiveFilterChips(unifiedFilter.value));
+const advancedFilterActive = computed(() => isAdvancedFilterActive(unifiedFilter.value));
+
+const visibleRawNodes = computed(() => graph.value?.nodes ?? []);
+const visibleNodeLookup = computed(() => new Map(visibleRawNodes.value.map(n => [n.nodeKey, n])));
+
 const moduleAssignments = computed(() => {
     const result = new Map<string, ReturnType<typeof deriveModuleAssignment>>();
     for (const node of visibleRawNodes.value) {
@@ -228,16 +262,29 @@ const moduleAssignments = computed(() => {
     return result;
 });
 
-/** Module keys of the visible nodes, in lexicographic order. */
 const visibleModuleKeys = computed(() => sortedModuleKeys(visibleRawNodes.value));
-
-/** Node buckets per module, in lexicographic module order. */
 const moduleBuckets = computed(() => groupNodesByModule(visibleRawNodes.value));
 
-/** Nodes that carry deterministic health findings for the current revision. */
+const availableFilterModules = computed(() => {
+    const set = new Set<string>(visibleModuleKeys.value);
+    for (const f of filteredResult.value?.moduleFacets ?? []) set.add(f.key);
+    return [...set].sort();
+});
+
+const availableExtensions = computed(() => {
+    const set = new Set<string>();
+    for (const n of visibleRawNodes.value) {
+        const p = n.filePath || n.nodeKey;
+        const idx = p.lastIndexOf('.');
+        if (idx >= 0 && idx < p.length - 1) {
+            set.add(p.slice(idx).toLowerCase());
+        }
+    }
+    return [...set].sort();
+});
+
 const nodeHealthMap = computed(() => {
     const result = new Map<string, ReturnType<typeof buildNodeHealth>>();
-    if (graphMode.value !== 'health') return result;
     for (const node of visibleRawNodes.value) {
         const path = normalizeRepoPath(node.filePath || node.nodeKey);
         const findings = healthFindingsByPath.value.get(path) ?? [];
@@ -247,66 +294,91 @@ const nodeHealthMap = computed(() => {
     return result;
 });
 
-/**
- * Nodes actually rendered on the canvas.
- *
- * Applies the Module Mode collapse projection and the Health Mode
- * findings-only filter. The underlying graph payload is never mutated.
- */
-const renderedNodes = computed(() => {
-    let nodes = visibleRawNodes.value;
-    if (graphMode.value === 'module') {
-        nodes = applyModuleCollapse(nodes, collapsedModules.value);
-    }
-    if (graphMode.value === 'health' && healthOnlyFilter.value) {
-        nodes = nodes.filter(n => nodeHealthMap.value.has(n.nodeKey));
-    }
-    return nodes;
-});
-
-const visibleNodeKeySet = computed(() => new Set(renderedNodes.value.map(n => n.nodeKey)));
-
 const visibleRawEdges = computed(() => {
     const edges = graph.value?.edges ?? [];
-    const keys = visibleNodeKeySet.value;
+    const keys = new Set(visibleRawNodes.value.map(n => n.nodeKey));
     return edges.filter(e => keys.has(e.sourceNodeKey) && keys.has(e.targetNodeKey));
 });
 
+function isEdgeMissing(edge: GraphEdgeItem): boolean {
+    return Boolean(visibleNodeLookup.value.get(edge.targetNodeKey)?.isMissing);
+}
+
+function isEdgeCycle(edge: GraphEdgeItem): boolean {
+    const source = visibleNodeLookup.value.get(edge.sourceNodeKey);
+    const target = visibleNodeLookup.value.get(edge.targetNodeKey);
+    return Boolean(source?.inCycle && target?.inCycle);
+}
+
 const selectedInbound = computed(() =>
-    selectedNode.value ? visibleRawEdges.value.filter(e => e.targetNodeKey === selectedNode.value!.nodeKey) : []
+    selectedNode.value ? visibleRawEdges.value.filter(e => e.targetNodeKey === selectedNode.value!.nodeKey) : [],
 );
 
 const selectedOutbound = computed(() =>
-    selectedNode.value ? visibleRawEdges.value.filter(e => e.sourceNodeKey === selectedNode.value!.nodeKey) : []
+    selectedNode.value ? visibleRawEdges.value.filter(e => e.sourceNodeKey === selectedNode.value!.nodeKey) : [],
 );
 
 const highlightedKeySet = computed(() => {
-    if (!selectedNode.value || highlightDirection.value === 'none') return null;
-    const set = new Set<string>([selectedNode.value.nodeKey]);
-    if (highlightDirection.value === 'outbound') {
-        for (const e of selectedOutbound.value) set.add(e.targetNodeKey);
-    } else if (highlightDirection.value === 'inbound') {
-        for (const e of selectedInbound.value) set.add(e.sourceNodeKey);
+    if (selectedRelationship.value) {
+        return new Set<string>([selectedRelationship.value.sourceKey, selectedRelationship.value.targetKey]);
     }
+    if (!selectedNode.value) return null;
+    if (highlightDirection.value === 'outbound') {
+        const set = new Set<string>([selectedNode.value.nodeKey]);
+        for (const e of selectedOutbound.value) set.add(e.targetNodeKey);
+        return set;
+    }
+    if (highlightDirection.value === 'inbound') {
+        const set = new Set<string>([selectedNode.value.nodeKey]);
+        for (const e of selectedInbound.value) set.add(e.sourceNodeKey);
+        return set;
+    }
+    // Subtle neighbor highlight when any file node is selected
+    const set = new Set<string>([selectedNode.value.nodeKey]);
+    for (const e of selectedInbound.value) set.add(e.sourceNodeKey);
+    for (const e of selectedOutbound.value) set.add(e.targetNodeKey);
     return set;
 });
 
+/** Contextual inspector tabs — never shows irrelevant tabs for unsupported node types. */
 const inspectorTabs = computed<InspectorTab[]>(() => {
+    if (selectedRelationship.value) return [];
     const node = selectedNode.value;
     if (!node) return [];
+
     const tabs: InspectorTab[] = [];
     const path = node.filePath || node.nodeKey;
-    if (!node.isMissing && isTextSourcePath(path)) {
-        tabs.push({ id: 'code', label: t('intelligence.graph.tabCode'), icon: 'bi-file-earmark-code' });
-    }
+    const kind = classifyGraphNode(node);
+    const canViewText = !node.isMissing && isTextSourcePath(path);
+    const canViewMedia = !node.isMissing && isPreviewableMediaPath(normalizeRepoPath(path));
+
     tabs.push({ id: 'overview', label: t('intelligence.graph.tabOverview'), icon: 'bi-info-circle' });
+
+    if (canViewText || canViewMedia) {
+        tabs.push({
+            id: 'code',
+            label: canViewMedia ? t('intelligence.media.tabImage') : t('intelligence.graph.tabCode'),
+            icon: canViewMedia ? 'bi-image' : 'bi-file-earmark-code',
+        });
+    }
+
     tabs.push({
         id: 'dependencies',
         label: t('intelligence.graph.tabDependencies'),
         icon: 'bi-diagram-2',
         badge: selectedInbound.value.length + selectedOutbound.value.length,
     });
-    if (node.nodeType === 'scene' && !node.isMissing) {
+
+    if (kind === 'script' && !node.isMissing) {
+        tabs.push({
+            id: 'symbols',
+            label: t('intelligence.codeIntelligence.modes.symbols'),
+            icon: 'bi-braces',
+            badge: nodeSymbols.value.length || scriptMeta.value?.symbols?.length || null,
+        });
+    }
+
+    if (kind === 'scene' && !node.isMissing) {
         tabs.push({
             id: 'scene',
             label: t('intelligence.graph.tabScene'),
@@ -314,14 +386,44 @@ const inspectorTabs = computed<InspectorTab[]>(() => {
             badge: sceneDetail.value?.nodes.length ?? null,
         });
     }
+
+    const nodeFindingsCount = nodeHealthMap.value.get(node.nodeKey)?.findings.length ?? 0;
+    if (nodeFindingsCount > 0 || graphMode.value === 'health') {
+        tabs.push({
+            id: 'findings',
+            label: t('intelligence.graph.tabFindings'),
+            icon: 'bi-heart-pulse',
+            badge: nodeFindingsCount || null,
+        });
+    }
+
     return tabs;
+});
+
+const inspectorTitle = computed(() => {
+    if (selectedRelationship.value) {
+        return `${selectedRelationship.value.sourceLabel} → ${selectedRelationship.value.targetLabel}`;
+    }
+    return selectedNode.value ? selectedNode.value.label : t('intelligence.graph.inspectorTitle');
+});
+
+const inspectorSubtitle = computed(() => {
+    if (selectedRelationship.value) {
+        return t('intelligence.graph.edgeRelationsCount', { count: selectedRelationship.value.totalCount });
+    }
+    return selectedNode.value ? (selectedNode.value.filePath || selectedNode.value.nodeKey) : '';
+});
+
+const inspectorIcon = computed(() => {
+    if (selectedRelationship.value) return 'bi-arrow-left-right';
+    return selectedNode.value ? nodeIconClass(classifyGraphNode(selectedNode.value)) : 'bi-sliders';
 });
 
 function showToast(msg: string) {
     toastMessage.value = msg;
     setTimeout(() => {
         if (toastMessage.value === msg) toastMessage.value = '';
-    }, 2400);
+    }, 2200);
 }
 
 function persistVisualPrefs() {
@@ -331,6 +433,9 @@ function persistVisualPrefs() {
         showGrid: showGrid.value,
         snapToGrid: snapToGrid.value,
         navigatorOpen: navigatorOpen.value,
+        showMinimap: showMinimap.value,
+        showNodeLabels: showNodeLabels.value,
+        showEdgeLabels: showEdgeLabels.value,
         viewport: {
             x: Math.round(viewport.value.x),
             y: Math.round(viewport.value.y),
@@ -340,46 +445,114 @@ function persistVisualPrefs() {
     });
 }
 
-function edgeColor(missingEdge: boolean, cycleEdge: boolean, connected: boolean): string {
-    return missingEdge
-        ? 'var(--gf-danger)'
-        : cycleEdge
-            ? 'var(--gf-warning)'
-            : connected
-                ? 'var(--gf-brand)'
-                : 'var(--gf-border-strong)';
+function edgeStrokeColor(edge: AggregatedDirectionalEdge, connected: boolean): string {
+    if (edge.missing) return 'var(--gf-danger)';
+    if (edge.cycle) return 'var(--gf-warning)';
+    if (connected) return 'var(--gf-brand)';
+    return 'var(--gf-border-strong)';
 }
 
-function rebuildFlowElements(recomputeLayout = false) {
-    const nodes = renderedNodes.value;
-    const edges = visibleRawEdges.value;
-    const positionsMap = computeGraphLayout(
-        nodes,
-        edges,
-        layoutMode.value,
-        recomputeLayout ? undefined : nodePositions.value,
-        {
-            graphMode: graphMode.value,
-            moduleAssignments: moduleAssignments.value,
-            collapsedModules: collapsedModules.value,
-        },
+function buildVueFlowEdge(
+    agg: AggregatedDirectionalEdge,
+    focusSet: Set<string> | null,
+    impactedSet: Set<string>,
+): Edge<GraphFlowEdgeData> {
+    const isSelected = selectedRelationship.value?.edgeId === agg.id;
+    const touchesSelectedNode = selectedNode.value
+        ? (agg.source === selectedNode.value.nodeKey || agg.target === selectedNode.value.nodeKey)
+        : false;
+    const connected = isSelected || touchesSelectedNode;
+    const dimmed = Boolean(
+        (selectedRelationship.value && !isSelected)
+        || (selectedNode.value && !touchesSelectedNode)
+        || (focusSet && !connected && (!focusSet.has(agg.source) || !focusSet.has(agg.target)))
+        || (impactMode.value && impactedSet.size > 0 && !impactedSet.has(agg.source) && !impactedSet.has(agg.target)),
     );
+    const strokeColor = edgeStrokeColor(agg, connected);
+    const relationKind = normalizeRelationKind(agg.primaryRelation);
 
-    const updatedPositions: Record<string, NodePosition> = recomputeLayout ? {} : { ...nodePositions.value };
-    for (const [k, pos] of positionsMap.entries()) updatedPositions[k] = pos;
-    nodePositions.value = updatedPositions;
+    return {
+        id: agg.id,
+        source: agg.source,
+        target: agg.target,
+        type: 'relation',
+        selectable: true,
+        animated: agg.cycle || (impactMode.value && !dimmed),
+        label: relationLabelKeyFor(agg.primaryRelation),
+        markerEnd: { type: MarkerType.ArrowClosed, width: 13, height: 13, color: strokeColor },
+        style: {
+            stroke: strokeColor,
+            strokeWidth: isSelected ? 2.6 : connected || agg.cycle || agg.missing ? 2 : 1.35,
+            strokeDasharray: agg.missing ? '5 4' : undefined,
+            opacity: dimmed ? 0.14 : connected ? 1 : 0.85,
+        },
+        data: {
+            relation: agg.primaryRelation,
+            relationKind,
+            missing: agg.missing,
+            cycle: agg.cycle,
+            connected,
+            selected: isSelected,
+            dimmed,
+            totalCount: agg.totalCount,
+            relations: agg.relations,
+            isBidirectional: agg.isBidirectional,
+            curveOffset: agg.curveOffset,
+            showLabel: showEdgeLabels.value,
+            zoomTier: zoomTier.value,
+            isModuleEdge: agg.isModuleEdge,
+            sourceModuleKey: agg.sourceModuleKey,
+            targetModuleKey: agg.targetModuleKey,
+            sourceNodeKey: agg.isModuleEdge ? undefined : agg.source,
+            targetNodeKey: agg.isModuleEdge ? undefined : agg.target,
+            resolutionStatus: agg.resolutionStatus,
+            filteredEdges: agg.filteredEdges,
+        },
+    };
+}
 
+/**
+ * Determines whether Architecture Mode should render collapsed module nodes.
+ * Fine-grained presets/filters (like `function_calls`, `scene_script`, `signal_flow`)
+ * render file nodes directly unless the user explicitly picked `module_dependencies`.
+ */
+const usesCollapsedArchitectureModules = computed(() => {
+    if (graphMode.value !== 'architecture') return false;
+    if (!advancedFilterActive.value) return true;
+    return unifiedFilter.value.activePresetId === 'module_dependencies';
+});
+
+function rebuildFlowElements(recomputeLayout = false) {
+    const rawNodes = visibleRawNodes.value;
+    const rawEdges = visibleRawEdges.value;
+    const filteredEdges = filteredResult.value?.edges;
     const impactedSet = new Set(graph.value?.impactedNodeKeys ?? []);
     const focusSet = highlightedKeySet.value;
     const tier = zoomTier.value;
+    const activeProjectId = project.value?.id ?? '';
+    const activeCommitSha = selectedCommit.value ?? '';
 
-    const renderedFlowNodes: Node<GraphFlowNodeData>[] = nodes.map(n => {
-        const pos = positionsMap.get(n.nodeKey) ?? { x: 0, y: 0 };
+    if (!userSelectedAssetVisualMode.value) {
+        const imageNodeCount = rawNodes.filter(n => !n.isMissing && isPreviewableImagePath(n.filePath || n.nodeKey)).length;
+        const isAssetFocused =
+            unifiedFilter.value.activePresetId === 'asset_usage'
+            || graphMode.value === 'focus';
+        assetVisualMode.value = isAssetFocused && imageNodeCount > 0 && imageNodeCount <= 36 ? 'thumbnails' : 'icons';
+    }
+    const visualMode = assetVisualMode.value;
+    const saved = recomputeLayout ? undefined : nodePositions.value;
+    const nextPositions: Record<string, NodePosition> = recomputeLayout ? {} : { ...nodePositions.value };
+
+    const makeFileFlowNode = (
+        n: GraphNodeItem,
+        pos: NodePosition,
+        roleBadge: GraphFlowNodeData['roleBadge'] = null,
+    ): Node<GraphFlowNodeData> => {
         const isSelected = selectedNode.value?.nodeKey === n.nodeKey;
         const isImpacted = impactMode.value && impactedSet.has(n.nodeKey);
         const dimmed = Boolean(
-            (focusSet && !focusSet.has(n.nodeKey)) ||
-            (impactMode.value && impactedSet.size > 0 && !isImpacted && !isSelected)
+            (focusSet && !focusSet.has(n.nodeKey))
+            || (impactMode.value && impactedSet.size > 0 && !isImpacted && !isSelected),
         );
         return {
             id: n.nodeKey,
@@ -393,199 +566,287 @@ function rebuildFlowElements(recomputeLayout = false) {
                 dimmed,
                 impacted: isImpacted,
                 zoomTier: tier,
+                showLabel: showNodeLabels.value,
+                roleBadge,
                 module: moduleAssignments.value.get(n.nodeKey),
                 health: nodeHealthMap.value.get(n.nodeKey),
+                projectId: activeProjectId,
+                commitSha: activeCommitSha,
+                assetVisualMode: visualMode,
             },
         };
-    });
+    };
 
-    // Collapsed modules render as a single container node so the canvas keeps
-    // a navigable overview of the whole project.
-    if (graphMode.value === 'module') {
-        for (const moduleKey of visibleModuleKeys.value) {
-            if (!collapsedModules.value.has(moduleKey)) continue;
-            const bucket = moduleBuckets.value.get(moduleKey) ?? [];
-            const assignment = moduleAssignments.value.get(bucket[0] ?? '');
-            renderedFlowNodes.push({
-                id: `module-group:${moduleKey}`,
-                type: 'module-group',
-                position: { x: 40, y: 40 },
-                draggable: true,
-                selectable: true,
-                data: {
-                    node: {
-                        nodeKey: `module-group:${moduleKey}`,
-                        nodeType: 'module',
-                        filePath: moduleKey,
-                        label: assignment?.moduleLabel ?? moduleKey,
-                        inDegree: 0,
-                        outDegree: bucket.length,
-                        isMissing: false,
-                        inCycle: false,
-                    },
-                    selected: false,
-                    dimmed: false,
-                    impacted: false,
-                    zoomTier: tier,
-                    module: assignment,
-                },
-            });
-        }
-    }
-
-    flowNodes.value = renderedFlowNodes;
-
-    // Viewport culling: nodes fully outside the visible rectangle are removed
-    // from the render tree only. The underlying graph payload, the selection
-    // state and the layout are never affected.
-    const bounds = viewportBounds.value;
-    if (bounds) {
-        flowNodes.value = flowNodes.value.filter(fn => {
-            if (fn.type === 'module-group') return true;
-            return isNodeWithinBounds(fn.position, bounds);
-        });
-    }
-
-    const renderedKeys = new Set(flowNodes.value.map(fn => fn.id));
-    const edgesToRender = bounds
-        ? edges.filter(e => renderedKeys.has(e.sourceNodeKey) && renderedKeys.has(e.targetNodeKey))
-        : edges;
-
-    flowEdges.value = edgesToRender.map((e, idx) => {
-        const connected = selectedNode.value
-            ? (e.sourceNodeKey === selectedNode.value.nodeKey || e.targetNodeKey === selectedNode.value.nodeKey)
-            : false;
-        const dimmed = Boolean(
-            (focusSet && (!focusSet.has(e.sourceNodeKey) || !focusSet.has(e.targetNodeKey))) ||
-            (impactMode.value && impactedSet.size > 0 && !impactedSet.has(e.sourceNodeKey) && !impactedSet.has(e.targetNodeKey))
-        );
-        const missingEdge = isEdgeMissing(e);
-        const cycleEdge = isEdgeCycle(e);
-        const strokeColor = edgeColor(missingEdge, cycleEdge, connected);
-        const relationKind = normalizeRelationKind(e.relation);
-
+    const makeModuleFlowNode = (
+        mod: ReturnType<typeof buildArchitectureProjection>['modules'][number],
+        pos: NodePosition,
+    ): Node<GraphModuleNodeData> => {
+        const dimmed = Boolean(focusSet && !focusSet.has(mod.id));
         return {
-            id: `e-${idx}-${e.sourceNodeKey}-${e.targetNodeKey}`,
-            source: e.sourceNodeKey,
-            target: e.targetNodeKey,
-            type: 'relation',
-            animated: cycleEdge || (impactMode.value && !dimmed),
-            // The label must always be present so VueFlow invokes the
-            // `#edge-label` slot, which renders the localized relation name.
-            label: relationLabelKeyFor(e.relation),
-            labelStyle: { fontSize: '10px', fill: 'var(--gf-text-secondary)', fontFamily: 'JetBrains Mono, monospace' },
-            labelBgStyle: { fill: 'var(--gf-surface)', fillOpacity: 0.92 },
-            markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: strokeColor },
-            style: {
-                stroke: strokeColor,
-                strokeWidth: connected || cycleEdge || missingEdge ? 2 : 1.35,
-                strokeDasharray: missingEdge ? '5 4' : undefined,
-                opacity: dimmed ? 0.16 : 0.9,
-            },
+            id: mod.id,
+            type: 'module-group',
+            position: pos,
+            draggable: true,
+            selectable: true,
             data: {
-                relation: e.relation,
-                relationKind,
-                missing: missingEdge,
-                cycle: cycleEdge,
-                connected,
+                moduleKey: mod.moduleKey,
+                moduleLabel: mod.moduleLabel,
+                nodeCount: mod.nodeCount,
+                sceneCount: mod.sceneCount,
+                scriptCount: mod.scriptCount,
+                assetCount: mod.assetCount,
+                inModuleCount: mod.inModuleCount,
+                outModuleCount: mod.outModuleCount,
+                collapsed: true,
+                selected: activeModuleKey.value === mod.moduleKey,
                 dimmed,
+                inCycle: mod.inCycle,
+                findingCount: mod.findingCount,
+                worstSeverity: mod.worstSeverity,
+                zoomTier: tier,
+                isExternal: mod.isExternal,
+                externalDirection: mod.externalDirection,
+                linkCount: mod.linkCount,
+                showLabel: showNodeLabels.value,
             },
         };
-    });
+    };
+
+    let builtNodes: Node[] = [];
+    let builtAggEdges: AggregatedDirectionalEdge[] = [];
+
+    if (usesCollapsedArchitectureModules.value) {
+        const arch = buildArchitectureProjection(rawNodes, rawEdges, healthFindingsByPath.value, filteredEdges);
+        const posMap = computeArchitectureModuleLayout(arch.modules, arch.edges, layoutMode.value, saved);
+        for (const [k, p] of posMap.entries()) nextPositions[k] = p;
+        builtNodes = arch.modules.map(m => makeModuleFlowNode(m, posMap.get(m.id) ?? { x: 40, y: 40 }));
+        builtAggEdges = arch.edges;
+    } else if (graphMode.value === 'module') {
+        const targetMod = activeModuleKey.value ?? visibleModuleKeys.value[0] ?? null;
+        if (targetMod) {
+            if (!activeModuleKey.value) activeModuleKey.value = targetMod;
+            const proj = buildModuleExplorationProjection(
+                rawNodes,
+                rawEdges,
+                targetMod,
+                expandedExternalModules.value,
+                healthFindingsByPath.value,
+                filteredEdges,
+            );
+            const posMap = computeModuleExplorationLayout(proj, layoutMode.value, saved);
+            for (const [k, p] of posMap.entries()) nextPositions[k] = p;
+            builtNodes = [
+                ...proj.internalNodes.map(n => makeFileFlowNode(n, posMap.get(n.nodeKey) ?? { x: 40, y: 40 }, null)),
+                ...proj.externalNodes.map(n => makeFileFlowNode(n, posMap.get(n.nodeKey) ?? { x: 40, y: 40 }, 'external')),
+                ...proj.collapsedExternalModules.map(m => makeModuleFlowNode(m, posMap.get(m.id) ?? { x: 40, y: 40 })),
+            ];
+            builtAggEdges = proj.edges;
+        }
+    } else if (graphMode.value === 'focus') {
+        const focusKey = selectedNode.value?.nodeKey ?? rawNodes[0]?.nodeKey ?? null;
+        const proj = buildFileFocusProjection(rawNodes, rawEdges, focusKey, filteredEdges);
+        const posMap = computeFileFocusLayout(proj, saved);
+        for (const [k, p] of posMap.entries()) nextPositions[k] = p;
+        const focusNodes = [
+            ...(proj.centerNode ? [proj.centerNode] : []),
+            ...proj.incomingNodes,
+            ...proj.bidirectionalNodes,
+            ...proj.outgoingNodes,
+        ];
+        builtNodes = focusNodes.map(n => makeFileFlowNode(n, posMap.get(n.nodeKey) ?? { x: 40, y: 40 }, proj.nodeRoles.get(n.nodeKey) ?? null));
+        builtAggEdges = proj.edges;
+    } else if (graphMode.value === 'scene') {
+        const proj = buildSceneExplorationProjection(rawNodes, rawEdges, filteredEdges);
+        const posMap = computeSceneExplorationLayout(proj, saved);
+        for (const [k, p] of posMap.entries()) nextPositions[k] = p;
+        const allSceneViewNodes = proj.sceneNodes.length > 0
+            ? [...proj.sceneNodes, ...proj.scriptNodes, ...proj.assetNodes]
+            : proj.otherNodes;
+        builtNodes = allSceneViewNodes.map(n => makeFileFlowNode(n, posMap.get(n.nodeKey) ?? { x: 40, y: 40 }));
+        builtAggEdges = proj.edges;
+    } else {
+        // Health mode OR filtered file-level view in Architecture mode
+        let nodesToShow = rawNodes;
+        if (graphMode.value === 'health' && healthOnlyFilter.value) {
+            nodesToShow = nodesToShow.filter(n => nodeHealthMap.value.has(n.nodeKey));
+        }
+        const keySet = new Set(nodesToShow.map(n => n.nodeKey));
+        const scopedEdges = rawEdges.filter(e => keySet.has(e.sourceNodeKey) && keySet.has(e.targetNodeKey));
+        const posMap = computeGraphLayout(nodesToShow, scopedEdges, layoutMode.value, saved);
+        for (const [k, p] of posMap.entries()) nextPositions[k] = p;
+        builtNodes = nodesToShow.map(n => makeFileFlowNode(n, posMap.get(n.nodeKey) ?? { x: 40, y: 40 }));
+        builtAggEdges = aggregateDirectionalEdges(scopedEdges, visibleNodeLookup.value, filteredEdges);
+    }
+
+    nodePositions.value = nextPositions;
+
+    // Viewport culling for large graphs (>120 rendered nodes)
+    const bounds = builtNodes.length > 120 ? viewportBounds.value : null;
+    if (bounds) {
+        builtNodes = builtNodes.filter(fn => fn.type === 'module-group' || isNodeWithinBounds(fn.position, bounds));
+    }
+    const renderedIds = new Set(builtNodes.map(fn => fn.id));
+    const visibleAggEdges = builtAggEdges.filter(e => renderedIds.has(e.source) && renderedIds.has(e.target));
+
+    flowNodes.value = builtNodes;
+    flowEdges.value = visibleAggEdges.map(e => buildVueFlowEdge(e, focusSet, impactedSet));
 }
 
-/**
- * Updates only the visual flags of the rendered nodes and edges.
- *
- * Positions are never recomputed here — the node rebuild budget (<100ms on a
- * zoom tier change) is met because only the data payload is replaced.
- */
 function updateNodeVisualFlags() {
     const impactedSet = new Set(graph.value?.impactedNodeKeys ?? []);
     const focusSet = highlightedKeySet.value;
     const tier = zoomTier.value;
 
     flowNodes.value = flowNodes.value.map(fn => {
-        const n = fn.data!.node;
+        if (fn.type === 'module-group') {
+            const d = fn.data as GraphModuleNodeData;
+            return {
+                ...fn,
+                data: {
+                    ...d,
+                    selected: activeModuleKey.value === d.moduleKey,
+                    dimmed: Boolean(focusSet && !focusSet.has(fn.id)),
+                    zoomTier: tier,
+                    showLabel: showNodeLabels.value,
+                },
+            };
+        }
+        const d = fn.data as GraphFlowNodeData;
+        const n = d.node;
         const isSelected = selectedNode.value?.nodeKey === n.nodeKey;
         const isImpacted = impactMode.value && impactedSet.has(n.nodeKey);
         const dimmed = Boolean(
-            (focusSet && !focusSet.has(n.nodeKey)) ||
-            (impactMode.value && impactedSet.size > 0 && !isImpacted && !isSelected)
+            (focusSet && !focusSet.has(n.nodeKey))
+            || (impactMode.value && impactedSet.size > 0 && !isImpacted && !isSelected),
         );
         return {
             ...fn,
             data: {
-                ...fn.data!,
+                ...d,
                 selected: isSelected,
                 dimmed,
                 impacted: isImpacted,
                 zoomTier: tier,
-                module: moduleAssignments.value.get(n.nodeKey),
+                showLabel: showNodeLabels.value,
                 health: nodeHealthMap.value.get(n.nodeKey),
+                projectId: project.value?.id ?? '',
+                commitSha: selectedCommit.value ?? '',
+                assetVisualMode: assetVisualMode.value,
             },
         };
     });
 
     flowEdges.value = flowEdges.value.map(fe => {
-        const raw = visibleRawEdges.value.find(e => e.sourceNodeKey === fe.source && e.targetNodeKey === fe.target);
-        const connected = selectedNode.value
+        const d = fe.data!;
+        const isSelected = selectedRelationship.value?.edgeId === fe.id;
+        const touchesSelectedNode = selectedNode.value
             ? (fe.source === selectedNode.value.nodeKey || fe.target === selectedNode.value.nodeKey)
             : false;
+        const connected = isSelected || touchesSelectedNode;
         const dimmed = Boolean(
-            (focusSet && (!focusSet.has(fe.source) || !focusSet.has(fe.target))) ||
-            (impactMode.value && impactedSet.size > 0 && !impactedSet.has(fe.source) && !impactedSet.has(fe.target))
+            (selectedRelationship.value && !isSelected)
+            || (selectedNode.value && !touchesSelectedNode)
+            || (focusSet && !connected && (!focusSet.has(fe.source) || !focusSet.has(fe.target)))
+            || (impactMode.value && impactedSet.size > 0 && !impactedSet.has(fe.source) && !impactedSet.has(fe.target)),
         );
-        const missingEdge = raw ? isEdgeMissing(raw) : false;
-        const cycleEdge = raw ? isEdgeCycle(raw) : false;
-        const strokeColor = edgeColor(missingEdge, cycleEdge, connected);
+        const strokeColor = d.missing
+            ? 'var(--gf-danger)'
+            : d.cycle
+                ? 'var(--gf-warning)'
+                : connected
+                    ? 'var(--gf-brand)'
+                    : 'var(--gf-border-strong)';
         return {
             ...fe,
-            label: connected ? raw?.relation : undefined,
-            markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: strokeColor },
+            markerEnd: { type: MarkerType.ArrowClosed, width: 13, height: 13, color: strokeColor },
             style: {
                 ...(fe.style as Record<string, unknown>),
                 stroke: strokeColor,
-                strokeWidth: connected || cycleEdge || missingEdge ? 2 : 1.35,
-                opacity: dimmed ? 0.16 : 0.9,
+                strokeWidth: isSelected ? 2.6 : connected || d.cycle || d.missing ? 2 : 1.35,
+                opacity: dimmed ? 0.14 : connected ? 1 : 0.85,
             },
             data: {
-                ...(fe.data ?? {
-                    relation: raw?.relation ?? '',
-                    relationKind: normalizeRelationKind(raw?.relation),
-                    missing: missingEdge,
-                    cycle: cycleEdge,
-                }),
-                relation: raw?.relation ?? '',
-                relationKind: normalizeRelationKind(raw?.relation),
-                missing: missingEdge,
-                cycle: cycleEdge,
+                ...d,
                 connected,
+                selected: isSelected,
                 dimmed,
+                showLabel: showEdgeLabels.value,
+                zoomTier: tier,
             },
         };
     });
 }
 
+async function loadSymbolsForNode(node: GraphNodeItem) {
+    nodeSymbols.value = [];
+    if (!project.value || !selectedCommit.value || node.isMissing) return;
+    if (classifyGraphNode(node) !== 'script') return;
+    const gen = ++symbolsRequestGen;
+    symbolsLoading.value = true;
+    const targetPath = normalizeRepoPath(node.filePath || node.nodeKey);
+    const modKey = deriveModuleAssignment(targetPath).moduleKey;
+    try {
+        const res = await codeIntelligenceApi.searchSymbols(project.value.id, {
+            commitSha: selectedCommit.value,
+            moduleKey: modKey === '(root)' ? undefined : modKey,
+            page: 1,
+            pageSize: 100,
+        });
+        if (gen !== symbolsRequestGen) return;
+        nodeSymbols.value = (res.data ?? []).filter(s => normalizeRepoPath(s.filePath) === targetPath);
+    } catch {
+        if (gen === symbolsRequestGen) nodeSymbols.value = [];
+    } finally {
+        if (gen === symbolsRequestGen) symbolsLoading.value = false;
+    }
+}
+
 async function selectNode(node: GraphNodeItem, centerOnCanvas = false, preferCodeTab = true) {
+    selectedRelationship.value = null;
     selectedNode.value = node;
+    highlightSourceLine.value = null;
     inspectorOpen.value = true;
-    updateNodeVisualFlags();
+
+    // If the user clicked a file in the navigator that isn't currently displayed
+    // (either in collapsed Architecture view or in a different Module view),
+    // switch smoothly into that file's Module view so the selected file is visible.
+    const targetMod = deriveModuleAssignment(node.filePath || node.nodeKey).moduleKey;
+    const currentlyRendered = flowNodes.value.some(fn => fn.id === node.nodeKey);
+    if (usesCollapsedArchitectureModules.value || (graphMode.value === 'module' && !currentlyRendered && activeModuleKey.value !== targetMod)) {
+        activeModuleKey.value = targetMod;
+        graphMode.value = 'module';
+        expandedExternalModules.value = new Set<string>();
+        rebuildFlowElements(true);
+        scheduleFitView();
+    } else {
+        updateNodeVisualFlags();
+    }
 
     if (centerOnCanvas) {
         const pos = nodePositions.value[node.nodeKey];
         if (pos) {
-            void setCenter(pos.x + 106, pos.y + 34, { zoom: Math.max(viewport.value.zoom, 1), duration: 240 });
+            void setCenter(pos.x + 108, pos.y + 32, { zoom: Math.max(viewport.value.zoom, 1), duration: 240 });
         }
     }
 
     const rawPath = node.filePath || node.nodeKey;
+    const normPath = normalizeRepoPath(rawPath);
     const canViewText = !node.isMissing && isTextSourcePath(rawPath);
+    const canViewMedia = !node.isMissing && isPreviewableMediaPath(normPath);
 
     if (canViewText && preferCodeTab) {
         inspectorTab.value = 'code';
         await Promise.all([
             openSourceFile(rawPath),
+            loadSupplementalNodeMetadata(node),
+            loadNodeDetail(node),
+            loadSymbolsForNode(node),
+        ]);
+    } else if (canViewMedia) {
+        inspectorTab.value = preferCodeTab ? 'code' : 'overview';
+        currentSource.value = null;
+        sourceError.value = null;
+        await Promise.all([
             loadSupplementalNodeMetadata(node),
             loadNodeDetail(node),
         ]);
@@ -596,41 +857,128 @@ async function selectNode(node: GraphNodeItem, centerOnCanvas = false, preferCod
         await Promise.all([
             loadSupplementalNodeMetadata(node),
             loadNodeDetail(node),
+            loadSymbolsForNode(node),
         ]);
     }
 }
 
-/**
- * The graph root sent to the backend.
- *
- * The root is derived from the *active mode*, never from the legacy impact
- * flag alone: Focus Mode roots the graph at the selected node, while Impact
- * Mode keeps its own root. Decoupling the root from `impactMode` prevents the
- * two features from overwriting each other's request parameters.
- */
+function selectRelationshipEdge(edge: Edge<GraphFlowEdgeData>) {
+    const d = edge.data;
+    if (!d) return;
+    selectedNode.value = null;
+    const srcNode = visibleNodeLookup.value.get(edge.source);
+    const tgtNode = visibleNodeLookup.value.get(edge.target);
+
+    selectedRelationship.value = {
+        edgeId: edge.id,
+        sourceKey: edge.source,
+        targetKey: edge.target,
+        sourceLabel: d.isModuleEdge && d.sourceModuleKey
+            ? d.sourceModuleKey
+            : (srcNode?.label ?? extractModuleKey(edge.source)),
+        targetLabel: d.isModuleEdge && d.targetModuleKey
+            ? d.targetModuleKey
+            : (tgtNode?.label ?? extractModuleKey(edge.target)),
+        sourceFilePath: d.isModuleEdge ? null : (srcNode?.filePath ?? edge.source),
+        targetFilePath: d.isModuleEdge ? null : (tgtNode?.filePath ?? edge.target),
+        isModuleEdge: Boolean(d.isModuleEdge),
+        sourceModuleKey: d.sourceModuleKey,
+        targetModuleKey: d.targetModuleKey,
+        totalCount: d.totalCount ?? 1,
+        relations: d.relations ?? [{ relation: d.relation, relationKind: d.relationKind, layer: 'file', count: d.totalCount ?? 1 }],
+        resolutionStatus: d.resolutionStatus ?? (d.missing ? 'unresolved' : 'resolved'),
+        missing: d.missing,
+        cycle: d.cycle,
+        filteredEdges: d.filteredEdges ?? [],
+    };
+    inspectorOpen.value = true;
+    updateNodeVisualFlags();
+}
+
+function inspectRawEdgeFromList(rawEdge: GraphEdgeItem) {
+    const existing = flowEdges.value.find(
+        fe => fe.source === rawEdge.sourceNodeKey && fe.target === rawEdge.targetNodeKey,
+    );
+    if (existing) {
+        selectRelationshipEdge(existing);
+        return;
+    }
+    const srcNode = visibleNodeLookup.value.get(rawEdge.sourceNodeKey);
+    const tgtNode = visibleNodeLookup.value.get(rawEdge.targetNodeKey);
+    selectedNode.value = null;
+    selectedRelationship.value = {
+        edgeId: `edge:${rawEdge.sourceNodeKey}=>${rawEdge.targetNodeKey}`,
+        sourceKey: rawEdge.sourceNodeKey,
+        targetKey: rawEdge.targetNodeKey,
+        sourceLabel: srcNode?.label ?? rawEdge.sourceNodeKey,
+        targetLabel: tgtNode?.label ?? rawEdge.targetNodeKey,
+        sourceFilePath: srcNode?.filePath ?? rawEdge.sourceNodeKey,
+        targetFilePath: tgtNode?.filePath ?? rawEdge.targetNodeKey,
+        isModuleEdge: false,
+        totalCount: Math.max(1, rawEdge.weight),
+        relations: [{
+            relation: rawEdge.relation,
+            relationKind: normalizeRelationKind(rawEdge.relation),
+            layer: 'file',
+            count: Math.max(1, rawEdge.weight),
+        }],
+        resolutionStatus: isEdgeMissing(rawEdge) ? 'unresolved' : 'resolved',
+        missing: isEdgeMissing(rawEdge),
+        cycle: isEdgeCycle(rawEdge),
+        filteredEdges: [],
+    };
+    inspectorOpen.value = true;
+    updateNodeVisualFlags();
+}
+
+function focusModuleOnCanvas(moduleKey: string) {
+    activeModuleKey.value = moduleKey;
+    expandedExternalModules.value = new Set<string>();
+    selectedRelationship.value = null;
+    graphMode.value = 'module';
+    rebuildFlowElements(true);
+    scheduleFitView();
+}
+
+function clearModuleScope() {
+    activeModuleKey.value = null;
+    expandedExternalModules.value = new Set<string>();
+    graphMode.value = 'architecture';
+    rebuildFlowElements(true);
+    scheduleFitView();
+}
+
+function expandExternalModule(moduleKey: string) {
+    const next = new Set(expandedExternalModules.value);
+    if (next.has(moduleKey)) next.delete(moduleKey);
+    else next.add(moduleKey);
+    expandedExternalModules.value = next;
+    rebuildFlowElements(true);
+    scheduleFitView();
+}
+
 const effectiveRootNodeKey = computed<string | undefined>(() => {
     if (graphMode.value === 'focus' && selectedNode.value) return selectedNode.value.nodeKey;
     if (impactMode.value && selectedNode.value) return selectedNode.value.nodeKey;
     return undefined;
 });
 
-/**
- * Switches the visualization mode.
- *
- * Focus Mode refetches a rooted neighbourhood; Health Mode loads the
- * deterministic health report; Module Mode is a pure client-side projection
- * and never refetches.
- */
 async function switchGraphMode(nextMode: GraphMode) {
     const normalized = normalizeGraphMode(nextMode);
     if (normalized === graphMode.value) return;
 
     graphMode.value = normalized;
+    selectedRelationship.value = null;
 
-    if (normalized === 'module') {
-        collapsedModules.value = new Set<string>();
+    if (normalized === 'module' && !activeModuleKey.value) {
+        activeModuleKey.value = selectedNode.value
+            ? deriveModuleAssignment(selectedNode.value.filePath || selectedNode.value.nodeKey).moduleKey
+            : (visibleModuleKeys.value[0] ?? null);
+        expandedExternalModules.value = new Set<string>();
     }
-
+    if (normalized === 'architecture') {
+        activeModuleKey.value = null;
+    }
     if (modeRequiresHealthData(normalized)) {
         await loadHealthFindings();
     } else {
@@ -643,70 +991,24 @@ async function switchGraphMode(nextMode: GraphMode) {
     }
 
     rebuildFlowElements(true);
-    await nextTick();
-    await fitView({ padding: 0.2, duration: 220 });
+    scheduleFitView();
 }
 
-/**
- * Toggles the collapse state of a module in Module Mode.
- */
-function toggleModuleCollapsed(moduleKey: string) {
-    if (graphMode.value !== 'module') return;
-    const next = new Set(collapsedModules.value);
-    if (next.has(moduleKey)) next.delete(moduleKey);
-    else next.add(moduleKey);
-    collapsedModules.value = next;
-    rebuildFlowElements(true);
-    void nextTick().then(() => fitView({ padding: 0.2, duration: 200 }));
-}
-
-/** Expands every module in Module Mode. */
-function expandAllModules() {
-    if (graphMode.value !== 'module') return;
-    collapsedModules.value = new Set<string>();
-    rebuildFlowElements(true);
-}
-
-/** Collapses every module in Module Mode. */
-function collapseAllModules() {
-    if (graphMode.value !== 'module') return;
-    collapsedModules.value = new Set(visibleModuleKeys.value);
-    rebuildFlowElements(true);
-}
-
-/** Toggles the Health Mode "findings only" filter. */
 function toggleHealthOnlyFilter() {
     if (graphMode.value !== 'health') return;
     healthOnlyFilter.value = !healthOnlyFilter.value;
     rebuildFlowElements(true);
 }
 
-/** Canvas element used to derive the viewport size for culling. */
+/** Canvas host for ResizeObserver. */
 const canvasHost = ref<HTMLElement | null>(null);
 const canvasSize = ref({ width: 0, height: 0 });
 
-/**
- * Viewport bounds in flow coordinates.
- *
- * `null` disables culling (e.g. before the canvas has been measured).
- */
 const viewportBounds = computed(() => {
     if (canvasSize.value.width <= 0 || canvasSize.value.height <= 0) return null;
-    return computeViewportBounds(
-        viewport.value,
-        canvasSize.value.width,
-        canvasSize.value.height,
-        120,
-    );
+    return computeViewportBounds(viewport.value, canvasSize.value.width, canvasSize.value.height, 140);
 });
 
-/**
- * Handles a viewport change.
- *
- * The zoom tier is resolved through the hysteresis resolver so the node body
- * never flickers between two detail levels while the zoom hovers around a
- * threshold.
- */
 function handleViewportChange() {
     const zoom = viewport.value?.zoom ?? 1;
     const nextTier = zoomResolver.update(zoom);
@@ -715,7 +1017,6 @@ function handleViewportChange() {
     updateNodeVisualFlags();
 }
 
-/** Measures the canvas host so viewport culling can be computed. */
 function measureCanvas() {
     const el = canvasHost.value;
     if (!el) return;
@@ -724,40 +1025,43 @@ function measureCanvas() {
     const height = Math.round(rect.height);
     if (width === canvasSize.value.width && height === canvasSize.value.height) return;
     canvasSize.value = { width, height };
-    rebuildFlowElements(false);
 }
 
-/**
- * Re-applies viewport culling after a pan/zoom.
- *
- * The flow elements are only rebuilt when the visible node set actually
- * changed, so panning over an already-rendered region costs nothing.
- */
-function refreshCulledNodes() {
-    const bounds = viewportBounds.value;
-    if (!bounds) return;
+const currentFilteredSpec = computed(() => toFilteredGraphRequest({
+    ...unifiedFilter.value,
+    commitSha: selectedCommit.value || null,
+}));
 
-    const nextKeys = new Set(
-        renderedNodes.value
-            .filter(n => isNodeWithinBounds(nodePositions.value[n.nodeKey], bounds))
-            .map(n => n.nodeKey),
-    );
+function handleSelectPreset(presetId: GraphQuickPresetId) {
+    unifiedFilter.value = applyQuickFilterPreset(unifiedFilter.value, presetId);
+    void loadGraph(true);
+}
 
-    const currentKeys = new Set(flowNodes.value.map(fn => fn.id).filter(id => !id.startsWith('module-group:')));
-    if (nextKeys.size === currentKeys.size) {
-        let identical = true;
-        for (const key of nextKeys) {
-            if (!currentKeys.has(key)) { identical = false; break; }
-        }
-        if (identical) return;
-    }
+function handleClearPreset() {
+    unifiedFilter.value = createDefaultUnifiedGraphFilter(selectedCommit.value || null);
+    void loadGraph(true);
+}
 
-    rebuildFlowElements(false);
+function handleRemoveFilterChip(chip: ActiveFilterChip) {
+    unifiedFilter.value = removeFilterChip(unifiedFilter.value, chip);
+    void loadGraph(true);
+}
+
+function handleClearAllFilters() {
+    unifiedFilter.value = createDefaultUnifiedGraphFilter(selectedCommit.value || null);
+    search.value = '';
+    void loadGraph(true);
+}
+
+function handleAdvancedFilterPage(nextPage: number) {
+    unifiedFilter.value = { ...unifiedFilter.value, page: Math.max(1, nextPage) };
+    void loadGraph(true);
 }
 
 async function loadGraph(resetSaved = false) {
     if (!project.value || !selectedCommit.value) {
         graph.value = null;
+        filteredResult.value = null;
         flowNodes.value = [];
         flowEdges.value = [];
         return;
@@ -765,40 +1069,87 @@ async function loadGraph(resetSaved = false) {
     const gen = ++graphRequestGen;
     graphLoading.value = true;
     try {
-        const res = await intelligenceApi.getGraph(project.value.id, selectedCommit.value, {
-            nodeType: nodeTypeFilter.value || undefined,
-            search: search.value.trim() || undefined,
-            rootNodeKey: effectiveRootNodeKey.value,
-            depth: depth.value,
-            impact: impactMode.value,
-        });
-        if (gen !== graphRequestGen) return;
-        graph.value = res.data;
-
-        if (selectedNode.value && !res.data.nodes.some(n => n.nodeKey === selectedNode.value!.nodeKey)) {
-            selectedNode.value = null;
-            highlightDirection.value = 'none';
-            inspectorOpen.value = false;
+        const useUnified = isAdvancedFilterActive(unifiedFilter.value);
+        if (useUnified) {
+            const spec = toFilteredGraphRequest({
+                ...unifiedFilter.value,
+                commitSha: selectedCommit.value,
+                focusNodeKey: effectiveRootNodeKey.value ?? unifiedFilter.value.focusNodeKey,
+                search: unifiedFilter.value.search.trim() || search.value.trim(),
+            });
+            const res = await codeIntelligenceApi.queryFilteredGraph(project.value.id, spec);
+            if (gen !== graphRequestGen) return;
+            filteredResult.value = res.data;
+            graph.value = {
+                graphSnapshotId: res.data.graphSnapshotId,
+                commitSha: res.data.commitSha,
+                graphHash: res.data.graphHash,
+                totalNodes: res.data.totalIndexedNodes,
+                totalEdges: res.data.totalMatchingRelationships,
+                cycleCount: res.data.nodes.filter(n => n.inCycle).length,
+                isTruncated: res.data.isPaginated,
+                focusNodeKey: spec.focusNodeKey ?? null,
+                impactMode: impactMode.value || unifiedFilter.value.activePresetId === 'change_impact',
+                nodes: res.data.nodes.map(n => ({
+                    nodeKey: n.nodeKey,
+                    nodeType: n.nodeType,
+                    filePath: n.filePath ?? n.nodeKey,
+                    label: n.label,
+                    inDegree: n.inDegree,
+                    outDegree: n.outDegree,
+                    isMissing: n.isMissing,
+                    inCycle: n.inCycle,
+                })),
+                edges: res.data.edges.map(e => ({
+                    sourceNodeKey: e.sourceNodeKey,
+                    targetNodeKey: e.targetNodeKey,
+                    relation: e.relationKind,
+                    weight: Math.max(1, e.symbolReferenceCount || e.fileEdgeCount),
+                })),
+                impactedNodeKeys: [],
+            };
+        } else {
+            filteredResult.value = null;
+            const res = await intelligenceApi.getGraph(project.value.id, selectedCommit.value, {
+                search: search.value.trim() || undefined,
+                rootNodeKey: effectiveRootNodeKey.value,
+                depth: depth.value,
+                impact: impactMode.value,
+            });
+            if (gen !== graphRequestGen) return;
+            graph.value = res.data;
         }
 
-        const saved = resetSaved ? null : loadGraphPrefs(currentUserId.value, project.value.id, selectedCommit.value);
+        if (selectedNode.value && graph.value && !graph.value.nodes.some(n => n.nodeKey === selectedNode.value!.nodeKey)) {
+            selectedNode.value = null;
+            highlightDirection.value = 'none';
+            if (!selectedRelationship.value) inspectorOpen.value = false;
+        }
+
+        const saved = resetSaved || useUnified ? null : loadGraphPrefs(currentUserId.value, project.value.id, selectedCommit.value);
         if (saved && !resetSaved) {
             layoutMode.value = saved.layoutMode;
             showGrid.value = saved.showGrid;
             snapToGrid.value = saved.snapToGrid;
             navigatorOpen.value = saved.navigatorOpen;
+            if (saved.showMinimap !== undefined) showMinimap.value = saved.showMinimap;
+            if (saved.showNodeLabels !== undefined) showNodeLabels.value = saved.showNodeLabels;
+            if (saved.showEdgeLabels !== undefined) showEdgeLabels.value = saved.showEdgeLabels;
             nodePositions.value = saved.positions ?? {};
         }
 
-        rebuildFlowElements(resetSaved);
+        rebuildFlowElements(resetSaved || useUnified);
         await nextTick();
-        if (saved?.viewport && !resetSaved && !impactMode.value) {
+        if (saved?.viewport && !resetSaved && !impactMode.value && !useUnified) {
             await setViewport(saved.viewport, { duration: 0 });
         } else {
-            await fitView({ padding: 0.2, duration: 220 });
+            scheduleFitView();
         }
     } catch {
-        if (gen === graphRequestGen) graph.value = null;
+        if (gen === graphRequestGen) {
+            graph.value = null;
+            filteredResult.value = null;
+        }
     } finally {
         if (gen === graphRequestGen) graphLoading.value = false;
     }
@@ -809,7 +1160,7 @@ async function runAutoLayout(mode: GraphLayoutMode) {
     rebuildFlowElements(true);
     persistVisualPrefs();
     await nextTick();
-    await fitView({ padding: 0.2, duration: 260 });
+    await fitView({ padding: 0.2, duration: 240 });
 }
 
 async function resetLayout() {
@@ -826,20 +1177,22 @@ async function resetLayout() {
 
 async function toggleImpact(node: GraphNodeItem) {
     if (!impactMode.value) {
-        preImpactState.value = { nodeType: nodeTypeFilter.value, search: search.value };
         selectedNode.value = node;
         impactMode.value = true;
         highlightDirection.value = 'none';
+        if (graphMode.value === 'architecture') graphMode.value = 'focus';
         await loadGraph(false);
     } else {
         impactMode.value = false;
-        if (preImpactState.value) {
-            nodeTypeFilter.value = preImpactState.value.nodeType;
-            search.value = preImpactState.value.search;
-            preImpactState.value = null;
-        }
         await loadGraph(false);
     }
+}
+
+async function enterFocusForNode(node: GraphNodeItem) {
+    selectedNode.value = node;
+    selectedRelationship.value = null;
+    graphMode.value = 'focus';
+    await loadGraph(true);
 }
 
 function handleZoomPreset(val: string) {
@@ -854,6 +1207,24 @@ function handleZoomPreset(val: string) {
 function copyNodePath(node: GraphNodeItem) {
     void navigator.clipboard?.writeText(node.filePath || node.nodeKey).catch(() => {});
     showToast(t('common.actions.copied'));
+}
+
+function openFileByPath(rawPath: string) {
+    const norm = normalizeRepoPath(rawPath);
+    const matched = visibleRawNodes.value.find(
+        n => normalizeRepoPath(n.filePath || n.nodeKey) === norm,
+    );
+    if (matched) {
+        void selectNode(matched, true, true);
+    }
+}
+
+function jumpToSymbolLine(line: number | null) {
+    highlightSourceLine.value = line;
+    inspectorTab.value = 'code';
+    if (selectedNode.value && !currentSource.value) {
+        void openSourceFile(selectedNode.value.filePath || selectedNode.value.nodeKey);
+    }
 }
 
 function navigateToNodeInRepo(node: GraphNodeItem) {
@@ -872,22 +1243,72 @@ function navigateToSceneExplorer() {
 
 function navigateToAssetExplorer() {
     if (!org.value || !project.value) return;
-    void router.push({ name: 'projectAssets', params: { organizationId: org.value.id, projectId: project.value.id } });
+    const targetPath = selectedNode.value
+        ? normalizeRepoPath(selectedNode.value.filePath || selectedNode.value.nodeKey)
+        : undefined;
+    void router.push({
+        name: 'projectAssets',
+        params: { organizationId: org.value.id, projectId: project.value.id },
+        query: {
+            commit: selectedCommit.value || undefined,
+            path: targetPath || undefined,
+        },
+    });
+}
+
+const pendingFitView = ref(false);
+
+onNodesInitialized(() => {
+    if (!pendingFitView.value) return;
+    pendingFitView.value = false;
+    void fitView({ padding: 0.14, duration: 180 });
+});
+
+function scheduleFitView() {
+    pendingFitView.value = true;
+    void nextTick().then(() => {
+        void fitView({ padding: 0.14, duration: 200 });
+    });
 }
 
 onNodeClick(({ node }) => {
-    const raw = node.data?.node as GraphNodeItem | undefined;
+    if (node.type === 'module-group' || isModuleNodeId(node.id)) {
+        const modKey = extractModuleKey(node.id);
+        const modData = node.data as GraphModuleNodeData | undefined;
+        if (modData?.isExternal) {
+            expandExternalModule(modKey);
+        } else {
+            focusModuleOnCanvas(modKey);
+        }
+        return;
+    }
+    const raw = (node.data as GraphFlowNodeData | undefined)?.node;
     if (raw) void selectNode(raw, false, true);
+});
+
+onEdgeClick(({ edge }) => {
+    selectRelationshipEdge(edge as Edge<GraphFlowEdgeData>);
 });
 
 onNodeContextMenu(({ event, node }) => {
     event.preventDefault();
+    if (node.type === 'module-group') return;
     const mouse = event as MouseEvent;
-    const raw = node.data?.node as GraphNodeItem | undefined;
+    const raw = (node.data as GraphFlowNodeData | undefined)?.node;
     if (raw) ctxMenu.value = { open: true, x: mouse.clientX, y: mouse.clientY, node: raw };
 });
 
-onPaneClick(() => { ctxMenu.value.open = false; });
+onPaneClick(() => {
+    ctxMenu.value.open = false;
+    if (selectedNode.value || selectedRelationship.value) {
+        selectedNode.value = null;
+        selectedRelationship.value = null;
+        highlightDirection.value = 'none';
+        inspectorOpen.value = false;
+        inspectorFullscreen.value = false;
+        updateNodeVisualFlags();
+    }
+});
 
 onNodeDragStop(({ node }) => {
     nodePositions.value = {
@@ -905,6 +1326,7 @@ function onKeyDown(e: KeyboardEvent) {
     else if (e.key.toLowerCase() === 'h') activeTool.value = 'pan';
     else if (e.key === 'Escape') {
         ctxMenu.value.open = false;
+        pathFinderOpen.value = false;
         highlightDirection.value = 'none';
         if (inspectorFullscreen.value) inspectorFullscreen.value = false;
     }
@@ -917,35 +1339,41 @@ function onKeyUp(e: KeyboardEvent) {
 watch([selectedCommit, realtimeVersion], () => {
     clearSourceWorkspace();
     selectedNode.value = null;
+    selectedRelationship.value = null;
     inspectorOpen.value = false;
+    inspectorFullscreen.value = false;
     impactMode.value = false;
     highlightDirection.value = 'none';
     nodePositions.value = {};
-    collapsedModules.value = new Set<string>();
+    activeModuleKey.value = null;
+    expandedExternalModules.value = new Set<string>();
     void loadGraph(false);
+    if (graphMode.value === 'health') void loadHealthFindings();
 });
 
 watch(() => project.value?.id, () => {
     clearSourceWorkspace();
     selectedNode.value = null;
+    selectedRelationship.value = null;
     inspectorOpen.value = false;
+    inspectorFullscreen.value = false;
     impactMode.value = false;
     nodePositions.value = {};
-    collapsedModules.value = new Set<string>();
+    activeModuleKey.value = null;
+    expandedExternalModules.value = new Set<string>();
 });
 
-watch([nodeTypeFilter, depth], () => { void loadGraph(false); });
-watch([missingOnly, cyclesOnly], () => { rebuildFlowElements(false); });
 watch(highlightDirection, () => { updateNodeVisualFlags(); });
 watch(viewport, () => {
     handleViewportChange();
-    // Re-evaluate culling only when the visible node set actually changes.
-    // Rebuilding on every pan/zoom frame would defeat the culling budget.
-    void nextTick(() => refreshCulledNodes());
 }, { deep: false });
 watch(search, () => {
     if (searchDebounce) clearTimeout(searchDebounce);
-    searchDebounce = setTimeout(() => { void loadGraph(false); }, 220);
+    searchDebounce = setTimeout(() => {
+        if (isAdvancedFilterActive(unifiedFilter.value)) {
+            void loadGraph(false);
+        }
+    }, 260);
 });
 
 async function init() { await loadContext(); }
@@ -977,104 +1405,176 @@ onUnmounted(() => {
 <template>
     <ResourceState :loading="loading" :error="error" @retry="init">
         <div v-if="project && org" class="flex h-full min-h-0 flex-col bg-[var(--gf-canvas)]">
-            <!-- Compact Canvas Header Strip -->
-            <div class="editor-toolbar">
-                <div class="flex min-w-0 items-center gap-2.5">
-                    <button type="button" class="gf-icon-btn" :aria-label="t('common.nav.focusMode')" :aria-pressed="focusMode" :title="t('common.nav.focusMode')" @click="focusMode = !focusMode">
-                        <i class="bi" :class="focusMode ? 'bi-fullscreen-exit' : 'bi-arrows-fullscreen'" aria-hidden="true" />
-                    </button>
-                    <h1 class="truncate text-sm font-semibold text-[var(--gf-text)]">
-                        {{ project.name }} — {{ t('intelligence.graph.title') }}
-                    </h1>
-                    <div v-if="graph" class="hidden flex-wrap items-center gap-1.5 md:flex">
-                        <GfBadge tone="brand">{{ t('intelligence.graph.nodesStat', { count: graph.totalNodes }) }}</GfBadge>
-                        <GfBadge tone="neutral">{{ t('intelligence.graph.edgesStat', { count: graph.totalEdges }) }}</GfBadge>
-                        <GfBadge :tone="graph.cycleCount > 0 ? 'warning' : 'success'">{{ t('intelligence.graph.cyclesStat', { count: graph.cycleCount }) }}</GfBadge>
-                        <GfBadge v-if="graph.isTruncated" tone="warning">{{ t('intelligence.graph.loadedStat', { loaded: graph.nodes.length, total: graph.totalNodes }) }}</GfBadge>
-                        <GfBadge v-if="impactMode && selectedNode" tone="accent">{{ t('intelligence.graph.impactModeBadge', { count: graph.impactedNodeKeys.length }) }}</GfBadge>
-                    </div>
-                </div>
-
-                <div class="flex flex-wrap items-center gap-1.5">
-                    <select v-if="revisions.length" v-model="selectedCommit" :aria-label="$t('ui.revision')" class="workspace-input mt-0 min-h-8 w-44 py-1 font-mono text-xs">
-                        <option v-for="r in revisions" :key="r.commitSha" :value="r.commitSha">{{ r.shortSha }}{{ r.branch ? ` (${r.branch})` : '' }}</option>
+            <!-- Consolidated Single-Row Compact Studio Toolbar -->
+            <header
+                class="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--gf-border)] bg-[var(--gf-surface)] px-3"
+                data-testid="dependency-canvas-toolbar"
+            >
+                <!-- Left: Project & Revision Selector + Exploration Mode Selector -->
+                <div class="flex min-w-0 items-center gap-2">
+                    <span
+                        v-if="focusMode"
+                        class="hidden max-w-[140px] truncate text-xs font-semibold text-[var(--gf-text)] sm:inline"
+                    >
+                        {{ project.name }}
+                    </span>
+                    <select
+                        v-if="revisions.length"
+                        v-model="selectedCommit"
+                        :aria-label="$t('ui.revision')"
+                        class="workspace-input mt-0 min-h-8 w-36 shrink-0 py-0.5 font-mono text-xs sm:w-44"
+                        data-testid="revision-selector"
+                    >
+                        <option v-for="r in revisions" :key="r.commitSha" :value="r.commitSha">
+                            {{ r.shortSha }}{{ r.branch ? ` (${r.branch})` : '' }}
+                        </option>
                     </select>
-                    <div class="inline-flex rounded-md border border-[var(--gf-border-strong)] bg-[var(--gf-surface-secondary)] p-0.5 text-xs" role="group" :aria-label="$t('ui.viewMode')">
-                        <button type="button" class="rounded px-2.5 py-1 font-medium transition" :class="viewMode === 'canvas' ? 'bg-[var(--gf-surface)] text-[var(--gf-brand)] shadow-[var(--gf-shadow-xs)]' : 'text-[var(--gf-text-secondary)]'" :aria-current="viewMode === 'canvas' ? 'page' : undefined" @click="viewMode = 'canvas'">
-                            {{ t('intelligence.graph.viewGraph') }}
+
+                    <GraphModeSelector
+                        :model-value="graphMode"
+                        :disabled="graphLoading"
+                        @change="switchGraphMode"
+                    />
+                </div>
+
+                <!-- Right: Presets + Active Summary + Filter Drawer + Graph/Table + Export + Fullscreen -->
+                <div class="flex shrink-0 items-center gap-1.5">
+                    <GraphPresetDropdown
+                        :active-preset-id="unifiedFilter.activePresetId"
+                        @select="handleSelectPreset"
+                        @clear="handleClearPreset"
+                    />
+
+                    <GraphActiveFiltersPopover
+                        :chips="activeFilterChips"
+                        @remove-chip="handleRemoveFilterChip"
+                        @clear-all="handleClearAllFilters"
+                        @open-drawer="advancedFilterOpen = true"
+                    />
+
+                    <button
+                        type="button"
+                        class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition"
+                        :class="advancedFilterOpen || activeFilterChips.length > 0
+                            ? 'border-[var(--gf-brand)] bg-[var(--gf-brand-soft)] text-[var(--gf-brand)]'
+                            : 'border-[var(--gf-border-strong)] bg-[var(--gf-surface)] text-[var(--gf-text)] hover:bg-[var(--gf-surface-secondary)]'"
+                        :aria-expanded="advancedFilterOpen"
+                        :title="t('intelligence.advancedFilter.title')"
+                        data-testid="toggle-advanced-filter-panel"
+                        @click="advancedFilterOpen = !advancedFilterOpen"
+                    >
+                        <i class="bi bi-funnel text-xs" aria-hidden="true" />
+                        <span class="hidden md:inline">{{ t('intelligence.graph.filtersButton') }}</span>
+                        <span
+                            v-if="activeFilterChips.length > 0"
+                            class="rounded-full bg-[var(--gf-brand)] px-1.5 font-mono text-[10px] font-semibold text-[var(--gf-brand-contrast)]"
+                        >
+                            {{ activeFilterChips.length }}
+                        </span>
+                    </button>
+
+                    <!-- Graph / Table switch -->
+                    <div
+                        class="inline-flex h-8 shrink-0 items-center rounded-md border border-[var(--gf-border)] bg-[var(--gf-canvas)] p-0.5 text-xs"
+                        role="group"
+                        :aria-label="$t('ui.viewMode')"
+                    >
+                        <button
+                            type="button"
+                            class="inline-flex h-full items-center gap-1 rounded px-2 font-medium transition"
+                            :class="viewMode === 'canvas' ? 'bg-[var(--gf-surface)] text-[var(--gf-brand)] shadow-[var(--gf-shadow-xs)]' : 'text-[var(--gf-text-secondary)] hover:text-[var(--gf-text)]'"
+                            :aria-current="viewMode === 'canvas' ? 'page' : undefined"
+                            @click="viewMode = 'canvas'"
+                        >
+                            <i class="bi bi-diagram-3 text-[11px]" aria-hidden="true" />
+                            <span class="hidden sm:inline">{{ t('intelligence.graph.viewGraph') }}</span>
                         </button>
-                        <button type="button" class="rounded px-2.5 py-1 font-medium transition" :class="viewMode === 'table' ? 'bg-[var(--gf-surface)] text-[var(--gf-brand)] shadow-[var(--gf-shadow-xs)]' : 'text-[var(--gf-text-secondary)]'" :aria-current="viewMode === 'table' ? 'page' : undefined" @click="viewMode = 'table'">
-                            {{ t('intelligence.graph.viewTable') }}
+                        <button
+                            type="button"
+                            class="inline-flex h-full items-center gap-1 rounded px-2 font-medium transition"
+                            :class="viewMode === 'table' ? 'bg-[var(--gf-surface)] text-[var(--gf-brand)] shadow-[var(--gf-shadow-xs)]' : 'text-[var(--gf-text-secondary)] hover:text-[var(--gf-text)]'"
+                            :aria-current="viewMode === 'table' ? 'page' : undefined"
+                            @click="viewMode = 'table'"
+                        >
+                            <i class="bi bi-table text-[11px]" aria-hidden="true" />
+                            <span class="hidden sm:inline">{{ t('intelligence.graph.viewTable') }}</span>
                         </button>
                     </div>
-                </div>
-            </div>
 
-            <!-- Impact Mode Strip -->
-            <div v-if="impactMode && selectedNode" class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--gf-accent)]/35 bg-[var(--gf-accent-soft)] px-4 py-1.5 text-xs">
-                <span class="font-medium text-[var(--gf-text)]">
+                    <!-- Export Action -->
+                    <button
+                        v-if="canExport"
+                        type="button"
+                        class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-[var(--gf-border-strong)] bg-[var(--gf-surface)] px-2.5 text-xs font-medium text-[var(--gf-text)] transition hover:border-[var(--gf-brand)] hover:text-[var(--gf-brand)]"
+                        :title="t('intelligence.advancedFilter.exportMatching')"
+                        data-testid="export-filtered-graph-btn"
+                        @click="exportDialogOpen = true"
+                    >
+                        <i class="bi bi-box-arrow-up-right text-xs" aria-hidden="true" />
+                        <span class="hidden lg:inline">{{ t('intelligence.graph.exportButton') }}</span>
+                    </button>
+
+                    <!-- Fullscreen / Studio Focus Action -->
+                    <button
+                        type="button"
+                        class="gf-icon-btn !h-8 !w-8 shrink-0 border border-[var(--gf-border)]"
+                        :aria-label="t('common.nav.focusMode')"
+                        :aria-pressed="focusMode"
+                        :title="t('common.nav.focusMode')"
+                        data-testid="studio-fullscreen-btn"
+                        @click="focusMode = !focusMode"
+                    >
+                        <i class="bi text-xs" :class="focusMode ? 'bi-fullscreen-exit' : 'bi-arrows-fullscreen'" aria-hidden="true" />
+                    </button>
+                </div>
+            </header>
+
+            <!-- Compact Impact Mode Banner (only while Impact Analysis is explicitly active) -->
+            <div
+                v-if="impactMode && selectedNode"
+                class="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--gf-accent)]/35 bg-[var(--gf-accent-soft)] px-3 py-1 text-xs"
+            >
+                <span class="truncate font-medium text-[var(--gf-text)]">
                     <i class="bi bi-bullseye mr-1.5 text-[var(--gf-accent)]" aria-hidden="true" />
                     <strong>{{ t('intelligence.graph.impactBannerTitle') }}:</strong>
                     {{ t('intelligence.graph.impactBannerDesc', { node: selectedNode.label, depth }) }}
                 </span>
-                <button type="button" class="workspace-button min-h-7 px-2.5 py-0.5 text-xs" @click="toggleImpact(selectedNode)">
+                <button type="button" class="workspace-button min-h-6 shrink-0 px-2 py-0.5 text-[11px]" @click="toggleImpact(selectedNode)">
                     {{ t('intelligence.graph.exitImpact') }}
                 </button>
-            </div>
-
-            <!-- Visualization Mode Banner -->
-            <div
-                v-if="graphMode !== 'hierarchy'"
-                class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--gf-border)] bg-[var(--gf-surface-secondary)] px-4 py-1.5 text-xs"
-            >
-                <span class="font-medium text-[var(--gf-text)]">
-                    <i class="bi bi-layers mr-1.5 text-[var(--gf-brand)]" aria-hidden="true" />
-                    <template v-if="graphMode === 'module'">{{ t('intelligence.graph.modeModuleActive') }}</template>
-                    <template v-else-if="graphMode === 'focus'">{{ t('intelligence.graph.modeFocusActive', { node: selectedNode?.label ?? '' }) }}</template>
-                    <template v-else>{{ t('intelligence.graph.modeHealthActive') }}</template>
-                </span>
-                <div class="flex items-center gap-2">
-                    <GfBadge v-if="graphMode === 'health'" tone="warning">
-                        {{ t('intelligence.graph.healthMode.findingCount', { count: healthFindings.length }) }}
-                    </GfBadge>
-                    <GfBadge tone="neutral">{{ t(`intelligence.graph.zoomTier${zoomTier.charAt(0).toUpperCase()}${zoomTier.slice(1)}`) }}</GfBadge>
-                </div>
             </div>
 
             <div v-if="!graphLoading && !graph" class="flex flex-1 items-center justify-center p-8">
                 <GfEmptyState :title="t('intelligence.graph.emptyTitle')" :description="t('intelligence.graph.emptyDesc')" icon="bi-diagram-3" />
             </div>
 
-            <!-- Interactive Canvas Workspace -->
+            <!-- Interactive Studio Canvas Workspace -->
             <SplitPane
                 v-else-if="graph && viewMode === 'canvas'"
                 :open="navigatorOpen && !focusMode"
                 preference="graph-navigator"
                 :toolbar="false"
-                :size="232"
-                :primary-min="inspectorOpen ? 760 : 420"
+                :size="228"
+                :min="184"
+                :max="340"
+                :primary-min="inspectorOpen ? 700 : 420"
                 :label="t('intelligence.graph.navigatorTitle')"
                 @update:open="navigatorOpen = $event"
             >
                 <template #side>
                     <GraphNavigator
                         v-model:search="search"
-                        v-model:depth="depth"
-                        v-model:node-type-filter="nodeTypeFilter"
-                        v-model:missing-only="missingOnly"
-                        v-model:cycles-only="cyclesOnly"
-                        :graph="graph"
-                        :visible-raw-nodes="visibleRawNodes"
+                        :nodes="visibleRawNodes"
                         :selected-node="selectedNode"
+                        :active-module-key="activeModuleKey"
                         :graph-mode="graphMode"
                         :module-keys="visibleModuleKeys"
                         :module-buckets="moduleBuckets"
-                        :collapsed-modules="collapsedModules"
                         :health-findings="healthFindings"
-                        @select="selectNode($event, true)"
-                        @toggle-module="toggleModuleCollapsed"
-                        @collapse-all-modules="collapseAllModules"
-                        @expand-all-modules="expandAllModules"
+                        :total-matching-nodes="filteredResult?.totalMatchingNodes"
+                        @select-node="selectNode($event, true, true)"
+                        @focus-module="focusModuleOnCanvas"
+                        @clear-module="clearModuleScope"
                     />
                 </template>
 
@@ -1083,9 +1583,9 @@ onUnmounted(() => {
                     :fullscreen="inspectorFullscreen"
                     :toolbar="false"
                     end
-                    :size="430"
-                    :min="300"
-                    :max="720"
+                    :size="420"
+                    :min="310"
+                    :max="760"
                     :primary-min="420"
                     preference="graph-inspector"
                     :label="t('intelligence.graph.toolInspector')"
@@ -1109,58 +1609,69 @@ onUnmounted(() => {
                             :edge-types="edgeTypes"
                             class="h-full w-full"
                         >
-                            <Background v-if="showGrid" :variant="BackgroundVariant.Dots" :gap="20" :size="1.2" pattern-color="var(--gf-grid-line)" />                            <template #node-blueprint="nodeProps">
+                            <Background v-if="showGrid" :variant="BackgroundVariant.Dots" :gap="20" :size="1.15" pattern-color="var(--gf-grid-line)" />
+                            <template #node-blueprint="nodeProps">
                                 <EnhancedDependencyNode :id="nodeProps.id" :data="nodeProps.data" />
                             </template>
                             <template #node-module-group="nodeProps">
                                 <GraphModuleGroupNode
                                     :id="nodeProps.id"
-                                    :data="nodeProps.data as ModuleGroupNodeData"
-                                    @expand="toggleModuleCollapsed"
+                                    :data="nodeProps.data as GraphModuleNodeData"
+                                    @focus-module="focusModuleOnCanvas"
+                                    @expand="expandExternalModule"
                                 />
                             </template>
                             <MiniMap
-                                v-if="!focusMode"
+                                v-if="showMinimap && !focusMode"
                                 pannable
                                 zoomable
                                 position="bottom-right"
-                                class="!mb-20 !mr-3 !rounded-lg !border !border-[var(--gf-border-strong)] !bg-[var(--gf-surface)] !shadow-[var(--gf-shadow-sm)]"
+                                class="!mb-3 !mr-3 !rounded-lg !border !border-[var(--gf-border-strong)] !bg-[var(--gf-surface)] !shadow-[var(--gf-shadow-sm)]"
                                 node-color="var(--gf-brand)"
                                 mask-color="color-mix(in srgb, var(--gf-bg) 65%, transparent)"
                             />
                         </VueFlow>
 
+                        <!-- Single Compact Floating Canvas Control Pill -->
                         <GraphCanvasToolbar
+                            v-if="!inspectorFullscreen"
                             :navigator-open="navigatorOpen"
                             :inspector-open="inspectorOpen"
                             :active-tool="activeTool"
                             :layout-mode="layoutMode"
+                            :show-node-labels="showNodeLabels"
+                            :show-edge-labels="showEdgeLabels"
                             :show-grid="showGrid"
                             :snap-to-grid="snapToGrid"
+                            :show-minimap="showMinimap"
                             :show-legend="showLegend"
+                            :asset-visual-mode="assetVisualMode"
                             :toast-message="toastMessage"
                             :graph-mode="graphMode"
-                            :zoom-tier="zoomTier"
                             :health-only="healthOnlyFilter"
                             :health-finding-count="healthFindings.length"
                             @toggle-navigator="navigatorOpen = !navigatorOpen; persistVisualPrefs()"
                             @toggle-inspector="inspectorOpen = !inspectorOpen"
                             @set-tool="activeTool = $event"
                             @auto-layout="runAutoLayout"
+                            @reset-layout="resetLayout"
+                            @fit-view="fitView({ padding: 0.2, duration: 220 })"
+                            @toggle-node-labels="showNodeLabels = !showNodeLabels; updateNodeVisualFlags(); persistVisualPrefs()"
+                            @toggle-edge-labels="showEdgeLabels = !showEdgeLabels; updateNodeVisualFlags(); persistVisualPrefs()"
                             @toggle-grid="showGrid = !showGrid; persistVisualPrefs()"
                             @toggle-snap="snapToGrid = !snapToGrid; persistVisualPrefs()"
-                            @fit-view="fitView({ padding: 0.2, duration: 220 })"
-                            @reset-layout="resetLayout"
+                            @toggle-minimap="showMinimap = !showMinimap; persistVisualPrefs()"
                             @toggle-legend="showLegend = !showLegend"
-                            @change-mode="switchGraphMode"
+                            @set-asset-visual-mode="setAssetVisualMode"
                             @toggle-health-only="toggleHealthOnlyFilter"
+                            @open-path-finder="pathFinderOpen = true"
                         />
 
-                        <!-- Zoom cluster lives bottom-LEFT so it can never overlap the minimap. -->
-                        <div class="graph-zoom-cluster" role="group" :aria-label="t('intelligence.graph.toolNavigationGroup')">
+                        <!-- Compact Zoom Cluster at bottom-left -->
+                        <div v-if="!inspectorFullscreen" class="graph-zoom-cluster" role="group" :aria-label="t('intelligence.graph.toolNavigationGroup')">
                             <button
                                 type="button"
-                                class="gf-icon-btn"
+                                class="gf-icon-btn !h-7 !w-7"
                                 :aria-label="t('intelligence.graph.zoomOut')"
                                 :title="t('intelligence.graph.zoomOut')"
                                 @click="zoomOut({ duration: 150 })"
@@ -1171,14 +1682,14 @@ onUnmounted(() => {
                                 type="button"
                                 class="graph-zoom-value"
                                 :aria-label="t('intelligence.graph.zoomPreset')"
-                                :title="t('intelligence.graph.zoomPreset')"
+                                :title="t('intelligence.graph.toolFit')"
                                 @click="handleZoomPreset('fit')"
                             >
                                 {{ currentZoomPct }}%
                             </button>
                             <button
                                 type="button"
-                                class="gf-icon-btn"
+                                class="gf-icon-btn !h-7 !w-7"
                                 :aria-label="t('intelligence.graph.zoomIn')"
                                 :title="t('intelligence.graph.zoomIn')"
                                 @click="zoomIn({ duration: 150 })"
@@ -1191,17 +1702,29 @@ onUnmounted(() => {
                     <template #side>
                         <StudioInspector
                             :open="inspectorOpen"
-                            :title="selectedNode ? selectedNode.label : t('intelligence.graph.inspectorTitle')"
-                            :subtitle="selectedNode ? (selectedNode.filePath || selectedNode.nodeKey) : ''"
-                            :icon="selectedNode ? nodeIconClass(classifyGraphNode(selectedNode)) : 'bi-sliders'"
+                            :title="inspectorTitle"
+                            :subtitle="inspectorSubtitle"
+                            :icon="inspectorIcon"
                             :tabs="inspectorTabs"
                             :active-tab="inspectorTab"
                             :fullscreen="inspectorFullscreen"
                             @update:active-tab="inspectorTab = $event"
                             @toggle-fullscreen="inspectorFullscreen = !inspectorFullscreen"
-                            @close="inspectorOpen = false; inspectorFullscreen = false"
+                            @close="inspectorOpen = false; inspectorFullscreen = false; selectedNode = null; selectedRelationship = null; updateNodeVisualFlags()"
                         >
+                            <GraphRelationshipInspectorContent
+                                v-if="selectedRelationship"
+                                :project-id="project.id"
+                                :commit-sha="selectedCommit"
+                                :relationship="selectedRelationship"
+                                :fullscreen="inspectorFullscreen"
+                                @toggle-fullscreen="inspectorFullscreen = !inspectorFullscreen"
+                                @open-file="openFileByPath"
+                                @focus-module="focusModuleOnCanvas"
+                            />
                             <GraphInspectorContent
+                                v-else
+                                :project-id="project.id"
                                 :selected-node="selectedNode"
                                 :inspector-tab="inspectorTab"
                                 :selected-commit="selectedCommit"
@@ -1215,6 +1738,9 @@ onUnmounted(() => {
                                 :script-meta="scriptMeta"
                                 :scene-detail="sceneDetail"
                                 :node-detail="nodeDetail"
+                                :node-symbols="nodeSymbols"
+                                :symbols-loading="symbolsLoading"
+                                :highlight-line="highlightSourceLine"
                                 :impact-mode="impactMode"
                                 :graph-mode="graphMode"
                                 :node-health="selectedNode ? nodeHealthMap.get(selectedNode.nodeKey) ?? null : null"
@@ -1228,23 +1754,27 @@ onUnmounted(() => {
                                 @close-other-code-tabs="closeOtherCodeTabs"
                                 @toggle-fullscreen="inspectorFullscreen = !inspectorFullscreen"
                                 @toggle-impact="toggleImpact"
+                                @focus-node-mode="enterFocusForNode"
+                                @find-paths="pathFinderOpen = true"
                                 @set-highlight="highlightDirection = $event"
                                 @copy-path="copyNodePath"
                                 @open-repo="navigateToNodeInRepo"
                                 @open-assets="navigateToAssetExplorer"
                                 @open-scenes="navigateToSceneExplorer"
                                 @select-node="(n, center, preferCode) => void selectNode(n, center, preferCode)"
+                                @inspect-edge="inspectRawEdgeFromList"
                                 @open-scene-script="path => { inspectorTab = 'code'; void openSourceFile(path); }"
+                                @jump-to-symbol="jumpToSymbolLine"
                             />
                         </StudioInspector>
                     </template>
                 </SplitPane>
             </SplitPane>
 
-            <!-- Accessible Tabular Relationship Alternative -->
+            <!-- Accessible Tabular Relationship View -->
             <GraphTableView
                 v-else-if="graph && viewMode === 'table'"
-                :nodes="renderedNodes"
+                :nodes="visibleRawNodes"
                 :edges="visibleRawEdges"
                 :is-edge-missing="isEdgeMissing"
                 :is-edge-cycle="isEdgeCycle"
@@ -1253,6 +1783,34 @@ onUnmounted(() => {
                 @select-node="n => { viewMode = 'canvas'; void selectNode(n, true, true); }"
             />
 
+            <!-- Single Unobtrusive Bottom Status Bar -->
+            <GraphStatusBar
+                :graph="graph"
+                :filtered-result="filteredResult"
+                :graph-mode="graphMode"
+                :active-module-key="activeModuleKey"
+                :displayed-node-count="flowNodes.length"
+                :displayed-edge-count="flowEdges.length"
+                :loading="graphLoading"
+                :incomplete-analysis-message="incompleteAnalysisMessage"
+                @change-page="handleAdvancedFilterPage"
+                @switch-table="viewMode = 'table'"
+                @clear-module="clearModuleScope"
+            />
+
+            <!-- Slide-over Advanced Filter Drawer -->
+            <GraphAdvancedFilterPanel
+                v-model="unifiedFilter"
+                v-model:open="advancedFilterOpen"
+                :result="filteredResult"
+                :loading="graphLoading"
+                :available-modules="availableFilterModules"
+                :available-extensions="availableExtensions"
+                :available-revisions="revisions"
+                @apply="loadGraph(true)"
+            />
+
+            <!-- Node Context Menu -->
             <GraphContextMenu
                 :open="ctxMenu.open"
                 :x="ctxMenu.x"
@@ -1262,12 +1820,47 @@ onUnmounted(() => {
                 @inspect="n => selectNode(n, false, false)"
                 @view-code="n => selectNode(n, false, true)"
                 @copy-path="copyNodePath"
-                @focus="n => selectNode(n, true, false)"
+                @focus="enterFocusForNode"
                 @highlight-outbound="n => { selectedNode = n; highlightDirection = 'outbound'; }"
                 @highlight-inbound="n => { selectedNode = n; highlightDirection = 'inbound'; }"
                 @impact="toggleImpact"
                 @open-repo="navigateToNodeInRepo"
                 @open-scene="navigateToSceneExplorer"
+            />
+
+            <!-- Dependency Path Finder Quick Dialog -->
+            <Teleport to="body">
+                <div v-if="pathFinderOpen" class="fixed inset-0 z-50 flex items-center justify-center p-4" data-testid="path-finder-dialog">
+                    <button type="button" tabindex="-1" class="fixed inset-0 bg-black/30 backdrop-blur-[1px]" :aria-label="t('common.actions.close')" @click="pathFinderOpen = false" />
+                    <div class="relative z-10 flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-[var(--gf-border-strong)] bg-[var(--gf-surface)] shadow-[var(--gf-shadow-float)]">
+                        <header class="flex items-center justify-between border-b border-[var(--gf-border)] px-4 py-2.5">
+                            <h2 class="text-sm font-semibold text-[var(--gf-text)]">{{ t('intelligence.paths.title') }}</h2>
+                            <button type="button" class="gf-icon-btn" :aria-label="t('common.actions.close')" @click="pathFinderOpen = false">
+                                <i class="bi bi-x-lg text-xs" aria-hidden="true" />
+                            </button>
+                        </header>
+                        <div class="min-h-0 flex-1 overflow-y-auto p-4">
+                            <DependencyPathFinder
+                                :project-id="project.id"
+                                :commit-sha="selectedCommit"
+                                :available-modules="availableFilterModules"
+                                @open-file="p => { pathFinderOpen = false; openFileByPath(p); }"
+                                @open-module="m => { pathFinderOpen = false; focusModuleOnCanvas(m); }"
+                            />
+                        </div>
+                    </div>
+                </div>
+            </Teleport>
+
+            <!-- Filtered JSON / XML / Markdown / ZIP Export Dialog -->
+            <AiContextExportDialog
+                v-model:open="exportDialogOpen"
+                :project-id="project.id"
+                :commit-sha="selectedCommit"
+                :available-modules="availableFilterModules"
+                :available-revisions="revisions"
+                :initial-scope="advancedFilterActive ? 'filtered_graph' : 'full_project'"
+                :initial-graph-filter="advancedFilterActive ? currentFilteredSpec : null"
             />
         </div>
     </ResourceState>

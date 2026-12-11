@@ -134,6 +134,59 @@ public sealed class BilingualReportsAndFindingsTests
         Assert.Contains("không được tham chiếu", csv);
     }
 
+    [Fact]
+    public void SimplePdfReportBuilder_CsvExport_NeutralizesFormulaInjectionAndHeaderNewlines()
+    {
+        Assert.Equal("\"'=CMD|' /C calc'!A0\"", SimplePdfReportBuilder.Csv("=CMD|' /C calc'!A0"));
+        Assert.Equal("\"'+1+1\"", SimplePdfReportBuilder.Csv("+1+1"));
+        Assert.Equal("\"'-2+3\"", SimplePdfReportBuilder.Csv("-2+3"));
+        Assert.Equal("\"'@SUM(A1:A2)\"", SimplePdfReportBuilder.Csv("@SUM(A1:A2)"));
+        Assert.Equal("\"'\t=HYPERLINK(\"\"http://evil.test\"\")\"", SimplePdfReportBuilder.Csv("\t=HYPERLINK(\"http://evil.test\")"));
+        Assert.Equal("\"'  =1+1\"", SimplePdfReportBuilder.Csv("  =1+1"));
+        Assert.Equal("\"normal text\"", SimplePdfReportBuilder.Csv("normal text"));
+
+        var builder = new SimplePdfReportBuilder();
+        var hostileHealth = CreateSampleHealth() with
+        {
+            Findings =
+            [
+                new HealthFindingItemDto(
+                    Guid.NewGuid(),
+                    "key-1",
+                    "GODOT_CUSTOM_RULE",
+                    "security",
+                    "critical",
+                    "=HYPERLINK(\"http://evil.test\",\"click\")",
+                    "+A1",
+                    "=SUM(1,2)",
+                    "@IMPORTXML(\"http://evil.test\",\"/\")",
+                    false, "open", "high", null, null, _now)
+            ]
+        };
+
+        var (csvBytes, _, _, _) = builder.BuildReport(
+            "csv",
+            "Org\r\n=EVIL()",
+            "Proj\n+EVIL()",
+            null,
+            hostileHealth,
+            null,
+            _now,
+            null,
+            OutputLocales.English);
+        var csv = Encoding.UTF8.GetString(csvBytes);
+        var lines = csv.Replace("\r\n", "\n").Split('\n', StringSplitOptions.RemoveEmptyEntries);
+
+        // Exactly 3 lines: comment header, column header, 1 finding row (header newlines sanitized).
+        Assert.Equal(3, lines.Length);
+        Assert.StartsWith("# GodForge Technical Report |", lines[0]);
+        Assert.DoesNotContain("\n=EVIL()", csv);
+        Assert.Contains("\"'=HYPERLINK(\"\"http://evil.test\"\",\"\"click\"\")\"", lines[2]);
+        Assert.Contains("\"'+A1\"", lines[2]);
+        Assert.Contains("\"'=SUM(1,2)\"", lines[2]);
+        Assert.Contains("\"'@IMPORTXML(\"\"http://evil.test\"\",\"\"/\"\")\"", lines[2]);
+    }
+
     private RevisionHealthDto CreateSampleHealth() => new(
         Guid.NewGuid(),
         new string('a', 40),

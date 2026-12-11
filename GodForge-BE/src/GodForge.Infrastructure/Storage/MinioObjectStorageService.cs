@@ -31,36 +31,161 @@ public sealed class MinioObjectStorageService(
     public async Task<StoredObjectResult> PutObjectAsync(string objectKey, Stream content, string contentType, CancellationToken cancellationToken = default)
     {
         var safeKey = NormalizeKey(objectKey);
-        using var ms = new MemoryStream();
-        await content.CopyToAsync(ms, cancellationToken);
-        var bytes = ms.ToArray();
-        var sha256 = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        string? tempFilePath = null;
+        Stream uploadStream = content;
+        long totalBytes = 0;
+        string sha256;
 
+        try
+        {
+            if (content.CanSeek)
+            {
+                content.Position = 0;
+                sha256 = await ComputeStreamSha256Async(content, cancellationToken);
+                totalBytes = content.Length;
+                content.Position = 0;
+            }
+            else
+            {
+                // Spool non-seekable streams to a bounded temp file so large exports never buffer in LOH memory.
+                tempFilePath = Path.Combine(Path.GetTempPath(), $"godforge-upload-{Guid.NewGuid():N}.tmp");
+                await using (var spool = new FileStream(tempFilePath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+                using (var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+                {
+                    var buffer = new byte[81920];
+                    int read;
+                    while ((read = await content.ReadAsync(buffer, cancellationToken)) > 0)
+                    {
+                        hasher.AppendData(buffer, 0, read);
+                        await spool.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+                        totalBytes += read;
+                    }
+                    sha256 = Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
+                }
+
+                uploadStream = new FileStream(tempFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
+            }
+
+            if (UseMinio)
+            {
+                await EnsureBucketAsync(cancellationToken);
+                var endpoint = new Uri(_settings.Endpoint.TrimEnd('/') + "/");
+                var path = $"/{_settings.BucketName}/{EncodeKey(safeKey)}";
+                var now = clock.UtcNow.UtcDateTime;
+                var amzDate = now.ToString("yyyyMMddTHHmmssZ", CultureInfo.InvariantCulture);
+                var dateStamp = now.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+
+                using var req = new HttpRequestMessage(HttpMethod.Put, new Uri(endpoint, path.TrimStart('/')));
+                req.Content = new StreamContent(uploadStream, 81920);
+                req.Content.Headers.ContentType = MediaTypeHeaderValue.TryParse(contentType, out var parsedContentType)
+                    ? parsedContentType
+                    : new MediaTypeHeaderValue("application/octet-stream");
+                req.Content.Headers.ContentLength = totalBytes;
+                SignRequest(req, "PUT", path, "", endpoint.Authority, sha256, amzDate, dateStamp);
+
+                using var res = await httpClient.SendAsync(req, cancellationToken);
+                res.EnsureSuccessStatusCode();
+            }
+            else
+            {
+                var localPath = ResolveLocalPath(safeKey);
+                Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
+                await using var fileOut = new FileStream(localPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+                await uploadStream.CopyToAsync(fileOut, 81920, cancellationToken);
+            }
+
+            return new StoredObjectResult(safeKey, sha256, totalBytes);
+        }
+        finally
+        {
+            if (tempFilePath is not null)
+            {
+                if (!ReferenceEquals(uploadStream, content))
+                    await uploadStream.DisposeAsync();
+                try { if (File.Exists(tempFilePath)) File.Delete(tempFilePath); } catch { /* best effort */ }
+            }
+        }
+    }
+
+    public async Task<Stream?> GetObjectStreamAsync(string objectKey, CancellationToken cancellationToken = default)
+    {
+        var safeKey = NormalizeKey(objectKey);
         if (UseMinio)
         {
-            await EnsureBucketAsync(cancellationToken);
             var endpoint = new Uri(_settings.Endpoint.TrimEnd('/') + "/");
             var path = $"/{_settings.BucketName}/{EncodeKey(safeKey)}";
             var now = clock.UtcNow.UtcDateTime;
             var amzDate = now.ToString("yyyyMMddTHHmmssZ", CultureInfo.InvariantCulture);
             var dateStamp = now.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+            var emptyHash = Convert.ToHexString(SHA256.HashData([])).ToLowerInvariant();
 
-            using var req = new HttpRequestMessage(HttpMethod.Put, new Uri(endpoint, path.TrimStart('/')));
-            req.Content = new ByteArrayContent(bytes);
-            req.Content.Headers.ContentType = new MediaTypeHeaderValue(string.IsNullOrWhiteSpace(contentType) ? "application/octet-stream" : contentType);
-            SignRequest(req, "PUT", path, "", endpoint.Authority, sha256, amzDate, dateStamp);
+            using var req = new HttpRequestMessage(HttpMethod.Get, new Uri(endpoint, path.TrimStart('/')));
+            SignRequest(req, "GET", path, "", endpoint.Authority, emptyHash, amzDate, dateStamp);
 
-            using var res = await httpClient.SendAsync(req, cancellationToken);
-            res.EnsureSuccessStatusCode();
+            var res = await httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            if (res.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                res.Dispose();
+                return null;
+            }
+            if (!res.IsSuccessStatusCode)
+            {
+                res.Dispose();
+                res.EnsureSuccessStatusCode();
+            }
+            var innerStream = await res.Content.ReadAsStreamAsync(cancellationToken);
+            return new ResponseOwningStream(innerStream, res);
         }
-        else
+
+        var localPath = ResolveLocalPath(safeKey);
+        return File.Exists(localPath)
+            ? new FileStream(localPath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true)
+            : null;
+    }
+
+    private static async Task<string> ComputeStreamSha256Async(Stream stream, CancellationToken cancellationToken)
+    {
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = new byte[81920];
+        int read;
+        while ((read = await stream.ReadAsync(buffer, cancellationToken)) > 0)
         {
-            var localPath = ResolveLocalPath(safeKey);
-            Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
-            await File.WriteAllBytesAsync(localPath, bytes, cancellationToken);
+            hasher.AppendData(buffer, 0, read);
         }
+        return Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
+    }
 
-        return new StoredObjectResult(safeKey, sha256, bytes.LongLength);
+    private sealed class ResponseOwningStream(Stream inner, HttpResponseMessage response) : Stream
+    {
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => inner.CanSeek;
+        public override bool CanWrite => false;
+        public override long Length => inner.Length;
+        public override long Position { get => inner.Position; set => inner.Position = value; }
+        public override void Flush() => inner.Flush();
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => inner.ReadAsync(buffer, offset, count, cancellationToken);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            => inner.ReadAsync(buffer, cancellationToken);
+        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                inner.Dispose();
+                response.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+        public override async ValueTask DisposeAsync()
+        {
+            await inner.DisposeAsync();
+            response.Dispose();
+            await base.DisposeAsync();
+        }
     }
 
     public async Task<byte[]?> GetObjectBytesAsync(string objectKey, CancellationToken cancellationToken = default)

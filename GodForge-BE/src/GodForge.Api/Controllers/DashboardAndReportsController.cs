@@ -65,7 +65,7 @@ public sealed class DashboardAndReportsController(
         if (!await authorization.HasPermissionAsync(ActorId, projectId, Permissions.AnalysisRead, ct))
             return NotFound();
         var export = await collabStore.GetReportExportByIdAsync(projectId, reportId, ct);
-        if (export is null)
+        if (export is null || string.Equals(export.Type, "ai_context_export", StringComparison.Ordinal))
             return NotFound();
         if (export.Status != Domain.Enums.ProcessingStatus.Ready || string.IsNullOrWhiteSpace(export.FilePath))
             return Conflict(new { error = new { code = "REPORT_NOT_READY", message = $"Report export is currently {export.Status}.", correlationId = CorrelationId } });
@@ -92,7 +92,7 @@ public sealed class DashboardAndReportsController(
         if (!await authorization.HasPermissionAsync(ActorId, projectId, Permissions.AnalysisRead, ct))
             return NotFound();
         var export = await collabStore.GetReportExportByIdAsync(projectId, reportId, ct);
-        if (export is null)
+        if (export is null || string.Equals(export.Type, "ai_context_export", StringComparison.Ordinal))
             return NotFound();
         if (export.Status != Domain.Enums.ProcessingStatus.Ready || string.IsNullOrWhiteSpace(export.FilePath))
             return Conflict(new { error = new { code = "REPORT_NOT_READY", message = "Report export is not ready for download.", correlationId = CorrelationId } });

@@ -2,6 +2,7 @@ using GodForge.Application.Common.Interfaces;
 using GodForge.Application.Common.Interfaces.Repositories;
 using GodForge.Application.Common.Models;
 using GodForge.Application.Common.Security;
+using GodForge.Application.Features.Delivery;
 using GodForge.Application.Features.Organizations.DTOs;
 using GodForge.Domain.Entities.Core;
 using GodForge.Domain.Enums;
@@ -13,6 +14,8 @@ public sealed class RemoveOrganizationMemberCommandHandler : OrganizationCommand
 {
     private readonly IAuditWriter _auditWriter;
     private readonly IClock _clock;
+    private readonly IDeliveryPlatformService? _delivery;
+    private readonly IWorkspaceRealtimePublisher? _realtime;
 
     public RemoveOrganizationMemberCommandHandler(
         IOrganizationRepository organizations,
@@ -20,10 +23,14 @@ public sealed class RemoveOrganizationMemberCommandHandler : OrganizationCommand
         IProjectMemberRepository projectMembers,
         IUnitOfWork unitOfWork,
         IAuditWriter auditWriter,
-        IClock clock) : base(organizations, members, projectMembers, unitOfWork)
+        IClock clock,
+        IDeliveryPlatformService? delivery = null,
+        IWorkspaceRealtimePublisher? realtime = null) : base(organizations, members, projectMembers, unitOfWork)
     {
         _auditWriter = auditWriter;
         _clock = clock;
+        _delivery = delivery;
+        _realtime = realtime;
     }
 
     public async Task<Result> Handle(RemoveOrganizationMemberCommand request, CancellationToken cancellationToken)
@@ -76,7 +83,15 @@ public sealed class RemoveOrganizationMemberCommandHandler : OrganizationCommand
 
             var now = _clock.UtcNow;
             target.Change(target.Role, MembershipStatus.Removed, request.ActorId, target.Version, now);
-            await _projectMembers.RemoveAllForOrganizationUserAsync(request.OrganizationId, request.UserId, now, cancellationToken);
+            var affectedProjects = await _projectMembers.RemoveAllForOrganizationUserAsync(request.OrganizationId, request.UserId, now, cancellationToken);
+            if (_delivery is not null)
+            {
+                foreach (var affectedProjectId in affectedProjects)
+                {
+                    await _delivery.HandleMemberAccessRevokedAsync(
+                        affectedProjectId, request.UserId, "Organization membership removed", cancellationToken);
+                }
+            }
 
             await _auditWriter.WriteAuditAsync(
                 request.ActorId, null, "organization.member_removed", "organization-member", target.Id, "succeeded",
@@ -87,6 +102,24 @@ public sealed class RemoveOrganizationMemberCommandHandler : OrganizationCommand
                 return await RollbackAsync(save, cancellationToken);
 
             await _unitOfWork.CommitTransactionAsync(cancellationToken);
+            if (_realtime is not null)
+            {
+                try
+                {
+                    await _realtime.PublishControlEventAsync(
+                        new WorkspaceRealtimeControlEvent(
+                            WorkspaceAccessRevocationScope.OrganizationMembership,
+                            UserId: request.UserId,
+                            OrganizationId: request.OrganizationId,
+                            ProjectIds: affectedProjects,
+                            Reason: "organization.member_removed"),
+                        cancellationToken);
+                }
+                catch
+                {
+                    // Best-effort push; delivery-time revalidation remains authoritative.
+                }
+            }
             return Result.Success();
         }
         catch

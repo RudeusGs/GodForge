@@ -1,4 +1,5 @@
 using GodForge.Application.Common.Models;
+using GodForge.Application.Features.Delivery;
 using GodForge.Application.Features.Intelligence.DTOs;
 using GodForge.Application.Features.Jobs.DTOs;
 using GodForge.Domain.Entities.Collab;
@@ -99,7 +100,8 @@ public sealed record ProjectDashboardDto(
     IReadOnlyList<HealthTrendPointDto> HealthTrend,
     IReadOnlyList<JobDto> RecentJobs,
     IReadOnlyList<DashboardActivityItemDto> RecentActivities,
-    DateTimeOffset GeneratedAt);
+    DateTimeOffset GeneratedAt,
+    OwnerDeliveryDashboardSummaryDto? DeliverySummary = null);
 
 public sealed record DashboardActivityItemDto(
     Guid Id,
@@ -139,6 +141,7 @@ public interface ICollaborationStore
     Task AddNotificationAsync(Notification notification, CancellationToken ct = default);
     Task<ProjectDashboardDto?> GetProjectDashboardAsync(Guid projectId, DateTimeOffset now, CancellationToken ct = default);
     Task<PagedResult<ReportExportDto>> GetReportExportsAsync(Guid projectId, int page, int pageSize, CancellationToken ct = default);
+    Task<PagedResult<ReportExport>> GetReportExportsByTypeAsync(Guid projectId, string type, int page, int pageSize, CancellationToken ct = default);
     Task<ReportExport?> GetReportExportByIdAsync(Guid projectId, Guid reportId, CancellationToken ct = default);
     Task<ReportExport?> GetReportExportByJobIdAsync(Guid jobId, CancellationToken ct = default);
     Task AddPendingReportExportAsync(ReportExport export, CancellationToken ct = default);

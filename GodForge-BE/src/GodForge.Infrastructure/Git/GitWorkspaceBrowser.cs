@@ -23,7 +23,7 @@ public sealed partial class GitWorkspaceService
         await RunGitAsync(BuildNetworkArguments(remote, "-C", directory, "fetch", "--prune", "--no-tags", "--depth=500",
             "--no-write-fetch-head", "--", remoteUrl, "+refs/heads/*:refs/heads/*"), token, directory);
         var effectiveBranch = await ResolveExternalBranchAsync(directory, remote, remoteUrl, defaultBranch, token);
-        await EnsureRemoteTreeFileCountAsync(directory, $"refs/heads/{effectiveBranch}", token);
+        await EnsureRemoteTreeLimitsAsync(directory, $"refs/heads/{effectiveBranch}", checkBlobSizes: true, token);
         var sha = (await ReadLocalAsync(directory, new[] { "rev-parse", $"refs/heads/{effectiveBranch}" }, token)).Trim();
         if (!RepositoryInput.ValidSha(sha)) throw new HostedGitException("REPOSITORY_REF_INVALID");
         try
@@ -157,6 +157,52 @@ public sealed partial class GitWorkspaceService
         if (bytes.Any(b => b == 0 || b < 9 || b is > 13 and < 32)) throw new HostedGitException("REPOSITORY_BINARY_FILE");
         try { return new(sha, path, new UTF8Encoding(false, true).GetString(bytes), bytes.Length); }
         catch (DecoderFallbackException) { throw new HostedGitException("REPOSITORY_BINARY_FILE"); }
+    }
+
+    public async Task<RepositoryRawBlobDto> RawBlobAsync(Guid repositoryId, string sha, string path, int maxBytes, CancellationToken token)
+    {
+        ValidateBrowseInput(sha, path, false);
+        var cap = Math.Clamp(maxBytes, 1024, 25 * 1024 * 1024);
+        await using var lease = await _repositoryLockProvider.AcquireAsync(repositoryId, TimeSpan.FromSeconds(10), token);
+        var directory = BrowseDirectory(repositoryId);
+        await RequireCommitAsync(directory, sha, token);
+        var entry = ParseTree(await ReadLocalAsync(directory, new[] { "ls-tree", "-z", "-l", sha, "--", path }, token), "").SingleOrDefault(e => e.Path == path);
+        if (entry is null || entry.Type != "blob") throw new HostedGitException("REPOSITORY_PATH_INVALID");
+        if (entry.Size > cap) throw new HostedGitException("REPOSITORY_BLOB_TOO_LARGE");
+        var bytes = await ReadLocalBytesAsync(directory, new[] { "cat-file", "blob", entry.Sha }, cap + 1, token);
+        if (bytes.Length > cap) throw new HostedGitException("REPOSITORY_BLOB_TOO_LARGE");
+        return new RepositoryRawBlobDto(sha, path, entry.Sha, bytes.Length, bytes);
+    }
+
+    public async Task<string> RawDiffAsync(Guid repositoryId, string baseSha, string headSha, CancellationToken token)
+    {
+        if (!RepositoryInput.ValidSha(baseSha) || !RepositoryInput.ValidSha(headSha))
+            throw new HostedGitException("REPOSITORY_REF_INVALID");
+
+        await using var lease = await _repositoryLockProvider.AcquireAsync(repositoryId, TimeSpan.FromSeconds(10), token);
+        var directory = BrowseDirectory(repositoryId);
+        await RequireCommitAsync(directory, baseSha, token);
+        await RequireCommitAsync(directory, headSha, token);
+        var bytes = await ReadLocalBytesAsync(directory, new[] { "diff", "-M", "--unified=3", baseSha, headSha }, 2 * 1024 * 1024, token);
+        return new UTF8Encoding(false, false).GetString(bytes);
+    }
+
+    public async Task<(int Ahead, int Behind)?> AheadBehindAsync(Guid repositoryId, string baseBranch, string headBranch, CancellationToken token)
+    {
+        if (!RepositoryInput.ValidBranch(baseBranch) || !RepositoryInput.ValidBranch(headBranch))
+            return null;
+
+        try
+        {
+            await using var lease = await _repositoryLockProvider.AcquireAsync(repositoryId, TimeSpan.FromSeconds(10), token);
+            var directory = BrowseDirectory(repositoryId);
+            var raw = (await ReadLocalAsync(directory, new[] { "rev-list", "--left-right", "--count", $"refs/heads/{baseBranch}...refs/heads/{headBranch}" }, token)).Trim();
+            var parts = raw.Split(new[] { '\t', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 2 && int.TryParse(parts[0], out var behind) && int.TryParse(parts[1], out var ahead))
+                return (ahead, behind);
+        }
+        catch (HostedGitException) { }
+        return null;
     }
 
     private string BrowseDirectory(Guid id, bool require = true)

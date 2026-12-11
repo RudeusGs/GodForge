@@ -65,6 +65,27 @@ export function useProjectPermissions(options: {
     const canTransferProjectOwnership = computed(() => can.value(projectPermissions.projectMembersTransferOwnership));
     const canReadProjectAudit = computed(() => can.value(projectPermissions.projectAuditRead));
     const canReadProtectedAssets = computed(() => can.value(projectPermissions.assetsReadProtected));
+    const canCreateWorkItems = computed(() => can.value(projectPermissions.workItemsCreate));
+    const canUpdateWorkItems = computed(() => can.value(projectPermissions.workItemsUpdate));
+    const canAssignWorkItems = computed(() => can.value(projectPermissions.workItemsAssign));
+    const canSelectReviewer = computed(() => can.value(projectPermissions.workItemsSelectReviewer));
+    const canSelectAcceptanceOwner = computed(() => can.value(projectPermissions.workItemsSelectAcceptanceOwner));
+    const canManageEstimates = computed(() => can.value(projectPermissions.workItemsManageEstimates));
+    const canManagePlanScope = computed(() => can.value(projectPermissions.workItemsManagePlanScope));
+    const canManageGovernance = computed(() => can.value(projectPermissions.workItemsManageGovernance));
+    const canCancelWorkItems = computed(() => can.value(projectPermissions.workItemsCancel));
+    const canTransitionWorkItems = computed(() => can.value(projectPermissions.workItemsTransition));
+    const canAcceptWorkItems = computed(() => can.value(projectPermissions.workItemsAccept));
+    const canManagePlans = computed(() => can.value(projectPermissions.plansManage));
+    const canManageMilestones = computed(() => can.value(projectPermissions.milestonesManage));
+    const canReadWorkload = computed(() => canRead.value(projectPermissions.workloadRead));
+    const canCreateDiscussions = computed(() => can.value(projectPermissions.discussionsCreate));
+    const canModerateDiscussions = computed(() => can.value(projectPermissions.discussionsModerate));
+    const canCreateReviews = computed(() => can.value(projectPermissions.reviewsCreate));
+    const canApproveReviews = computed(() => can.value(projectPermissions.reviewsApprove));
+    const canCreatePullRequests = computed(() => can.value(projectPermissions.pullRequestsCreate));
+    const canMergePullRequests = computed(() => can.value(projectPermissions.pullRequestsMerge));
+    const canCreateBranches = computed(() => can.value(projectPermissions.branchesCreate));
 
     return {
         granted,
@@ -90,6 +111,27 @@ export function useProjectPermissions(options: {
         canTransferProjectOwnership,
         canReadProjectAudit,
         canReadProtectedAssets,
+        canCreateWorkItems,
+        canUpdateWorkItems,
+        canAssignWorkItems,
+        canSelectReviewer,
+        canSelectAcceptanceOwner,
+        canManageEstimates,
+        canManagePlanScope,
+        canManageGovernance,
+        canCancelWorkItems,
+        canTransitionWorkItems,
+        canAcceptWorkItems,
+        canManagePlans,
+        canManageMilestones,
+        canReadWorkload,
+        canCreateDiscussions,
+        canModerateDiscussions,
+        canCreateReviews,
+        canApproveReviews,
+        canCreatePullRequests,
+        canMergePullRequests,
+        canCreateBranches,
     };
 }
 

@@ -54,4 +54,17 @@ describe('GraphRelationEdge — localized relation label', () => {
         expect(wrapper.text().trim().length).toBeGreaterThan(0);
         wrapper.unmount();
     });
+
+    it('hides edge labels by default when showLabel is false and reveals them on selection', () => {
+        setAppLocale('en-US');
+        const hidden = mountEdge({ relation: 'attaches', showLabel: false, zoomTier: 'normal', selected: false });
+        expect(hidden.find('[data-edge-label="full"]').exists()).toBe(false);
+        hidden.unmount();
+
+        const selected = mountEdge({ relation: 'attaches', showLabel: false, zoomTier: 'low', selected: true, totalCount: 3 });
+        expect(selected.find('[data-edge-label="full"]').exists()).toBe(true);
+        expect(selected.text()).toContain('Attaches');
+        expect(selected.text()).toContain('3');
+        selected.unmount();
+    });
 });

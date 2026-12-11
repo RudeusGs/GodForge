@@ -1,6 +1,8 @@
 using GodForge.Application.Common.Interfaces;
 using GodForge.Application.Common.Models;
+using GodForge.Application.Features.Delivery.Services;
 using GodForge.Application.Features.Profiles;
+using GodForge.Domain.Entities.Delivery;
 using GodForge.Domain.Entities.Identity;
 using GodForge.Domain.Entities.Repo;
 using GodForge.Domain.Enums;
@@ -43,19 +45,82 @@ public sealed class HostedWebhookStore(GodForgeDbContext context) : IHostedWebho
 
     public async Task SaveRevisionAsync(Guid repositoryId, string branch, RepositoryCommitDto commit, DateTimeOffset now, CancellationToken cancellationToken)
     {
+        var normalizedBranch = NormalizeBranchName(branch);
         var repository = await context.GitRepositories.SingleAsync(r => r.Id == repositoryId, cancellationToken);
-        var isDefault = string.Equals(branch, repository.DefaultBranch, StringComparison.Ordinal);
+        var isDefault = string.Equals(normalizedBranch, repository.DefaultBranch, StringComparison.Ordinal);
 
         await SaveHistoricalCommitsAsync(repositoryId, repository.ProjectId, [commit], isDefault, now, cancellationToken);
 
-        var reference = await context.GitRefs.SingleOrDefaultAsync(r => r.RepositoryId == repositoryId && r.Type == "branch" && r.Name == branch, cancellationToken);
+        var reference = await context.GitRefs.SingleOrDefaultAsync(r => r.RepositoryId == repositoryId && r.Type == "branch" && r.Name == normalizedBranch, cancellationToken);
         if (reference is null)
-            context.GitRefs.Add(GitRef.Create(repositoryId, "branch", branch, commit.Sha, isDefault, now));
+            context.GitRefs.Add(GitRef.Create(repositoryId, "branch", normalizedBranch, commit.Sha, isDefault, now));
         else
             reference.UpdateCommit(commit.Sha, now);
 
+        // Auto-link branch name (including externally created branches like feature/GF-012-combat-system) to matching project work items.
+        await AutoLinkBranchNameAsync(repository.ProjectId, repositoryId, normalizedBranch, commit.Sha, now, cancellationToken);
+
         if (isDefault)
             repository.MarkSynchronized(commit.Sha, repository.RepoSizeBytes, now);
+    }
+
+    private static string NormalizeBranchName(string branch)
+    {
+        var trimmed = (branch ?? string.Empty).Trim();
+        return trimmed.StartsWith("refs/heads/", StringComparison.Ordinal) ? trimmed[11..] : trimmed;
+    }
+
+    private async Task AutoLinkBranchNameAsync(Guid projectId, Guid repositoryId, string branchName, string commitSha, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(branchName)) return;
+        var keyPrefix = await ResolveProjectKeyPrefixAsync(projectId, cancellationToken);
+        var matches = GitWorkItemKeyParser.ExtractForPrefix(branchName, keyPrefix);
+        if (matches.Count == 0) return;
+
+        var keys = matches.Select(m => m.Key).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var items = await context.WorkItems.AsNoTracking()
+            .Where(w => w.ProjectId == projectId && keys.Contains(w.Key))
+            .ToDictionaryAsync(w => w.Key, w => w.Id, StringComparer.OrdinalIgnoreCase, cancellationToken);
+        if (items.Count == 0) return;
+
+        var existingBranchLinks = (await context.WorkItemGitLinks.AsNoTracking()
+            .Where(l => l.ProjectId == projectId && l.RepositoryId == repositoryId &&
+                        l.TargetType == WorkItemGitLinkTargetType.Branch && l.BranchName == branchName)
+            .Select(l => l.WorkItemId)
+            .ToListAsync(cancellationToken)).ToHashSet();
+
+        foreach (var tracked in context.ChangeTracker.Entries<WorkItemGitLink>().Where(e => e.State == EntityState.Added))
+        {
+            if (tracked.Entity.RepositoryId == repositoryId && tracked.Entity.TargetType == WorkItemGitLinkTargetType.Branch &&
+                string.Equals(tracked.Entity.BranchName, branchName, StringComparison.Ordinal))
+                existingBranchLinks.Add(tracked.Entity.WorkItemId);
+        }
+
+        var normalizedSha = commitSha.Trim().ToLowerInvariant();
+        foreach (var m in matches)
+        {
+            if (!items.TryGetValue(m.Key, out var workItemId)) continue;
+            if (!existingBranchLinks.Add(workItemId)) continue;
+            context.WorkItemGitLinks.Add(WorkItemGitLink.Create(
+                projectId, workItemId, repositoryId, WorkItemGitLinkTargetType.Branch,
+                branchName.Trim(), normalizedSha, null, WorkItemGitLinkMethod.BranchName,
+                m.MatchedExcerpt, null, now));
+        }
+    }
+
+    private async Task<string> ResolveProjectKeyPrefixAsync(Guid projectId, CancellationToken cancellationToken)
+    {
+        var policyPrefix = await context.ProjectDeliveryPolicies.AsNoTracking()
+            .Where(p => p.ProjectId == projectId)
+            .Select(p => p.WorkItemKeyPrefix)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (!string.IsNullOrWhiteSpace(policyPrefix)) return policyPrefix;
+
+        var seqPrefix = await context.ProjectWorkItemSequences.AsNoTracking()
+            .Where(s => s.ProjectId == projectId)
+            .Select(s => s.Prefix)
+            .FirstOrDefaultAsync(cancellationToken);
+        return string.IsNullOrWhiteSpace(seqPrefix) ? "GF" : seqPrefix;
     }
 
     public async Task<HistoricalCommitSaveResult> SaveHistoricalCommitsAsync(
@@ -212,6 +277,56 @@ public sealed class HostedWebhookStore(GodForgeDbContext context) : IHostedWebho
             }
         }
 
+        // Auto-link commits whose messages mention validated project-local work item keys (Section 6).
+        // Closing keywords are recorded as informational provenance only; never auto-close work items.
+        var keyPrefix = await ResolveProjectKeyPrefixAsync(projectId, cancellationToken);
+        var extractedPerCommit = deduped
+            .Select(c => new { Sha = c.Sha.Trim().ToLowerInvariant(), Matches = GitWorkItemKeyParser.ExtractForPrefix(c.Message, keyPrefix) })
+            .Where(x => x.Matches.Count > 0)
+            .ToList();
+
+        if (extractedPerCommit.Count > 0)
+        {
+            var referencedKeys = extractedPerCommit.SelectMany(x => x.Matches.Select(m => m.Key)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var projectItems = await context.WorkItems.AsNoTracking()
+                .Where(w => w.ProjectId == projectId && referencedKeys.Contains(w.Key))
+                .ToDictionaryAsync(w => w.Key, w => w.Id, StringComparer.OrdinalIgnoreCase, cancellationToken);
+
+            if (projectItems.Count > 0)
+            {
+                var commitShas = extractedPerCommit.Select(x => x.Sha).Distinct().ToList();
+                var existingLinks = (await context.WorkItemGitLinks.AsNoTracking()
+                    .Where(l => l.ProjectId == projectId && l.RepositoryId == repositoryId &&
+                                l.TargetType == WorkItemGitLinkTargetType.Commit &&
+                                l.CommitSha != null && commitShas.Contains(l.CommitSha))
+                    .Select(l => new { l.WorkItemId, CommitSha = l.CommitSha! })
+                    .ToListAsync(cancellationToken))
+                    .Select(x => (x.WorkItemId, x.CommitSha))
+                    .ToHashSet();
+
+                foreach (var tracked in context.ChangeTracker.Entries<WorkItemGitLink>().Where(e => e.State == EntityState.Added))
+                {
+                    if (tracked.Entity.RepositoryId == repositoryId && tracked.Entity.TargetType == WorkItemGitLinkTargetType.Commit && tracked.Entity.CommitSha is not null)
+                        existingLinks.Add((tracked.Entity.WorkItemId, tracked.Entity.CommitSha));
+                }
+
+                foreach (var entry in extractedPerCommit)
+                {
+                    foreach (var m in entry.Matches)
+                    {
+                        if (!projectItems.TryGetValue(m.Key, out var workItemId)) continue;
+                        if (!existingLinks.Add((workItemId, entry.Sha))) continue;
+                        var prov = m.HasClosingKeyword
+                            ? $"{m.MatchedExcerpt} (closing keyword noted; requires normal review/acceptance)"
+                            : m.MatchedExcerpt;
+                        context.WorkItemGitLinks.Add(WorkItemGitLink.Create(
+                            projectId, workItemId, repositoryId, WorkItemGitLinkTargetType.Commit,
+                            null, entry.Sha, null, WorkItemGitLinkMethod.CommitMessage, prov, null, now));
+                    }
+                }
+            }
+        }
+
         return new HistoricalCommitSaveResult(newCommitsCount, newContributionsCount, newCommitsCount == 0);
     }
 
@@ -225,11 +340,16 @@ public sealed class HostedWebhookStore(GodForgeDbContext context) : IHostedWebho
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
+        var normalizedBranch = NormalizeBranchName(branch);
         var result = await SaveHistoricalCommitsAsync(repositoryId, projectId, commits, isDefaultBranch, now, cancellationToken);
+        if (commits.Count > 0)
+        {
+            await AutoLinkBranchNameAsync(projectId, repositoryId, normalizedBranch, commits[0].Sha, now, cancellationToken);
+        }
         var repository = await context.GitRepositories.SingleOrDefaultAsync(r => r.Id == repositoryId, cancellationToken);
         if (repository is not null)
         {
-            repository.AdvanceHistoryCheckpoint(branch, completedPage + 1, result.NewlyPersistedCommits, now);
+            repository.AdvanceHistoryCheckpoint(normalizedBranch, completedPage + 1, result.NewlyPersistedCommits, now);
         }
         await context.SaveChangesAsync(cancellationToken);
         return result;

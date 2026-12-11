@@ -1,8 +1,13 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, shallowRef, watch, type Ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useRoute } from 'vue-router';
-import { codeIntelligenceApi, type FeatureGraph } from '@/api/codeIntelligence.api';
+import { useRoute, useRouter } from 'vue-router';
+import {
+    codeIntelligenceApi,
+    type AiContextExportScope,
+    type ArchitectureSummary,
+    type FeatureGraph,
+} from '@/api/codeIntelligence.api';
 import { normalizeRepoPath } from '@/utils/codeTokenizer';
 import { CODE_SYMBOL_KINDS } from '@/api/codeIntelligence.api';
 import { VueFlow, useVueFlow, MarkerType, type Edge, type Node } from '@vue-flow/core';
@@ -46,13 +51,21 @@ import CallHierarchyPanel from '@/components/code-intelligence/CallHierarchyPane
 import VariableUsagePanel from '@/components/code-intelligence/VariableUsagePanel.vue';
 import SignalExplorerPanel from '@/components/code-intelligence/SignalExplorerPanel.vue';
 import FeatureDependencyMap from '@/components/code-intelligence/FeatureDependencyMap.vue';
+import ArchitectureSummaryHome from '@/components/code-intelligence/ArchitectureSummaryHome.vue';
+import DependencyMatrixView from '@/components/code-intelligence/DependencyMatrixView.vue';
+import DependencyPathFinder from '@/components/code-intelligence/DependencyPathFinder.vue';
+import ArchitectureHotspotsPanel from '@/components/code-intelligence/ArchitectureHotspotsPanel.vue';
+import AiContextExportDialog from '@/components/code-intelligence/AiContextExportDialog.vue';
+import AssetPreview from '@/components/media/AssetPreview.vue';
+import { isPreviewableMediaPath } from '@/api/media.api';
 
 const { t, locale } = useI18n();
 const route = useRoute();
+const router = useRouter();
 const vi = computed(() => locale.value.startsWith('vi'));
 const tr = (en: string, vn: string) => vi.value ? vn : en;
 const focusMode = inject<Ref<boolean>>('studioFocusMode', ref(false));
-const { org, project, revisions, selectedCommit, loading, error, loadContext, realtimeVersion } = useProjectIntelligenceContext();
+const { org, project, revisions, selectedCommit, loading, error, loadContext, realtimeVersion, canExport } = useProjectIntelligenceContext();
 
 const {
     fitView,
@@ -62,16 +75,76 @@ const {
     viewport,
 } = useVueFlow({ id: 'godforge-code-intelligence-canvas' });
 
-/**
- * The primary exploration modes of the studio.
- *
- * The studio deliberately exposes only a small number of primary modes. The
- * deeper capabilities — call hierarchy, variable usage, signal explorer —
- * are reached through contextual actions on the thing they describe.
- */
-type StudioMode = 'architecture' | 'symbols' | 'signals';
+type StudioMode = 'overview' | 'architecture' | 'matrix' | 'paths' | 'hotspots' | 'symbols' | 'signals';
+const STUDIO_MODES: StudioMode[] = ['overview', 'architecture', 'matrix', 'paths', 'hotspots', 'symbols', 'signals'];
 
-const studioMode = ref<StudioMode>('architecture');
+const studioMode = ref<StudioMode>('overview');
+
+// Deterministic revision-bound architecture summary (Code Intelligence Home)
+const summary = ref<ArchitectureSummary | null>(null);
+const summaryLoading = ref(false);
+const summaryError = ref(false);
+let summaryGen = 0;
+
+// Exploration history (back / forward)
+interface ExplorationEntry {
+    mode: StudioMode;
+    moduleKey: string | null;
+    featureOpen: boolean;
+}
+const historyStack = ref<ExplorationEntry[]>([{ mode: 'overview', moduleKey: null, featureOpen: false }]);
+const historyIndex = ref(0);
+let restoringHistory = false;
+
+const canGoBack = computed(() => historyIndex.value > 0);
+const canGoForward = computed(() => historyIndex.value < historyStack.value.length - 1);
+
+function pushHistory(entry: ExplorationEntry) {
+    if (restoringHistory) return;
+    const current = historyStack.value[historyIndex.value];
+    if (current && current.mode === entry.mode && current.moduleKey === entry.moduleKey && current.featureOpen === entry.featureOpen) return;
+    historyStack.value = [...historyStack.value.slice(0, historyIndex.value + 1), entry].slice(-30);
+    historyIndex.value = historyStack.value.length - 1;
+}
+
+// AI Context Export dialog state
+const exportDialogOpen = ref(false);
+const exportInitialScope = ref<AiContextExportScope>('full_project');
+const exportInitialModuleKeys = ref<string[]>([]);
+const exportInitialFilePaths = ref<string[]>([]);
+const exportInitialSymbolIds = ref<string[]>([]);
+
+function openExportDialog(
+    initialScope: AiContextExportScope = 'full_project',
+    opts: { moduleKeys?: string[]; filePaths?: string[]; symbolIds?: string[] } = {},
+) {
+    exportInitialScope.value = initialScope;
+    exportInitialModuleKeys.value = opts.moduleKeys ?? [];
+    exportInitialFilePaths.value = opts.filePaths ?? [];
+    exportInitialSymbolIds.value = opts.symbolIds ?? [];
+    exportDialogOpen.value = true;
+}
+
+const availableModuleKeys = computed(() => codeIntel.modules.value.map(m => m.moduleKey));
+
+async function loadSummary() {
+    if (!projectId.value) return;
+    const gen = ++summaryGen;
+    summaryLoading.value = true;
+    summaryError.value = false;
+    try {
+        const res = await codeIntelligenceApi.getArchitectureSummary(projectId.value, selectedCommit.value || undefined);
+        if (gen !== summaryGen) return;
+        summary.value = res.data;
+    } catch {
+        if (gen === summaryGen) {
+            summary.value = null;
+            summaryError.value = true;
+        }
+    } finally {
+        if (gen === summaryGen) summaryLoading.value = false;
+    }
+}
 
 const layoutMode = ref<ArchitectureLayoutMode>('LR');
 const selectedModuleKey = ref<string | null>(null);
@@ -91,8 +164,10 @@ const featureError = ref(false);
 const comparisonOpen = ref(false);
 const detailReturn = ref<{mode: StudioMode; feature: boolean} | null>(null);
 const comparisonTarget = ref<RevisionSource | null>(null);
+const comparisonTargetMediaPath = ref<string | null>(null);
 const comparisonDeclaration = ref<CodeSymbol | null>(null);
 const comparisonLoading = ref(false);
+const sourceMediaPath = ref<string | null>(null);
 let selectionGen = 0;
 let featureGen = 0;
 const featureFiles = computed(() => {
@@ -279,17 +354,27 @@ function resetSelection() {
     codeIntel.clearDetails();
     comparisonOpen.value = false;
     comparisonTarget.value = null;
+    comparisonTargetMediaPath.value = null;
     comparisonDeclaration.value = null;
     comparisonLoading.value = false;
     selectedSymbol.value = null;
     activeReference.value = null;
     activeReferenceId.value = null;
     sourcePanel.value = { source: null, loading: false, error: null };
+    sourceMediaPath.value = null;
     evidenceFocus.value = null;
     referencePage.value = 1;
 }
 
 async function loadSourcePanel(path: string, line: number | null, gen: number) {
+    const clean = normalizeRepoPath(path);
+    if (isPreviewableMediaPath(clean)) {
+        sourceMediaPath.value = clean;
+        sourcePanel.value = { source: null, loading: false, error: null };
+        evidenceFocus.value = null;
+        return;
+    }
+    sourceMediaPath.value = null;
     sourcePanel.value = { source: null, loading: true, error: null };
     evidenceFocus.value = line;
     const source = await codeIntel.loadSource(path);
@@ -319,6 +404,7 @@ async function openReference(reference: CodeReference) {
     activeReferenceId.value = reference.referenceId;
     comparisonOpen.value = true;
     comparisonTarget.value = null;
+    comparisonTargetMediaPath.value = null;
     comparisonDeclaration.value = null;
     comparisonLoading.value = true;
     const sourcePromise = loadSourcePanel(reference.sourceFilePath, reference.range.startLine, gen);
@@ -328,9 +414,14 @@ async function openReference(reference: CodeReference) {
         const declaration = definition?.symbol && definition.symbol.symbolId === reference.targetSymbolId ? definition.symbol : null;
         comparisonDeclaration.value = declaration;
         const targetPath = declaration?.filePath ?? reference.targetFilePath;
-        const target = targetPath ? await codeIntel.loadSource(targetPath) : null;
-        if (gen !== selectionGen) return;
-        comparisonTarget.value = target;
+        if (targetPath && isPreviewableMediaPath(targetPath)) {
+            comparisonTargetMediaPath.value = normalizeRepoPath(targetPath);
+            comparisonTarget.value = null;
+        } else {
+            const target = targetPath ? await codeIntel.loadSource(targetPath) : null;
+            if (gen !== selectionGen) return;
+            comparisonTarget.value = target;
+        }
     } finally {
         if (gen === selectionGen) comparisonLoading.value = false;
     }
@@ -386,10 +477,17 @@ async function openFileRelationship(source: string, target: string, kind?: strin
     comparisonOpen.value = true;
     comparisonDeclaration.value = null;
     comparisonTarget.value = null;
+    comparisonTargetMediaPath.value = null;
     comparisonLoading.value = true;
-    await Promise.all([loadSourcePanel(source, null, gen), codeIntel.loadSource(target).then(value => {
-        if (gen === selectionGen) comparisonTarget.value = value;
-    })]);
+    const cleanTarget = normalizeRepoPath(target);
+    if (isPreviewableMediaPath(cleanTarget)) {
+        comparisonTargetMediaPath.value = cleanTarget;
+        await loadSourcePanel(source, null, gen);
+    } else {
+        await Promise.all([loadSourcePanel(source, null, gen), codeIntel.loadSource(target).then(value => {
+            if (gen === selectionGen) comparisonTarget.value = value;
+        })]);
+    }
     if (gen === selectionGen) comparisonLoading.value = false;
 }
 
@@ -465,12 +563,71 @@ async function changeReferencePage(page: number) {
 async function switchMode(mode: StudioMode) {
     comparisonOpen.value = false;
     studioMode.value = mode;
+    if (mode !== 'architecture') {
+        featureOpen.value = false;
+    }
+    pushHistory({ mode, moduleKey: selectedModuleKey.value, featureOpen: featureOpen.value });
+    if (mode === 'overview' && !summary.value && !summaryLoading.value) {
+        await loadSummary();
+    }
     if (mode === 'symbols' && !codeIntel.symbolResults.value.length) {
         await codeIntel.searchSymbols(1);
     }
     if (mode === 'signals' && !codeIntel.signals.value.length) {
         await codeIntel.loadSignals(signalSearch.value);
     }
+}
+
+async function restoreHistoryEntry(entry: ExplorationEntry) {
+    restoringHistory = true;
+    try {
+        comparisonOpen.value = false;
+        studioMode.value = entry.mode;
+        if (entry.mode === 'architecture' && entry.featureOpen && entry.moduleKey) {
+            await selectModule(entry.moduleKey);
+        } else {
+            featureOpen.value = false;
+            selectedModuleKey.value = entry.moduleKey;
+        }
+    } finally {
+        restoringHistory = false;
+    }
+}
+
+function goBack() {
+    if (!canGoBack.value) return;
+    historyIndex.value--;
+    void restoreHistoryEntry(historyStack.value[historyIndex.value]!);
+}
+
+function goForward() {
+    if (!canGoForward.value) return;
+    historyIndex.value++;
+    void restoreHistoryEntry(historyStack.value[historyIndex.value]!);
+}
+
+async function openModuleFromAnyView(moduleKey: string) {
+    studioMode.value = 'architecture';
+    await selectModule(moduleKey);
+    pushHistory({ mode: 'architecture', moduleKey, featureOpen: true });
+}
+
+async function openModuleEdgeFromAnyView(sourceModuleKey: string, targetModuleKey: string) {
+    studioMode.value = 'architecture';
+    architectureMap.value = true;
+    featureOpen.value = false;
+    await openModuleEdge(sourceModuleKey, targetModuleKey);
+}
+
+async function openSymbolByIdFromHotspot(symbolId: string) {
+    const def = await codeIntel.loadDefinition(symbolId);
+    if (def?.symbol) {
+        await openSymbol(def.symbol);
+    }
+}
+
+function navigateToFullGraph() {
+    void router.push({ name: 'projectDependencyGraph', params: route.params, query: { commit: selectedCommit.value } });
 }
 
 /** Runs the symbol search with the current filters. */
@@ -499,13 +656,16 @@ watch([projectId, selectedCommit], async () => {
     selectedSymbol.value = null;
     activeReference.value = null;
     inspectorOpen.value = false;
-    await codeIntel.loadArchitecture();
+    await Promise.all([codeIntel.loadArchitecture(), loadSummary()]);
     if (studioMode.value === 'symbols') await codeIntel.searchSymbols(1);
     if (studioMode.value === 'signals') await codeIntel.loadSignals(signalSearch.value);
     rebuildFlowElements();
 });
 
-watch(realtimeVersion, () => { if (!architecture.value) void codeIntel.loadArchitecture(); });
+watch(realtimeVersion, () => {
+    if (!architecture.value) void codeIntel.loadArchitecture();
+    if (!summary.value) void loadSummary();
+});
 watch([projection, architectureMap], async () => {
     rebuildFlowElements();
     if (architectureMap.value && !featureOpen.value && !comparisonOpen.value) {
@@ -531,7 +691,7 @@ watch(studioMode, async () => {
 
 async function init() {
     await loadContext();
-    await codeIntel.loadArchitecture();
+    await Promise.all([codeIntel.loadArchitecture(), loadSummary()]);
     rebuildFlowElements();
     await nextTick();
     await fitView({ padding: 0.2, duration: 240 });
@@ -592,12 +752,34 @@ onUnmounted(() => {
                 </div>
 
                 <div class="flex flex-wrap items-center gap-1.5">
-                    <div class="inline-flex rounded-md border border-[var(--gf-border-strong)] bg-[var(--gf-surface-secondary)] p-0.5 text-xs" role="group" :aria-label="$t('intelligence.codeIntelligence.modeSelector')">
+                    <div class="inline-flex items-center gap-0.5">
                         <button
-                            v-for="mode in (['architecture', 'symbols', 'signals'] as StudioMode[])"
+                            type="button"
+                            class="gf-icon-btn h-7 w-7"
+                            :disabled="!canGoBack"
+                            :title="t('intelligence.exploration.historyBack')"
+                            :aria-label="t('intelligence.exploration.historyBack')"
+                            @click="goBack"
+                        >
+                            <i class="bi bi-arrow-left text-xs" aria-hidden="true" />
+                        </button>
+                        <button
+                            type="button"
+                            class="gf-icon-btn h-7 w-7"
+                            :disabled="!canGoForward"
+                            :title="t('intelligence.exploration.historyForward')"
+                            :aria-label="t('intelligence.exploration.historyForward')"
+                            @click="goForward"
+                        >
+                            <i class="bi bi-arrow-right text-xs" aria-hidden="true" />
+                        </button>
+                    </div>
+                    <div class="inline-flex flex-wrap rounded-md border border-[var(--gf-border-strong)] bg-[var(--gf-surface-secondary)] p-0.5 text-xs" role="group" :aria-label="$t('intelligence.codeIntelligence.modeSelector')">
+                        <button
+                            v-for="mode in STUDIO_MODES"
                             :key="mode"
                             type="button"
-                            class="rounded px-2.5 py-1 font-medium transition"
+                            class="rounded px-2 py-1 font-medium transition"
                             :class="studioMode === mode ? 'bg-[var(--gf-surface)] text-[var(--gf-brand)] shadow-[var(--gf-shadow-xs)]' : 'text-[var(--gf-text-secondary)]'"
                             :aria-pressed="studioMode === mode"
                             :data-studio-mode="mode"
@@ -606,9 +788,19 @@ onUnmounted(() => {
                             {{ t(`intelligence.codeIntelligence.modes.${mode}`) }}
                         </button>
                     </div>
-                    <select v-if="revisions.length" v-model="selectedCommit" :aria-label="$t('ui.revision')" class="workspace-input mt-0 min-h-8 w-44 py-1 font-mono text-xs">
+                    <select v-if="revisions.length" v-model="selectedCommit" :aria-label="$t('ui.revision')" class="workspace-input mt-0 min-h-8 w-40 py-1 font-mono text-xs">
                         <option v-for="r in revisions" :key="r.commitSha" :value="r.commitSha">{{ r.shortSha }}{{ r.branch ? ` (${r.branch})` : '' }}</option>
                     </select>
+                    <button
+                        v-if="canExport"
+                        type="button"
+                        class="workspace-button-primary min-h-8 gap-1 px-2.5 text-xs"
+                        data-testid="studio-export-ai-btn"
+                        @click="openExportDialog(featureOpen && selectedModuleKey ? 'modules' : 'full_project', featureOpen && selectedModuleKey ? { moduleKeys: [selectedModuleKey] } : {})"
+                    >
+                        <i class="bi bi-box-arrow-up-right" aria-hidden="true" />
+                        <span>{{ t('intelligence.aiExport.triggerButton') }}</span>
+                    </button>
                 </div>
             </div>
 
@@ -633,11 +825,57 @@ onUnmounted(() => {
                 <p v-if="!activeReference" class="text-xs text-[var(--gf-text-muted)]">{{ tr('File dependency only — no indexed source range available.', 'Quan hệ cấp file — chưa có vị trí symbol được lập chỉ mục.') }}</p>
                 <p v-else-if="!comparisonDeclaration && !comparisonLoading" class="text-xs text-[var(--gf-warning)]">{{ tr('Target declaration not resolved; no declaration highlight.', 'Chưa xác định được khai báo đích; không highlight suy đoán.') }}</p>
                 <div class="gf-comparison-grid min-h-0 flex-1">
-                    <div class="min-w-0 min-h-0 flex flex-col gap-1"><h3 class="text-xs font-semibold">{{ tr('Reference', 'Nơi sử dụng') }}</h3><CodeEvidenceViewer :file-path="sourcePanel.source?.path ?? activeReference?.sourceFilePath ?? ''" :commit-sha="selectedCommit" :content="sourcePanel.source?.content ?? null" :loading="sourcePanel.loading" :error="sourcePanel.error" :highlights="evidenceHighlights" :focus-line="evidenceFocus" /></div>
-                    <div class="min-w-0 min-h-0 flex flex-col gap-1"><h3 class="text-xs font-semibold">{{ tr('Declaration / target', 'Khai báo / file đích') }}</h3><CodeEvidenceViewer :file-path="comparisonTarget?.path ?? activeReference?.targetFilePath ?? ''" :commit-sha="selectedCommit" :content="comparisonTarget?.content ?? null" :loading="comparisonLoading" :error="!comparisonLoading && !comparisonTarget ? t('intelligence.codeIntelligence.source.unavailable') : null" :highlights="targetHighlights" :focus-line="comparisonDeclaration?.identifierRange.startLine ?? null" /></div>
+                    <div class="min-w-0 min-h-0 flex flex-col gap-1">
+                        <h3 class="text-xs font-semibold">{{ tr('Reference', 'Nơi sử dụng') }}</h3>
+                        <AssetPreview v-if="sourceMediaPath && projectId" :project-id="projectId" :commit-sha="selectedCommit" :path="sourceMediaPath" compact />
+                        <CodeEvidenceViewer v-else :file-path="sourcePanel.source?.path ?? activeReference?.sourceFilePath ?? ''" :commit-sha="selectedCommit" :content="sourcePanel.source?.content ?? null" :loading="sourcePanel.loading" :error="sourcePanel.error" :highlights="evidenceHighlights" :focus-line="evidenceFocus" />
+                    </div>
+                    <div class="min-w-0 min-h-0 flex flex-col gap-1">
+                        <h3 class="text-xs font-semibold">{{ tr('Declaration / target', 'Khai báo / file đích') }}</h3>
+                        <AssetPreview v-if="comparisonTargetMediaPath && projectId" :project-id="projectId" :commit-sha="selectedCommit" :path="comparisonTargetMediaPath" compact />
+                        <CodeEvidenceViewer v-else :file-path="comparisonTarget?.path ?? activeReference?.targetFilePath ?? ''" :commit-sha="selectedCommit" :content="comparisonTarget?.content ?? null" :loading="comparisonLoading" :error="!comparisonLoading && !comparisonTarget ? t('intelligence.codeIntelligence.source.unavailable') : null" :highlights="targetHighlights" :focus-line="comparisonDeclaration?.identifierRange.startLine ?? null" />
+                    </div>
                 </div>
                 <CodeRelationshipInspector v-if="codeIntel.evidence.value" :evidence="codeIntel.evidence.value" :active-reference-id="activeReferenceId" @page="changeEvidencePage" @select-reference="openReference" @open-symbol="openSymbol" @open-source="openSource" />
             </div>
+            <ArchitectureSummaryHome
+                v-else-if="studioMode === 'overview'"
+                :summary="summary"
+                :loading="summaryLoading"
+                :error="summaryError"
+                :can-export="canExport"
+                @retry="loadSummary"
+                @open-module="openModuleFromAnyView"
+                @open-file="path => openSource(path)"
+                @open-module-edge="openModuleEdgeFromAnyView"
+                @navigate-mode="switchMode"
+                @open-full-graph="navigateToFullGraph"
+                @open-export="scope => openExportDialog(scope ?? 'full_project')"
+            />
+            <DependencyMatrixView
+                v-else-if="studioMode === 'matrix'"
+                :project-id="projectId"
+                :commit-sha="selectedCommit"
+                @open-module="openModuleFromAnyView"
+                @open-module-edge="openModuleEdgeFromAnyView"
+            />
+            <DependencyPathFinder
+                v-else-if="studioMode === 'paths'"
+                :project-id="projectId"
+                :commit-sha="selectedCommit"
+                :available-modules="availableModuleKeys"
+                @open-file="(path, line) => openSource(path, line ?? undefined)"
+                @open-module="openModuleFromAnyView"
+            />
+            <ArchitectureHotspotsPanel
+                v-else-if="studioMode === 'hotspots'"
+                :project-id="projectId"
+                :commit-sha="selectedCommit"
+                :revisions="revisions"
+                @open-file="path => openSource(path)"
+                @open-module="openModuleFromAnyView"
+                @open-symbol="openSymbolByIdFromHotspot"
+            />
             <div v-else-if="studioMode === 'architecture' && featureOpen" class="min-h-0 flex-1 overflow-auto p-4">
                 <h2 class="text-lg font-semibold">{{ selectedModule?.label }}</h2>
                 <p class="mb-3 text-xs text-[var(--gf-text-muted)]">{{ tr('Directory-based grouping. This list contains files indexed in the analyzed graph.', 'Nhóm theo thư mục. Danh sách gồm các file đã có trong chỉ mục đồ thị.') }}</p>
@@ -914,12 +1152,20 @@ onUnmounted(() => {
                                     @open-reference="openReference"
                                 />
 
-                                <!-- Source evidence -->
+                                <!-- Source evidence (or authorized media preview for binary game assets) -->
                                 <div>
                                     <h3 class="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--gf-text-muted)]">
                                         {{ t('intelligence.codeIntelligence.source.evidence') }}
                                     </h3>
+                                    <AssetPreview
+                                        v-if="sourceMediaPath && projectId"
+                                        :project-id="projectId"
+                                        :commit-sha="selectedCommit"
+                                        :path="sourceMediaPath"
+                                        compact
+                                    />
                                     <CodeEvidenceViewer
+                                        v-else
                                         class="h-[340px]"
                                         :file-path="sourcePanel.source?.path ?? ''"
                                         :commit-sha="sourcePanel.source?.commitSha ?? selectedCommit"
@@ -1036,6 +1282,18 @@ onUnmounted(() => {
                     />
                 </div>
             </div>
+
+            <AiContextExportDialog
+                v-model:open="exportDialogOpen"
+                :project-id="projectId"
+                :commit-sha="selectedCommit"
+                :available-modules="availableModuleKeys"
+                :available-revisions="revisions"
+                :initial-scope="exportInitialScope"
+                :initial-module-keys="exportInitialModuleKeys"
+                :initial-file-paths="exportInitialFilePaths"
+                :initial-symbol-ids="exportInitialSymbolIds"
+            />
         </div>
     </ResourceState>
 </template>

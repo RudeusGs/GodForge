@@ -5,6 +5,7 @@ using GodForge.Application.Common.Interfaces;
 using GodForge.Application.Common.Interfaces.Repositories;
 using GodForge.Application.Common.Models;
 using GodForge.Application.Common.Models.Messages;
+using GodForge.Application.Features.Delivery;
 using GodForge.Domain.Entities.Ops;
 using GodForge.Domain.Entities.Repo;
 using GodForge.Domain.Enums;
@@ -14,7 +15,7 @@ namespace GodForge.Application.Features.Repositories.Commands.ReceiveForgejoWebh
 
 public sealed record ReceiveForgejoWebhookCommand(byte[] Body, string Signature, string DeliveryId, string EventType, string CorrelationId) : IRequest<Result<object>>;
 public sealed class ReceiveForgejoWebhookCommandHandler(IForgejoWebhookSignature signature, IHostedWebhookStore store,
-    IUnitOfWork unitOfWork, IJobRepository jobs, IOutboxWriter outbox, IClock clock) : IRequestHandler<ReceiveForgejoWebhookCommand, Result<object>>
+    IUnitOfWork unitOfWork, IJobRepository jobs, IOutboxWriter outbox, IClock clock, IDeliveryPlatformService? deliveryService = null) : IRequestHandler<ReceiveForgejoWebhookCommand, Result<object>>
 {
     public async Task<Result<object>> Handle(ReceiveForgejoWebhookCommand request, CancellationToken cancellationToken)
     {
@@ -45,6 +46,21 @@ public sealed class ReceiveForgejoWebhookCommandHandler(IForgejoWebhookSignature
                 if (await store.DeliveryExistsAsync(delivery.ToString("D"), cancellationToken)) return Result<object>.Success(new { duplicate = true });
                 var repository = scope.Value.Repository;
                 var now = clock.UtcNow;
+                if (request.EventType is "pull_request" or "pull_request_review_approved" or "pull_request_review_rejected" or "pull_request_review_comment")
+                {
+                    var prWebhook = WebhookEvent.Create(repository.Id, "Forgejo", request.EventType, delivery.ToString("D"), JsonSerializer.Serialize(new { eventType = request.EventType }), now);
+                    prWebhook.MarkAsProcessed(now);
+                    await store.RecordAsync(prWebhook, cancellationToken);
+                    await unitOfWork.SaveChangesAsync(cancellationToken);
+                    await unitOfWork.CommitTransactionAsync(cancellationToken);
+
+                    if (deliveryService is not null)
+                    {
+                        var rawText = System.Text.Encoding.UTF8.GetString(request.Body);
+                        await deliveryService.HandlePullRequestWebhookAsync(repository.ProjectId, repository.Id, request.EventType, rawText, request.CorrelationId, cancellationToken);
+                    }
+                    return Result<object>.Success(new { accepted = true, eventType = request.EventType });
+                }
                 if (request.EventType is not ("push" or "repository" or "create" or "delete")) return Result<object>.Success(new { ignored = true });
                 if (request.EventType is "create" or "delete" && ReadString(root, "ref_type") != "branch") return Result<object>.Success(new { ignored = true });
                 var reference = request.EventType == "push" ? ReadString(root, "ref")

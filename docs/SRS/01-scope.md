@@ -13,7 +13,10 @@
 - Scene/asset explorers, dependency graph and health analysis.
 - Incremental analysis with safe full-analysis fallback.
 - Gemini advisory with redaction, limits, evidence and degraded mode.
-- Finding collaboration, activity, notifications and dashboard.
+- Finding collaboration, branch-aware remediation, activity, notifications and dashboard.
+- Collaborative work management: project plans, approved baselines, milestones, optional sprints, typed work items with project-local keys, dependencies, state machine, explainable progress, historical snapshots, team workload and delivery acceptance workflows.
+- Branch-aware development, real Forgejo pull requests, code review workflows and configurable merge/review policies.
+- Unified contextual discussions and inline source/diff review threads with deterministic Git-diff anchor evolution.
 - Asset Vault with independent visibility and signed download.
 - Revision comparison and report export.
 - Production deployment, observability, backup/restore and security/performance testing.
@@ -37,10 +40,11 @@
 ## 1.4 Explicit non-goals
 
 - Custom Git Smart HTTP or SSH protocol implementation.
-- Full GitHub clone: Actions, Packages, Wiki, Marketplace and general-purpose issue/PR platform.
-- Web IDE or merge-conflict editor.
+- Full GitHub clone: CI/CD Actions runner, Packages registry, Wiki and Marketplace.
+- Web IDE or in-browser merge-conflict editor.
 - Running, building or exporting untrusted Godot projects in the standard API/worker environment.
 - Automatic AI code changes or automatic pushes.
+- Automated developer productivity rankings or equating LOC/commit counts with employee performance.
 - Claiming absolute security or zero vulnerability.
 
 ## 1.5 Constraints

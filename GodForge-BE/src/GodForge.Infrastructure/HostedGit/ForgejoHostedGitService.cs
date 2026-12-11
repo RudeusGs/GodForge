@@ -39,7 +39,17 @@ public sealed class ForgejoHostedGitService(HttpClient httpClient, IOptions<Forg
         {
             type = "forgejo",
             active = true,
-            events = new[] { "push", "create", "delete", "repository" },
+            events = new[]
+            {
+                "push",
+                "create",
+                "delete",
+                "repository",
+                "pull_request",
+                "pull_request_review_approved",
+                "pull_request_review_rejected",
+                "pull_request_review_comment"
+            },
             config = new { url = _settings.WebhookUrl, content_type = "json", secret = _settings.WebhookSecret, http_method = "POST" }
         };
         var id = candidates.FirstOrDefault();
@@ -289,6 +299,58 @@ public sealed class ForgejoHostedGitService(HttpClient httpClient, IOptions<Forg
         catch (DecoderFallbackException) { throw new HostedGitException("REPOSITORY_BINARY_FILE"); }
     }
 
+    public async Task<RepositoryRawBlobDto> RawBlobAsync(string providerId, string commitSha, string path, int maxBytes, CancellationToken cancellationToken)
+    {
+        ValidateTreeInput(commitSha, path, false);
+        var cap = Math.Clamp(maxBytes, 1024, 25 * 1024 * 1024);
+        var slash = path.LastIndexOf('/');
+        var tree = await TreeAsync(providerId, commitSha, slash < 0 ? "" : path[..slash], cancellationToken);
+        var entry = tree.Entries.FirstOrDefault(e => e.Path == path);
+        if (entry is null || entry.Type != "blob") throw new HostedGitException("REPOSITORY_PATH_INVALID");
+        if (entry.Size > cap) throw new HostedGitException("REPOSITORY_BLOB_TOO_LARGE");
+        var (route, _) = await ResolveAsync(providerId, cancellationToken);
+        var encodedPath = string.Join('/', path.Split('/').Select(E));
+        var bytes = await SendRawBytesAsync($"{route}/raw/{encodedPath}?ref={E(commitSha)}", cap, cancellationToken);
+        return new RepositoryRawBlobDto(commitSha, path, entry.Sha, bytes.Length, bytes);
+    }
+
+    private async Task<byte[]> SendRawBytesAsync(string route, int maxBytes, CancellationToken cancellationToken)
+    {
+        if (!IsConfigured) throw new HostedGitException("FORGEJO_NOT_CONFIGURED");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(_settings.TimeoutSeconds));
+        using var message = new HttpRequestMessage(HttpMethod.Get, new Uri(new Uri(_settings.BaseUrl.TrimEnd('/') + "/"), route));
+        message.Headers.Authorization = new AuthenticationHeaderValue("token", _settings.ApiToken);
+        try
+        {
+            using var response = await httpClient.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            if (!response.IsSuccessStatusCode)
+                throw new HostedGitException(response.StatusCode switch
+                {
+                    HttpStatusCode.NotFound => "REPOSITORY_PROVIDER_NOT_FOUND",
+                    HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => "REPOSITORY_PERMISSION_DENIED",
+                    _ => "FORGEJO_UNAVAILABLE"
+                }, (int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.TooManyRequests);
+
+            if (response.Content.Headers.ContentLength > maxBytes)
+                throw new HostedGitException("REPOSITORY_BLOB_TOO_LARGE");
+
+            await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
+            using var buffer = new MemoryStream();
+            var chunk = new byte[16384];
+            int read;
+            while ((read = await stream.ReadAsync(chunk, timeout.Token)) > 0)
+            {
+                if (buffer.Length + read > maxBytes)
+                    throw new HostedGitException("REPOSITORY_BLOB_TOO_LARGE");
+                buffer.Write(chunk, 0, read);
+            }
+            return buffer.ToArray();
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { throw new HostedGitException("FORGEJO_UNAVAILABLE", true); }
+        catch (HttpRequestException) { throw new HostedGitException("FORGEJO_UNAVAILABLE", true); }
+    }
+
     private async Task<JsonDocument> ReadTreeAsync(string route, string sha, CancellationToken cancellationToken)
     {
         var doc = await SendAsync(HttpMethod.Get, $"{route}/git/trees/{E(sha)}?recursive=false&per_page=1001", null, cancellationToken);
@@ -346,6 +408,34 @@ public sealed class ForgejoHostedGitService(HttpClient httpClient, IOptions<Forg
                 return JsonDocument.Parse("[]");
             if (response.StatusCode == HttpStatusCode.NoContent) return JsonDocument.Parse("{}");
             if (!response.IsSuccessStatusCode)
+            {
+                if (route.Contains("/pulls/", StringComparison.Ordinal) && route.EndsWith("/merge", StringComparison.Ordinal))
+                {
+                    var errSnippet = string.Empty;
+                    try
+                    {
+                        var raw = await response.Content.ReadAsStringAsync(timeout.Token);
+                        errSnippet = raw.Length > 512 ? raw[..512] : raw;
+                    }
+                    catch
+                    {
+                        // Ignore unreadable error body; fail closed below.
+                    }
+
+                    if (response.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.PreconditionFailed ||
+                        errSnippet.Contains("head out of date", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new HostedGitException("PULL_REQUEST_HEAD_MISMATCH");
+                    }
+
+                    if (response.StatusCode == HttpStatusCode.MethodNotAllowed)
+                    {
+                        if (errSnippet.Contains("try again later", StringComparison.OrdinalIgnoreCase))
+                            throw new HostedGitException("PULL_REQUEST_MERGEABILITY_CHECKING", true);
+
+                        throw new HostedGitException("PULL_REQUEST_MERGE_BLOCKED");
+                    }
+                }
                 throw new HostedGitException(response.StatusCode switch
                 {
                     HttpStatusCode.NotFound => "REPOSITORY_PROVIDER_NOT_FOUND",
@@ -353,6 +443,7 @@ public sealed class ForgejoHostedGitService(HttpClient httpClient, IOptions<Forg
                     HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => "REPOSITORY_PERMISSION_DENIED",
                     _ => "FORGEJO_UNAVAILABLE"
                 }, (int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.TooManyRequests);
+            }
             if (response.Content.Headers.ContentLength > MaxResponseBytes) throw new HostedGitException("FORGEJO_RESPONSE_TOO_LARGE");
             await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
             using var buffer = new MemoryStream();
@@ -363,6 +454,7 @@ public sealed class ForgejoHostedGitService(HttpClient httpClient, IOptions<Forg
                 if (buffer.Length + read > MaxResponseBytes) throw new HostedGitException("FORGEJO_RESPONSE_TOO_LARGE");
                 buffer.Write(chunk, 0, read);
             }
+            if (buffer.Length == 0) return JsonDocument.Parse("{}");
             return JsonDocument.Parse(buffer.ToArray(), new JsonDocumentOptions { MaxDepth = 32 });
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { throw new HostedGitException("FORGEJO_UNAVAILABLE", true); }
@@ -378,18 +470,489 @@ public sealed class ForgejoHostedGitService(HttpClient httpClient, IOptions<Forg
         var (route, _) = await ResolveAsync(providerId, cancellationToken);
         var rule = $"{route}/branch_protections/{E(branch)}";
         using var current = await SendOptionalAsync(rule, cancellationToken);
-        if (enabled is null) return current is not null;
+        if (enabled is null)
+        {
+            if (current is null) return false;
+            // Verify branch protection genuinely restricts direct pushes (enable_push == false) rather than an empty permissive rule.
+            return !current.RootElement.TryGetProperty("enable_push", out var ep) || !ep.GetBoolean();
+        }
         if (enabled.Value)
         {
             using var write = await SendAsync(current is null ? HttpMethod.Post : HttpMethod.Patch,
                 current is null ? $"{route}/branch_protections" : rule,
-                new { rule_name = branch, enable_push = true, enable_push_whitelist = false, apply_to_admins = true }, cancellationToken);
+                new
+                {
+                    rule_name = branch,
+                    enable_push = false,
+                    enable_push_whitelist = false,
+                    enable_force_push = false,
+                    block_on_rejected_reviews = true,
+                    dismiss_stale_approvals = true,
+                    apply_to_admins = false
+                }, cancellationToken);
         }
         else if (current is not null) { using var deleted = await SendAsync(HttpMethod.Delete, rule, null, cancellationToken); }
         using var verified = await SendOptionalAsync(rule, cancellationToken);
         if ((verified is not null) != enabled.Value) throw new HostedGitException("FORGEJO_RECONCILIATION_INCOMPLETE", true);
-        if (verified is not null && !verified.RootElement.GetProperty("enable_push").GetBoolean())
+        if (verified is not null && verified.RootElement.TryGetProperty("enable_push", out var verifyPush) && verifyPush.GetBoolean())
             throw new HostedGitException("FORGEJO_RECONCILIATION_INCOMPLETE");
         return enabled.Value;
+    }
+
+    public async Task<ProviderBranchProtectionStatus> SyncBranchProtectionPolicyAsync(
+        string providerId,
+        string branch,
+        ProviderBranchProtectionPolicy policy,
+        CancellationToken cancellationToken = default)
+    {
+        if (!RepositoryInput.ValidBranch(branch)) throw new HostedGitException("REPOSITORY_REF_INVALID");
+        var (route, _) = await ResolveAsync(providerId, cancellationToken);
+        var rule = $"{route}/branch_protections/{E(branch)}";
+
+        string? serviceLogin = null;
+        if (policy.RestrictMergeToServiceAccount)
+        {
+            using var me = await SendAsync(HttpMethod.Get, "api/v1/user", null, cancellationToken);
+            serviceLogin = me.RootElement.TryGetProperty("login", out var l) && l.ValueKind == JsonValueKind.String
+                ? l.GetString()?.Trim()
+                : null;
+            if (string.IsNullOrWhiteSpace(serviceLogin))
+            {
+                // Fail closed: never disable or skip merge whitelist protection when service account cannot be identified.
+                return new ProviderBranchProtectionStatus(
+                    Verified: false,
+                    DirectPushBlocked: false,
+                    ForcePushBlocked: false,
+                    RequiredApprovals: 0,
+                    DismissStaleApprovals: false,
+                    BlockOnRejectedReviews: false,
+                    MergeWhitelistEnforced: false,
+                    Detail: "Required Forgejo service account login could not be identified; failing closed.",
+                    MergeWhitelistUsernames: [],
+                    ApplyToAdmins: false,
+                    AdminExceptionNote: "Verification aborted before rule synchronization because service account identity could not be confirmed.");
+            }
+        }
+
+        using var current = await SendOptionalAsync(rule, cancellationToken);
+        var requiredApprovals = Math.Clamp(policy.RequiredApprovals, 0, 10);
+        var enforceMergeWhitelist = policy.RestrictMergeToServiceAccount;
+
+        using var write = await SendAsync(
+            current is null ? HttpMethod.Post : HttpMethod.Patch,
+            current is null ? $"{route}/branch_protections" : rule,
+            new
+            {
+                rule_name = branch,
+                enable_push = !policy.BlockDirectPush,
+                enable_push_whitelist = false,
+                enable_force_push = false,
+                required_approvals = requiredApprovals,
+                dismiss_stale_approvals = policy.DismissStaleApprovals,
+                block_on_rejected_reviews = policy.BlockOnRejectedReviews,
+                enable_merge_whitelist = enforceMergeWhitelist,
+                merge_whitelist_usernames = enforceMergeWhitelist ? new[] { serviceLogin! } : Array.Empty<string>(),
+                merge_whitelist_teams = Array.Empty<string>(),
+                apply_to_admins = false
+            },
+            cancellationToken);
+
+        // Read back authoritative rule from Forgejo and strictly verify every field and membership before claiming protection.
+        // Missing response fields are NEVER treated as confirmed protection.
+        using var verifiedDoc = await SendOptionalAsync(rule, cancellationToken);
+        if (verifiedDoc is null)
+        {
+            return new ProviderBranchProtectionStatus(
+                Verified: false, DirectPushBlocked: false, ForcePushBlocked: false, RequiredApprovals: 0,
+                DismissStaleApprovals: false, BlockOnRejectedReviews: false, MergeWhitelistEnforced: false,
+                Detail: "Branch protection rule was not present on Forgejo read-back.",
+                MergeWhitelistUsernames: [], ApplyToAdmins: false);
+        }
+
+        static bool TryReadExplicitBool(JsonElement obj, string name, out bool value)
+        {
+            if (obj.TryGetProperty(name, out var prop) && prop.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            {
+                value = prop.GetBoolean();
+                return true;
+            }
+            value = false;
+            return false;
+        }
+
+        static bool TryReadExplicitInt(JsonElement obj, string name, out int value)
+        {
+            if (obj.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.Number && prop.TryGetInt32(out value))
+                return true;
+            value = -1;
+            return false;
+        }
+
+        static bool TryReadStringArray(JsonElement obj, string name, out List<string> values)
+        {
+            values = [];
+            if (!obj.TryGetProperty(name, out var prop) || prop.ValueKind != JsonValueKind.Array)
+                return false;
+            foreach (var item in prop.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String) return false;
+                var s = item.GetString()?.Trim();
+                if (!string.IsNullOrWhiteSpace(s)) values.Add(s);
+            }
+            return true;
+        }
+
+        var root = verifiedDoc.RootElement;
+        var hasEnablePush = TryReadExplicitBool(root, "enable_push", out var enablePushVal);
+        var hasEnablePushWhitelist = TryReadExplicitBool(root, "enable_push_whitelist", out var enablePushWhitelistVal);
+        var pushDeployKeysAllowed = TryReadExplicitBool(root, "push_whitelist_deploy_keys", out var pdkVal) && pdkVal;
+        var directPushBlocked = hasEnablePush && !enablePushVal &&
+                                (!hasEnablePushWhitelist || !enablePushWhitelistVal) &&
+                                !pushDeployKeysAllowed;
+
+        // Forgejo 15 omits `enable_force_push` on read-back when `enable_push == false` (blocking all pushes including force-push).
+        // If `enable_force_push` IS present, require it to be explicitly false; if absent, require `directPushBlocked` to be explicitly confirmed.
+        var hasEnableForcePush = TryReadExplicitBool(root, "enable_force_push", out var enableForcePushVal);
+        var forcePushBlocked = hasEnableForcePush ? !enableForcePushVal : directPushBlocked;
+
+        var hasRequiredApprovals = TryReadExplicitInt(root, "required_approvals", out var actualApprovals);
+        var hasDismissStale = TryReadExplicitBool(root, "dismiss_stale_approvals", out var actualDismissStale);
+        var hasBlockRejected = TryReadExplicitBool(root, "block_on_rejected_reviews", out var actualBlockRejected);
+        var hasEnableMergeWhitelist = TryReadExplicitBool(root, "enable_merge_whitelist", out var actualMergeWhitelistFlag);
+        var hasMergeWhitelistUsers = TryReadStringArray(root, "merge_whitelist_usernames", out var actualMergeWhitelistUsers);
+
+        var mergeWhitelistTeamsEmpty = true;
+        if (root.TryGetProperty("merge_whitelist_teams", out var teamsProp) && teamsProp.ValueKind != JsonValueKind.Null)
+        {
+            mergeWhitelistTeamsEmpty = teamsProp.ValueKind == JsonValueKind.Array && teamsProp.GetArrayLength() == 0;
+        }
+
+        // Verify actual merge whitelist membership matches ONLY the GodForge service account (not merely the boolean flag).
+        var actualMergeWhitelistVerified =
+            hasEnableMergeWhitelist &&
+            actualMergeWhitelistFlag &&
+            hasMergeWhitelistUsers &&
+            actualMergeWhitelistUsers.Count == 1 &&
+            !string.IsNullOrWhiteSpace(serviceLogin) &&
+            string.Equals(actualMergeWhitelistUsers[0], serviceLogin, StringComparison.OrdinalIgnoreCase) &&
+            mergeWhitelistTeamsEmpty;
+
+        var hasApplyToAdmins = TryReadExplicitBool(root, "apply_to_admins", out var applyToAdmins);
+        var adminExceptionNote = hasApplyToAdmins && applyToAdmins
+            ? "Forgejo branch protection applies to repository administrators (apply_to_admins=true)."
+            : "Documented administrator exception: Forgejo repository/site administrators are exempt from branch protection (apply_to_admins=false); all non-admin collaborators are restricted to GodForge's merge gateway.";
+
+        var matches =
+            (!policy.BlockDirectPush || directPushBlocked) &&
+            forcePushBlocked &&
+            hasRequiredApprovals && actualApprovals == requiredApprovals &&
+            hasDismissStale && actualDismissStale == policy.DismissStaleApprovals &&
+            hasBlockRejected && actualBlockRejected == policy.BlockOnRejectedReviews &&
+            (!enforceMergeWhitelist || actualMergeWhitelistVerified);
+
+        var mismatchReasons = new List<string>();
+        if (policy.BlockDirectPush && !directPushBlocked) mismatchReasons.Add("direct_push_not_confirmed_blocked");
+        if (!forcePushBlocked) mismatchReasons.Add("force_push_not_confirmed_blocked");
+        if (!hasRequiredApprovals || actualApprovals != requiredApprovals) mismatchReasons.Add($"required_approvals_mismatch(expected={requiredApprovals},actual={(hasRequiredApprovals ? actualApprovals.ToString(CultureInfo.InvariantCulture) : "missing")})");
+        if (!hasDismissStale || actualDismissStale != policy.DismissStaleApprovals) mismatchReasons.Add("dismiss_stale_approvals_mismatch");
+        if (!hasBlockRejected || actualBlockRejected != policy.BlockOnRejectedReviews) mismatchReasons.Add("block_on_rejected_reviews_mismatch");
+        if (enforceMergeWhitelist && !actualMergeWhitelistVerified) mismatchReasons.Add($"merge_whitelist_membership_mismatch(expected=[{serviceLogin}],actual=[{string.Join(",", actualMergeWhitelistUsers)}],teamsEmpty={mergeWhitelistTeamsEmpty})");
+
+        return new ProviderBranchProtectionStatus(
+            Verified: matches,
+            DirectPushBlocked: directPushBlocked,
+            ForcePushBlocked: forcePushBlocked,
+            RequiredApprovals: hasRequiredApprovals ? actualApprovals : 0,
+            DismissStaleApprovals: hasDismissStale && actualDismissStale,
+            BlockOnRejectedReviews: hasBlockRejected && actualBlockRejected,
+            MergeWhitelistEnforced: actualMergeWhitelistVerified,
+            Detail: matches
+                ? $"Forgejo branch protection verified on '{branch}' (directPushBlocked={directPushBlocked}, requiredApprovals={actualApprovals}, dismissStale={actualDismissStale}, mergeWhitelist=[{string.Join(",", actualMergeWhitelistUsers)}], applyToAdmins={applyToAdmins})."
+                : $"Forgejo branch protection read-back mismatch on '{branch}': {string.Join("; ", mismatchReasons)}.",
+            MergeWhitelistUsernames: actualMergeWhitelistUsers,
+            ApplyToAdmins: hasApplyToAdmins && applyToAdmins,
+            AdminExceptionNote: adminExceptionNote);
+    }
+
+    public async Task<RepositoryBranchDto> CreateBranchAsync(string providerId, string newBranchName, string baseRefOrSha, CancellationToken cancellationToken = default)
+    {
+        if (!RepositoryInput.ValidBranch(newBranchName)) throw new HostedGitException("REPOSITORY_REF_INVALID");
+        if (!RepositoryInput.ValidBranch(baseRefOrSha) && !RepositoryInput.ValidSha(baseRefOrSha))
+            throw new HostedGitException("REPOSITORY_REF_INVALID");
+
+        var (route, defaultBranch) = await ResolveAsync(providerId, cancellationToken);
+        try
+        {
+            using var doc = await SendAsync(HttpMethod.Post, $"{route}/branches", new
+            {
+                new_branch_name = newBranchName.Trim(),
+                old_ref_name = baseRefOrSha.Trim()
+            }, cancellationToken);
+
+            var root = doc.RootElement;
+            var name = root.GetProperty("name").GetString()!;
+            var sha = root.GetProperty("commit").GetProperty("id").GetString()!;
+            var isProtected = root.TryGetProperty("protected", out var p) && p.GetBoolean();
+            return new RepositoryBranchDto(name, sha, string.Equals(name, defaultBranch, StringComparison.Ordinal), isProtected);
+        }
+        catch (HostedGitException ex) when (ex.Code == "REPOSITORY_ALREADY_CONNECTED")
+        {
+            throw new HostedGitException("BRANCH_ALREADY_EXISTS");
+        }
+    }
+
+    public async Task DeleteBranchAsync(string providerId, string branchName, CancellationToken cancellationToken = default)
+    {
+        if (!RepositoryInput.ValidBranch(branchName)) throw new HostedGitException("REPOSITORY_REF_INVALID");
+        var (route, _) = await ResolveAsync(providerId, cancellationToken);
+        using var _ = await SendAsync(HttpMethod.Delete, $"{route}/branches/{E(branchName.Trim())}", null, cancellationToken);
+    }
+
+    public async Task<ProviderCompareResultDto?> CompareRefsAsync(string providerId, string baseRef, string headRef, CancellationToken cancellationToken = default)
+    {
+        var (route, _) = await ResolveAsync(providerId, cancellationToken);
+        using var doc = await SendOptionalAsync($"{route}/compare/{E(baseRef)}...{E(headRef)}", cancellationToken);
+        if (doc is null) return null;
+
+        var root = doc.RootElement;
+        var totalCommits = root.TryGetProperty("total_commits", out var tc) && tc.ValueKind == JsonValueKind.Number ? tc.GetInt32() : 0;
+        var files = new List<ProviderPullRequestFileDto>();
+        if (root.TryGetProperty("files", out var filesEl) && filesEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var f in filesEl.EnumerateArray())
+            {
+                files.Add(ParsePrFile(f));
+            }
+        }
+
+        // Also query reverse count best-effort for behindBy.
+        int behindBy = 0;
+        try
+        {
+            using var rev = await SendOptionalAsync($"{route}/compare/{E(headRef)}...{E(baseRef)}", cancellationToken);
+            if (rev is not null && rev.RootElement.TryGetProperty("total_commits", out var bt) && bt.ValueKind == JsonValueKind.Number)
+                behindBy = bt.GetInt32();
+        }
+        catch (HostedGitException) { }
+
+        return new ProviderCompareResultDto(totalCommits, behindBy, totalCommits, files);
+    }
+
+    public async Task<string?> GetRawCompareDiffAsync(string providerId, string baseRef, string headRef, CancellationToken cancellationToken = default)
+    {
+        var (route, _) = await ResolveAsync(providerId, cancellationToken);
+        try
+        {
+            var bytes = await SendRawBytesAsync($"{route}/compare/{E(baseRef)}...{E(headRef)}.diff", 2 * 1024 * 1024, cancellationToken);
+            return Encoding.UTF8.GetString(bytes);
+        }
+        catch (HostedGitException ex) when (ex.Code == "REPOSITORY_PROVIDER_NOT_FOUND")
+        {
+            return null;
+        }
+    }
+
+    public async Task<IReadOnlyList<ProviderPullRequestDto>> ListPullRequestsAsync(string providerId, string state, int page, int pageSize, CancellationToken cancellationToken = default)
+    {
+        var (route, _) = await ResolveAsync(providerId, cancellationToken);
+        var normalizedState = state is "open" or "closed" or "all" ? state : "all";
+        using var doc = await SendAsync(HttpMethod.Get, $"{route}/pulls?state={normalizedState}&page={Math.Max(1, page)}&limit={Math.Clamp(pageSize, 1, 50)}", null, cancellationToken);
+        if (doc.RootElement.ValueKind != JsonValueKind.Array) return [];
+        return doc.RootElement.EnumerateArray().Select(ParsePullRequest).ToArray();
+    }
+
+    public async Task<ProviderPullRequestDto?> GetPullRequestAsync(string providerId, long pullRequestNumber, CancellationToken cancellationToken = default)
+    {
+        var (route, _) = await ResolveAsync(providerId, cancellationToken);
+        using var doc = await SendOptionalAsync($"{route}/pulls/{pullRequestNumber}", cancellationToken);
+        return doc is null ? null : ParsePullRequest(doc.RootElement);
+    }
+
+    public async Task<ProviderPullRequestDto> CreatePullRequestAsync(string providerId, ProviderCreatePullRequestRequest request, CancellationToken cancellationToken = default)
+    {
+        if (!RepositoryInput.ValidBranch(request.HeadBranch) || !RepositoryInput.ValidBranch(request.BaseBranch))
+            throw new HostedGitException("REPOSITORY_REF_INVALID");
+
+        var (route, _) = await ResolveAsync(providerId, cancellationToken);
+        var title = request.IsDraft && !request.Title.StartsWith("WIP:", StringComparison.OrdinalIgnoreCase)
+            ? "WIP: " + request.Title.Trim()
+            : request.Title.Trim();
+
+        using var doc = await SendAsync(HttpMethod.Post, $"{route}/pulls", new
+        {
+            title,
+            body = request.Body ?? string.Empty,
+            head = request.HeadBranch.Trim(),
+            @base = request.BaseBranch.Trim()
+        }, cancellationToken);
+
+        return ParsePullRequest(doc.RootElement);
+    }
+
+    public async Task<IReadOnlyList<ProviderPullRequestFileDto>> GetPullRequestFilesAsync(string providerId, long pullRequestNumber, int page, int pageSize, CancellationToken cancellationToken = default)
+    {
+        var (route, _) = await ResolveAsync(providerId, cancellationToken);
+        using var doc = await SendAsync(HttpMethod.Get, $"{route}/pulls/{pullRequestNumber}/files?page={Math.Max(1, page)}&limit={Math.Clamp(pageSize, 1, 100)}", null, cancellationToken);
+        if (doc.RootElement.ValueKind != JsonValueKind.Array) return [];
+        return doc.RootElement.EnumerateArray().Select(ParsePrFile).ToArray();
+    }
+
+    public async Task<IReadOnlyList<RepositoryCommitDto>> GetPullRequestCommitsAsync(string providerId, long pullRequestNumber, int page, int pageSize, CancellationToken cancellationToken = default)
+    {
+        var (route, _) = await ResolveAsync(providerId, cancellationToken);
+        using var doc = await SendAsync(HttpMethod.Get, $"{route}/pulls/{pullRequestNumber}/commits?page={Math.Max(1, page)}&limit={Math.Clamp(pageSize, 1, 100)}", null, cancellationToken);
+        if (doc.RootElement.ValueKind != JsonValueKind.Array) return [];
+        return doc.RootElement.EnumerateArray().Select(c =>
+        {
+            var sha = c.GetProperty("sha").GetString()!;
+            var commit = c.GetProperty("commit");
+            var author = commit.GetProperty("author");
+            long? providerAuthorId = null;
+            string? providerAuthorLogin = null;
+            if (c.TryGetProperty("author", out var pa) && pa.ValueKind == JsonValueKind.Object)
+            {
+                if (pa.TryGetProperty("id", out var idp) && idp.TryGetInt64(out var parsedId) && parsedId > 0) providerAuthorId = parsedId;
+                if (pa.TryGetProperty("login", out var lp)) providerAuthorLogin = lp.GetString();
+            }
+            return new RepositoryCommitDto(
+                sha,
+                sha[..Math.Min(8, sha.Length)],
+                commit.GetProperty("message").GetString() ?? string.Empty,
+                author.GetProperty("name").GetString() ?? string.Empty,
+                author.GetProperty("date").GetDateTimeOffset(),
+                c.TryGetProperty("parents", out var pr) && pr.ValueKind == JsonValueKind.Array
+                    ? pr.EnumerateArray().Select(p => p.GetProperty("sha").GetString()!).ToArray()
+                    : [],
+                commit.TryGetProperty("tree", out var tr) && tr.TryGetProperty("sha", out var tsha) ? tsha.GetString() ?? string.Empty : string.Empty,
+                author.TryGetProperty("email", out var em) ? em.GetString() ?? string.Empty : string.Empty,
+                providerAuthorId,
+                providerAuthorLogin);
+        }).ToArray();
+    }
+
+    public async Task<string> GetPullRequestRawDiffAsync(string providerId, long pullRequestNumber, CancellationToken cancellationToken = default)
+    {
+        var (route, _) = await ResolveAsync(providerId, cancellationToken);
+        var bytes = await SendRawBytesAsync($"{route}/pulls/{pullRequestNumber}.diff", 2 * 1024 * 1024, cancellationToken);
+        return Encoding.UTF8.GetString(bytes);
+    }
+
+    public async Task<long?> SubmitPullRequestReviewAsync(string providerId, long pullRequestNumber, ProviderSubmitReviewRequest request, CancellationToken cancellationToken = default)
+    {
+        var (route, _) = await ResolveAsync(providerId, cancellationToken);
+        var eventName = request.EventType.ToUpperInvariant() switch
+        {
+            "APPROVE" or "APPROVED" => "APPROVED",
+            "REQUEST_CHANGES" => "REQUEST_CHANGES",
+            _ => "COMMENT"
+        };
+        using var doc = await SendAsync(HttpMethod.Post, $"{route}/pulls/{pullRequestNumber}/reviews", new
+        {
+            body = request.Body ?? string.Empty,
+            commit_id = request.CommitSha,
+            @event = eventName
+        }, cancellationToken);
+
+        return doc.RootElement.TryGetProperty("id", out var idProp) && idProp.TryGetInt64(out var id) ? id : null;
+    }
+
+    public async Task<ProviderMergePullRequestResult> MergePullRequestAsync(string providerId, long pullRequestNumber, ProviderMergePullRequestRequest request, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(request.ExpectedHeadCommitSha) || !RepositoryInput.ValidSha(request.ExpectedHeadCommitSha))
+            throw new HostedGitException("PULL_REQUEST_HEAD_SHA_REQUIRED");
+
+        var (route, _) = await ResolveAsync(providerId, cancellationToken);
+        var method = request.MergeMethod.Trim().ToLowerInvariant() switch
+        {
+            "squash" => "squash",
+            "rebase" => "rebase",
+            "rebase-merge" => "rebase-merge",
+            _ => "merge"
+        };
+
+        // Bind merge execution to the exact reviewed head commit SHA using Forgejo's native `head_commit_id` conditional merge guard.
+        // If Forgejo is still finishing asynchronous post-push mergeability checks ("Please try again later"), retry cleanly with the
+        // EXACT same pinned ExpectedHeadCommitSha so any concurrent push still fails closed with PULL_REQUEST_HEAD_MISMATCH.
+        var payload = new
+        {
+            Do = method,
+            MergeTitleField = request.MergeTitle,
+            MergeMessageField = request.MergeMessage,
+            head_commit_id = request.ExpectedHeadCommitSha.Trim().ToLowerInvariant(),
+            delete_branch_after_merge = request.DeleteBranchAfterMerge
+        };
+        const int maxMergeabilityCheckAttempts = 5;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                using var _ = await SendAsync(HttpMethod.Post, $"{route}/pulls/{pullRequestNumber}/merge", payload, cancellationToken);
+                break;
+            }
+            catch (HostedGitException ex) when (ex.Code == "PULL_REQUEST_MERGEABILITY_CHECKING" && attempt < maxMergeabilityCheckAttempts)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(300 * attempt), cancellationToken);
+            }
+        }
+
+        // Read back authoritative merged PR state from provider to get exact merge commit SHA.
+        var verified = await GetPullRequestAsync(providerId, pullRequestNumber, cancellationToken);
+        if (verified is null || !verified.Merged)
+            throw new HostedGitException("FORGEJO_RECONCILIATION_INCOMPLETE", true);
+
+        return new ProviderMergePullRequestResult(true, verified.MergeCommitSha, "Merged via Forgejo.");
+    }
+
+    private static ProviderPullRequestDto ParsePullRequest(JsonElement pr)
+    {
+        var number = pr.GetProperty("number").GetInt64();
+        var id = pr.TryGetProperty("id", out var idProp) && idProp.TryGetInt64(out var parsedId) ? parsedId : number;
+        var title = pr.GetProperty("title").GetString() ?? string.Empty;
+        var body = pr.TryGetProperty("body", out var b) ? b.GetString() ?? string.Empty : string.Empty;
+        var merged = pr.TryGetProperty("merged", out var m) && m.ValueKind == JsonValueKind.True;
+        var rawState = pr.TryGetProperty("state", out var st) ? st.GetString() ?? "open" : "open";
+        var state = merged ? "merged" : rawState.ToLowerInvariant();
+        var isDraft = (pr.TryGetProperty("draft", out var dr) && dr.ValueKind == JsonValueKind.True) ||
+            title.StartsWith("WIP:", StringComparison.OrdinalIgnoreCase);
+
+        var head = pr.GetProperty("head");
+        var @base = pr.GetProperty("base");
+        var sourceBranch = head.TryGetProperty("ref", out var hr) ? hr.GetString() ?? string.Empty : string.Empty;
+        var headSha = head.TryGetProperty("sha", out var hs) ? hs.GetString() ?? string.Empty : string.Empty;
+        var targetBranch = @base.TryGetProperty("ref", out var br) ? br.GetString() ?? string.Empty : string.Empty;
+        var baseSha = @base.TryGetProperty("sha", out var bs) ? bs.GetString() ?? string.Empty : string.Empty;
+        var mergeSha = pr.TryGetProperty("merge_commit_sha", out var ms) && ms.ValueKind == JsonValueKind.String ? ms.GetString() : null;
+
+        long? authorId = null;
+        string? authorLogin = null;
+        if (pr.TryGetProperty("user", out var u) && u.ValueKind == JsonValueKind.Object)
+        {
+            if (u.TryGetProperty("id", out var uid) && uid.TryGetInt64(out var parsedUid) && parsedUid > 0) authorId = parsedUid;
+            if (u.TryGetProperty("login", out var ulog)) authorLogin = ulog.GetString();
+        }
+
+        var htmlUrl = pr.TryGetProperty("html_url", out var url) ? url.GetString() : null;
+        bool? mergeable = pr.TryGetProperty("mergeable", out var mg) && mg.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? mg.GetBoolean()
+            : null;
+        DateTimeOffset? updatedAt = pr.TryGetProperty("updated_at", out var ua) && ua.ValueKind == JsonValueKind.String && DateTimeOffset.TryParse(ua.GetString(), out var parsedUa) ? parsedUa : null;
+        DateTimeOffset? mergedAt = pr.TryGetProperty("merged_at", out var ma) && ma.ValueKind == JsonValueKind.String && DateTimeOffset.TryParse(ma.GetString(), out var parsedMa) ? parsedMa : null;
+        DateTimeOffset? closedAt = pr.TryGetProperty("closed_at", out var ca) && ca.ValueKind == JsonValueKind.String && DateTimeOffset.TryParse(ca.GetString(), out var parsedCa) ? parsedCa : null;
+
+        return new ProviderPullRequestDto(
+            number, id, title, body, state, isDraft, merged,
+            sourceBranch, targetBranch, headSha, baseSha, mergeSha,
+            authorId, authorLogin, htmlUrl, mergeable, updatedAt, mergedAt, closedAt);
+    }
+
+    private static ProviderPullRequestFileDto ParsePrFile(JsonElement f)
+    {
+        var filename = f.TryGetProperty("filename", out var fn) ? fn.GetString() ?? string.Empty : string.Empty;
+        var prev = f.TryGetProperty("previous_filename", out var pf) && pf.ValueKind == JsonValueKind.String ? pf.GetString() : null;
+        var status = f.TryGetProperty("status", out var st) ? st.GetString() ?? "modified" : "modified";
+        var additions = f.TryGetProperty("additions", out var add) && add.ValueKind == JsonValueKind.Number ? add.GetInt32() : 0;
+        var deletions = f.TryGetProperty("deletions", out var del) && del.ValueKind == JsonValueKind.Number ? del.GetInt32() : 0;
+        var changes = f.TryGetProperty("changes", out var ch) && ch.ValueKind == JsonValueKind.Number ? ch.GetInt32() : additions + deletions;
+        return new ProviderPullRequestFileDto(filename, string.IsNullOrWhiteSpace(prev) ? null : prev, status, additions, deletions, changes);
     }
 }

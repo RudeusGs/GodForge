@@ -36,7 +36,26 @@ public interface IProjectIntelligenceStore
     Task<PagedResult<SceneSummaryDto>> GetScenesAsync(Guid projectId, string commitSha, string? search, int page, int pageSize, CancellationToken cancellationToken = default);
     Task<SceneDetailDto?> GetSceneDetailAsync(Guid projectId, string commitSha, Guid sceneId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<ScriptSummaryDto>> GetScriptsAsync(Guid projectId, string commitSha, string? search, CancellationToken cancellationToken = default);
-    Task<PagedResult<ProjectAssetDto>> GetAssetsAsync(Guid projectId, string commitSha, string? assetType, string? search, bool? onlyOrphans, bool? onlyDuplicates, int page, int pageSize, CancellationToken cancellationToken = default);
+    Task<PagedResult<ProjectAssetDto>> GetAssetsAsync(
+        Guid projectId,
+        string commitSha,
+        string? assetType,
+        string? search,
+        bool? onlyOrphans,
+        bool? onlyDuplicates,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken = default,
+        Guid? actorId = null,
+        string? moduleKey = null,
+        string? folderPrefix = null,
+        long? minSizeBytes = null,
+        long? maxSizeBytes = null,
+        int? minWidth = null,
+        int? maxWidth = null,
+        int? minHeight = null,
+        int? maxHeight = null,
+        string? sortBy = null);
     Task<BoundedDependencyGraphDto?> GetDependencyGraphAsync(Guid projectId, string? commitSha, string? nodeType, string? search, string? rootNodeKey, int depth, bool impactMode, CancellationToken cancellationToken = default);
     Task<RevisionHealthDto?> GetRevisionHealthAsync(Guid projectId, string? commitSha, CancellationToken cancellationToken = default);
     Task<RevisionComparisonDto?> CompareRevisionsAsync(Guid projectId, string baseCommitSha, string headCommitSha, DateTimeOffset now, CancellationToken cancellationToken = default);

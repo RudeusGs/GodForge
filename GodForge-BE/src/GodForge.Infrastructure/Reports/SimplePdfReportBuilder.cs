@@ -100,7 +100,7 @@ public sealed class SimplePdfReportBuilder : IReportDocumentBuilder
         else if (format == "csv")
         {
             var sb = new StringBuilder();
-            sb.AppendLine($"# GodForge Technical Report | Locale: {locale} | Org: {organizationName} | Project: {projectName} | Commit: {provenanceObj["commitSha"] ?? "N/A"} | Mode: {provenanceObj["executionMode"]} | Parser: {provenanceObj["parserVersion"]} | Rules: {provenanceObj["ruleSetVersion"]} | Generated: {provenanceObj["generatedAt"]}");
+            sb.AppendLine($"# GodForge Technical Report | Locale: {SanitizeCsvHeaderComment(locale)} | Org: {SanitizeCsvHeaderComment(organizationName)} | Project: {SanitizeCsvHeaderComment(projectName)} | Commit: {SanitizeCsvHeaderComment(provenanceObj["commitSha"]?.ToString() ?? "N/A")} | Mode: {SanitizeCsvHeaderComment(provenanceObj["executionMode"]?.ToString() ?? "full")} | Parser: {SanitizeCsvHeaderComment(provenanceObj["parserVersion"]?.ToString() ?? "1.0.0")} | Rules: {SanitizeCsvHeaderComment(provenanceObj["ruleSetVersion"]?.ToString() ?? "1.0.0")} | Generated: {SanitizeCsvHeaderComment(provenanceObj["generatedAt"]?.ToString() ?? "")}");
             sb.AppendLine("StableKey,RuleCode,Category,Severity,Status,Priority,FilePath,NodePath,Message,Recommendation");
             foreach (var f in health?.Findings ?? [])
             {
@@ -528,5 +528,24 @@ public sealed class SimplePdfReportBuilder : IReportDocumentBuilder
     }
 
     private static string Truncate(string s, int max) => s.Length <= max ? s : s[..(max - 3)] + "...";
-    private static string Csv(string value) => "\"" + value.Replace("\"", "\"\"") + "\"";
+
+    private static string SanitizeCsvHeaderComment(string value)
+        => string.IsNullOrEmpty(value)
+            ? string.Empty
+            : value.Replace('\r', ' ').Replace('\n', ' ');
+
+    internal static string Csv(string value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return "\"\"";
+
+        var normalized = value.Replace("\r\n", "\n").Replace('\r', '\n');
+        var trimmedStart = normalized.TrimStart(' ', '\t', '\n');
+        var needsFormulaNeutralization =
+            normalized[0] is '=' or '+' or '-' or '@' or '\t' or '\r' ||
+            (trimmedStart.Length > 0 && trimmedStart[0] is '=' or '+' or '-' or '@');
+
+        var safe = needsFormulaNeutralization ? "'" + normalized : normalized;
+        return "\"" + safe.Replace("\"", "\"\"") + "\"";
+    }
 }

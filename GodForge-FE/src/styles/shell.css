@@ -14,6 +14,18 @@
     color: var(--gf-text);
 }
 
+.app-shell.studio-canvas-shell {
+    --topbar-height: 46px;
+}
+
+.app-shell.studio-canvas-shell.rail-hidden {
+    --topbar-height: 0px;
+}
+
+.app-shell.studio-canvas-shell.rail-hidden .workspace-topbar {
+    display: none;
+}
+
 /* Skip link for keyboard accessibility */
 .skip-link {
     position: fixed;

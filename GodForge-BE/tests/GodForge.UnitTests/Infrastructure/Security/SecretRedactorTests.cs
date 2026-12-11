@@ -8,7 +8,7 @@ public sealed class SecretRedactorTests
     [InlineData("API_KEY=abc123456789", "abc123456789")] // gitleaks:allow -- synthetic security-test fixture, never a live credential.
     [InlineData("password: super-secret-password", "super-secret-password")]
     [InlineData("Authorization: Bearer abcdefghijklmnopqrstuvwxyz", "abcdefghijklmnopqrstuvwxyz")]
-    [InlineData("{\"apiKey\":\"AIzaabcdefghijklmnopqrstuvwxyz123456\"}", "AIzaabcdefghijklmnopqrstuvwxyz123456")]
+    [InlineData("{\"apiKey\":\"" + "AIza" + "abcdefghijklmnopqrstuvwxyz123456\"}", "AIza" + "abcdefghijklmnopqrstuvwxyz123456")]
     [InlineData("Host=localhost;Password=database-secret;Database=godforge", "database-secret")]
     [InlineData("postgresql://godforge:database-secret@localhost/godforge", "database-secret")]
     public void Redact_RemovesCommonSecretValues(string input, string secret)

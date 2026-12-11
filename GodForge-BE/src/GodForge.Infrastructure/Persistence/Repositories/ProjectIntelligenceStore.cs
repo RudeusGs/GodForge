@@ -17,7 +17,7 @@ namespace GodForge.Infrastructure.Persistence.Repositories;
 
 public sealed partial class ProjectIntelligenceStore(
     GodForgeDbContext context,
-    IObjectStorageService? objectStorage = null) : IProjectIntelligenceStore
+    IObjectStorageService? objectStorage = null) : IProjectIntelligenceStore, IProjectExplorationStore
 {
     public async Task<Guid> PersistParsedMetadataAsync(
         Guid projectId,
@@ -123,7 +123,7 @@ public sealed partial class ProjectIntelligenceStore(
             var importJson = a.ImportMetadata is not null ? JsonSerializer.Serialize(a.ImportMetadata) : null;
             var asset = Asset.Create(
                 repositoryId, snapshotId, metadataRun.Id, a.FilePath, a.FileName, a.AssetType,
-                a.FileSizeBytes, a.MimeType, null, null, a.FileHash, importJson);
+                a.FileSizeBytes, a.MimeType, a.DimensionsJson, null, a.FileHash, importJson);
             await context.Assets.AddAsync(asset, cancellationToken);
 
             if (a.ImportMetadata is not null)
@@ -208,18 +208,233 @@ public sealed partial class ProjectIntelligenceStore(
                 finding.RuleCode, finding.Severity, finding.Message, finding.FilePath, null, null, now));
         }
 
-        // 7. Refresh SearchDocuments for this project's latest index
-        var oldDocs = await context.SearchDocuments.Where(d => d.ProjectId == projectId).ToListAsync(cancellationToken);
-        if (oldDocs.Count > 0) context.SearchDocuments.RemoveRange(oldDocs);
-        if (searchDocs.Count > 0) await context.SearchDocuments.AddRangeAsync(searchDocs, cancellationToken);
+        // 6b. Persist immutable FindingOccurrence rows and update BranchFindingState for all branches containing this immutable commit.
+        var analyzedSnap = await context.RepositorySnapshots.AsNoTracking()
+            .FirstOrDefaultAsync(s => s.Id == snapshotId, cancellationToken);
+        var normalizedSnapBranch = string.IsNullOrWhiteSpace(analyzedSnap?.BranchName)
+            ? null
+            : analyzedSnap.BranchName.StartsWith("refs/heads/", StringComparison.Ordinal)
+                ? analyzedSnap.BranchName[11..]
+                : analyzedSnap.BranchName.Trim();
+        var analyzedRepo = await context.GitRepositories.AsNoTracking()
+            .FirstOrDefaultAsync(r => r.Id == repositoryId, cancellationToken);
 
-        var indexRun = SearchIndexRun.Create(projectId, snapshotId, jobId, now);
-        indexRun.MarkAsCompleted(searchDocs.Count, now);
-        await context.SearchIndexRuns.AddAsync(indexRun, cancellationToken);
+        // Use immutable Git commit timestamp (never solely snapshot creation time) for monotonic revision ordering.
+        var commitRecord = await context.GitCommits.AsNoTracking()
+            .FirstOrDefaultAsync(c => c.RepositoryId == repositoryId && c.Hash == commitSha, cancellationToken);
+        var evaluatedRevisionAt = commitRecord?.CommittedAt ?? analyzedSnap?.CreatedAt ?? now;
 
-        // 8. Update Project cached HealthScore & GodotVersion
-        var project = await context.Projects.FirstOrDefaultAsync(p => p.Id == projectId, cancellationToken);
-        project?.UpdateHealthScore(healthResult.OverallScore, now);
+        // Support the same immutable commit appearing on multiple branches (e.g. fast-forward merge to main).
+        var allBranchRefs = await context.GitRefs.AsNoTracking()
+            .Where(r => r.RepositoryId == repositoryId && r.Type == "branch")
+            .ToListAsync(cancellationToken);
+        var branchHeadMap = allBranchRefs.ToDictionary(r => r.Name, r => r.CommitHash, StringComparer.Ordinal);
+
+        var targetBranches = new HashSet<string>(StringComparer.Ordinal);
+        if (!string.IsNullOrWhiteSpace(normalizedSnapBranch))
+            targetBranches.Add(normalizedSnapBranch);
+        foreach (var br in allBranchRefs)
+        {
+            if (string.Equals(br.CommitHash, commitSha, StringComparison.OrdinalIgnoreCase))
+                targetBranches.Add(br.Name);
+        }
+
+        var occurrenceRunId = jobId ?? metadataRun.Id;
+        var observedKeys = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var finding in healthResult.Findings)
+        {
+            observedKeys.Add(finding.StableFindingKey);
+            await context.FindingOccurrences.AddAsync(
+                FindingOccurrence.Create(
+                    projectId, repositoryId, snapshotId, occurrenceRunId, commitSha, normalizedSnapBranch,
+                    finding.StableFindingKey, finding.RuleCode, finding.RuleVersion, healthResult.RuleSetVersion,
+                    finding.Severity, finding.Category, finding.FilePath, finding.NodePath, null,
+                    finding.Message, finding.EvidenceJson, finding.IsSuppressed, now),
+                cancellationToken);
+        }
+
+        if (targetBranches.Count > 0)
+        {
+            var branchList = targetBranches.ToList();
+            var existingBranchRows = await context.BranchFindingStates
+                .Where(b => b.ProjectId == projectId && branchList.Contains(b.BranchName))
+                .ToListAsync(cancellationToken);
+            var existingByBranchAndKey = existingBranchRows
+                .ToDictionary(b => (b.BranchName, b.StableFindingKey));
+
+            // Load latest prior occurrence rule metadata per finding key for rule-evaluation & version-compatibility checks.
+            var trackedFindingKeys = existingBranchRows.Select(b => b.StableFindingKey).Distinct(StringComparer.Ordinal).ToList();
+            var priorOccurrenceMeta = trackedFindingKeys.Count == 0
+                ? new Dictionary<string, (string RuleCode, string RuleSetVersion, string? FilePath)>(StringComparer.Ordinal)
+                : (await context.FindingOccurrences.AsNoTracking()
+                    .Where(o => o.ProjectId == projectId && trackedFindingKeys.Contains(o.StableFindingKey))
+                    .OrderByDescending(o => o.ObservedAt)
+                    .Select(o => new { o.StableFindingKey, o.RuleCode, o.RuleSetVersion, o.FilePath })
+                    .ToListAsync(cancellationToken))
+                  .GroupBy(o => o.StableFindingKey, StringComparer.Ordinal)
+                  .ToDictionary(g => g.Key, g => (g.First().RuleCode, g.First().RuleSetVersion, g.First().FilePath), StringComparer.Ordinal);
+
+            // Never assume every canonical rule ran: use only explicitly recorded rule evaluations.
+            var ruleEvaluationMap = (healthResult.RuleEvaluations ?? [])
+                .GroupBy(r => r.RuleCode, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+            var evaluatedRules = healthResult.EvaluatedRuleCodes ?? new HashSet<string>(StringComparer.Ordinal);
+
+            var isTruncatedOrLimited = parseResult.Diagnostics.Any(d =>
+                d.Code == "GODOT_PROJECT_FILE_MISSING" ||
+                d.Code.Contains("TRUNCATED", StringComparison.OrdinalIgnoreCase) ||
+                d.Code.Contains("LIMIT", StringComparison.OrdinalIgnoreCase) ||
+                d.Code.Contains("INCOMPLETE", StringComparison.OrdinalIgnoreCase) ||
+                d.Code.Contains("QUOTA", StringComparison.OrdinalIgnoreCase));
+
+            var isCompleteValidRun =
+                string.Equals(parseResult.ValidationStatus, "valid", StringComparison.OrdinalIgnoreCase) &&
+                parseResult.HasProjectGodot &&
+                parseResult.TotalFileCount > 0 &&
+                !isTruncatedOrLimited;
+
+            var erroredFilePaths = parseResult.Diagnostics
+                .Where(d => (string.Equals(d.Severity, "error", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(d.Severity, "critical", StringComparison.OrdinalIgnoreCase)) &&
+                            !string.IsNullOrWhiteSpace(d.FilePath))
+                .Select(d => d.FilePath!)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            static bool MajorVersionMatches(string? priorVersion, string currentVersion)
+            {
+                if (string.IsNullOrWhiteSpace(currentVersion)) return false;
+                if (string.IsNullOrWhiteSpace(priorVersion)) return true;
+                return string.Equals(priorVersion.Trim().Split('.')[0], currentVersion.Trim().Split('.')[0], StringComparison.Ordinal);
+            }
+
+            bool IsRuleSufficientlyEvaluated(string? ruleCode, string? findingFilePath)
+            {
+                if (string.IsNullOrWhiteSpace(ruleCode)) return false;
+                if (ruleEvaluationMap.TryGetValue(ruleCode, out var rec))
+                {
+                    if (string.Equals(rec.Status, RuleEvaluationStatus.Completed, StringComparison.Ordinal))
+                        return isCompleteValidRun;
+                    if (string.Equals(rec.Status, RuleEvaluationStatus.Partial, StringComparison.Ordinal))
+                    {
+                        // Partial evaluation (e.g. an unrelated file failed parsing) can verify absence ONLY if
+                        // the workspace was not truncated AND this finding's own file did not fail parsing.
+                        if (!isCompleteValidRun) return false;
+                        if (!string.IsNullOrWhiteSpace(findingFilePath) &&
+                            rec.FailedFilePaths is not null &&
+                            rec.FailedFilePaths.Contains(findingFilePath))
+                            return false;
+                        // If a global/file-less rule was partial, we cannot prove absence safely.
+                        return !string.IsNullOrWhiteSpace(findingFilePath);
+                    }
+                    // Skipped, unsupported, or failed rule evaluation never verifies absence.
+                    return false;
+                }
+
+                // Fallback when caller supplied explicit EvaluatedRuleCodes without detailed RuleEvaluations.
+                return isCompleteValidRun && evaluatedRules.Contains(ruleCode);
+            }
+
+            foreach (var branch in branchList)
+            {
+                var currentHeadSha = branchHeadMap.GetValueOrDefault(branch);
+                var isAuthoritativeHead = string.IsNullOrWhiteSpace(currentHeadSha) ||
+                                          string.Equals(currentHeadSha, commitSha, StringComparison.OrdinalIgnoreCase);
+
+                foreach (var finding in healthResult.Findings)
+                {
+                    if (existingByBranchAndKey.TryGetValue((branch, finding.StableFindingKey), out var bState))
+                    {
+                        // Never let an older/non-HEAD commit analysis overwrite already-evaluated authoritative branch HEAD state.
+                        if (!isAuthoritativeHead && !string.IsNullOrWhiteSpace(currentHeadSha) &&
+                            string.Equals(bState.LastEvaluatedCommitSha, currentHeadSha, StringComparison.OrdinalIgnoreCase))
+                            continue;
+
+                        bState.RecordObservedOnBranch(commitSha, finding.IsSuppressed, now, evaluatedRevisionAt);
+                    }
+                    else
+                    {
+                        var createdBranchState = BranchFindingState.CreateObserved(
+                            projectId, repositoryId, branch, finding.StableFindingKey,
+                            existingStates.GetValueOrDefault(finding.StableFindingKey)?.Id,
+                            commitSha, finding.IsSuppressed, now, evaluatedRevisionAt);
+                        await context.BranchFindingStates.AddAsync(createdBranchState, cancellationToken);
+                        existingByBranchAndKey[(branch, finding.StableFindingKey)] = createdBranchState;
+                    }
+                }
+
+                // Mark previously open findings on THIS branch that are absent as VerifiedFixed ONLY when:
+                // 1) This revision is authoritative (not stale behind already-evaluated branch HEAD),
+                // 2) The parse run is valid, complete, non-truncated, and covered the Godot project,
+                // 3) The exact finding rule actually completed (or partially covered this non-errored file),
+                // 4) Rule-set major versions are compatible, and
+                // 5) The relevant file had no parse error/critical diagnostic.
+                foreach (var bState in existingBranchRows.Where(b => string.Equals(b.BranchName, branch, StringComparison.Ordinal)))
+                {
+                    if (observedKeys.Contains(bState.StableFindingKey) ||
+                        bState.Status is not (BranchFindingStatus.Open or BranchFindingStatus.InProgress or BranchFindingStatus.Reopened))
+                        continue;
+
+                    if (!isAuthoritativeHead && !string.IsNullOrWhiteSpace(currentHeadSha) &&
+                        string.Equals(bState.LastEvaluatedCommitSha, currentHeadSha, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    var legacyMeta = existingStates.GetValueOrDefault(bState.StableFindingKey);
+                    var hasOccMeta = priorOccurrenceMeta.TryGetValue(bState.StableFindingKey, out var occMeta);
+                    var ruleCode = legacyMeta?.RuleCode ?? (hasOccMeta ? occMeta.RuleCode : null);
+                    var priorRuleSetVersion = hasOccMeta ? occMeta.RuleSetVersion : null;
+                    var findingFilePath = legacyMeta?.FilePath ?? (hasOccMeta ? occMeta.FilePath : null);
+
+                    var ruleEvaluated = IsRuleSufficientlyEvaluated(ruleCode, findingFilePath);
+                    var versionCompatible = MajorVersionMatches(priorRuleSetVersion, healthResult.RuleSetVersion);
+                    var fileHadParseError = !string.IsNullOrWhiteSpace(findingFilePath) && erroredFilePaths.Contains(findingFilePath);
+                    var regionEvaluated = ruleEvaluated && versionCompatible && !fileHadParseError;
+
+                    bState.MarkVerifiedAbsentOnBranch(commitSha, healthResult.RuleSetVersion, regionEvaluated, now, evaluatedRevisionAt);
+                }
+            }
+        }
+
+        // 7. Refresh SearchDocuments and Project cached HealthScore ONLY for authoritative current default-branch HEAD.
+        // Historical or out-of-order re-analyses must NEVER overwrite authoritative current-branch quality or search indexes.
+        var isDefaultBranchAnalysis = targetBranches.Count == 0 ||
+                                      analyzedRepo is null ||
+                                      targetBranches.Contains(analyzedRepo.DefaultBranch);
+        var defaultBranchHeadSha = analyzedRepo is not null
+            ? branchHeadMap.GetValueOrDefault(analyzedRepo.DefaultBranch)
+            : null;
+        var isAuthoritativeDefaultHead =
+            string.IsNullOrWhiteSpace(defaultBranchHeadSha) ||
+            string.Equals(defaultBranchHeadSha, commitSha, StringComparison.OrdinalIgnoreCase);
+
+        if (isDefaultBranchAnalysis && isAuthoritativeDefaultHead)
+        {
+            // Secondary chronological guard when GitRefs has not yet recorded HEAD: do not overwrite a newer indexed commit.
+            var latestIndexedCommitAt = await (
+                from sir in context.SearchIndexRuns.AsNoTracking()
+                join snap in context.RepositorySnapshots.AsNoTracking() on sir.SnapshotId equals snap.Id
+                join gc in context.GitCommits.AsNoTracking() on new { snap.RepositoryId, Hash = snap.CommitHash } equals new { gc.RepositoryId, gc.Hash }
+                where sir.ProjectId == projectId && sir.Status == RunStatus.Completed
+                orderby gc.CommittedAt descending
+                select (DateTimeOffset?)gc.CommittedAt
+            ).FirstOrDefaultAsync(cancellationToken);
+
+            var isNotOlderThanLatestIndexed = !latestIndexedCommitAt.HasValue || evaluatedRevisionAt >= latestIndexedCommitAt.Value;
+            if (isNotOlderThanLatestIndexed)
+            {
+                var oldDocs = await context.SearchDocuments.Where(d => d.ProjectId == projectId).ToListAsync(cancellationToken);
+                if (oldDocs.Count > 0) context.SearchDocuments.RemoveRange(oldDocs);
+                if (searchDocs.Count > 0) await context.SearchDocuments.AddRangeAsync(searchDocs, cancellationToken);
+
+                var indexRun = SearchIndexRun.Create(projectId, snapshotId, jobId, now);
+                indexRun.MarkAsCompleted(searchDocs.Count, now);
+                await context.SearchIndexRuns.AddAsync(indexRun, cancellationToken);
+
+                // 8. Update Project cached HealthScore strictly for authoritative default-branch HEAD.
+                var project = await context.Projects.FirstOrDefaultAsync(p => p.Id == projectId, cancellationToken);
+                project?.UpdateHealthScore(healthResult.OverallScore, now);
+            }
+        }
 
         return metadataRun.Id;
     }
@@ -669,7 +884,25 @@ public sealed partial class ProjectIntelligenceStore(
     }
 
     public async Task<PagedResult<ProjectAssetDto>> GetAssetsAsync(
-        Guid projectId, string commitSha, string? assetType, string? search, bool? onlyOrphans, bool? onlyDuplicates, int page, int pageSize, CancellationToken cancellationToken = default)
+        Guid projectId,
+        string commitSha,
+        string? assetType,
+        string? search,
+        bool? onlyOrphans,
+        bool? onlyDuplicates,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken = default,
+        Guid? actorId = null,
+        string? moduleKey = null,
+        string? folderPrefix = null,
+        long? minSizeBytes = null,
+        long? maxSizeBytes = null,
+        int? minWidth = null,
+        int? maxWidth = null,
+        int? minHeight = null,
+        int? maxHeight = null,
+        string? sortBy = null)
     {
         var meta = await ResolveLatestMetadataRunAsync(projectId, commitSha, cancellationToken);
         if (meta is null) return new PagedResult<ProjectAssetDto>([], page, pageSize, 0);
@@ -682,9 +915,62 @@ public sealed partial class ProjectIntelligenceStore(
             .GroupBy(a => a.FileHash, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
 
-        var vaultAssets = await context.VaultAssets.AsNoTracking()
+        var projectRoot = await context.CodeModules.AsNoTracking()
+            .Where(m => m.SnapshotId == meta.SnapshotId && m.MetadataRunId == meta.Id && m.ProjectRootPath != null)
+            .Select(m => m.ProjectRootPath!)
+            .FirstOrDefaultAsync(cancellationToken) ?? string.Empty;
+
+        // Per-file findings count on this revision
+        var latestReportId = await context.HealthReports.AsNoTracking()
+            .Where(h => h.ProjectId == projectId && h.SnapshotId == meta.SnapshotId)
+            .OrderByDescending(h => h.CreatedAt)
+            .Select(h => (Guid?)h.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+        var findingCountsByPath = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        if (latestReportId.HasValue)
+        {
+            var findingPaths = await context.HealthIssues.AsNoTracking()
+                .Where(i => i.ReportId == latestReportId.Value && i.FilePath != null && !i.IsSuppressed)
+                .Select(i => i.FilePath!)
+                .ToListAsync(cancellationToken);
+            foreach (var fp in findingPaths)
+            {
+                var norm = fp.Trim().Replace('\\', '/');
+                if (norm.StartsWith("res://", StringComparison.OrdinalIgnoreCase)) norm = norm[6..];
+                norm = norm.TrimStart('/');
+                findingCountsByPath[norm] = findingCountsByPath.GetValueOrDefault(norm) + 1;
+            }
+        }
+
+        // Security: only project Vault metadata for protected assets the current actor is authorized to read!
+        var rawVaultAssets = await context.VaultAssets.AsNoTracking()
             .Where(v => v.ProjectId == projectId && v.DeletedAt == null)
-            .ToDictionaryAsync(v => v.LogicalPath, StringComparer.OrdinalIgnoreCase, cancellationToken);
+            .ToListAsync(cancellationToken);
+
+        var vaultAssets = new Dictionary<string, VaultAsset>(StringComparer.OrdinalIgnoreCase);
+        if (rawVaultAssets.Count > 0)
+        {
+            HashSet<Guid> grantedAssetIds = [];
+            if (actorId.HasValue)
+            {
+                var nowUtc = DateTimeOffset.UtcNow;
+                var granted = await context.VaultAssetPermissions.AsNoTracking()
+                    .Where(p => p.SubjectType == "user" && p.SubjectId == actorId.Value && p.RevokedAt == null && (!p.ExpiresAt.HasValue || p.ExpiresAt.Value > nowUtc))
+                    .Select(p => p.VaultAssetId)
+                    .ToListAsync(cancellationToken);
+                grantedAssetIds = [.. granted];
+            }
+
+            foreach (var va in rawVaultAssets)
+            {
+                var visible = !actorId.HasValue
+                    || va.Visibility is "public" or "organization" or "project"
+                    || va.OwnerUserId == actorId.Value
+                    || (va.Visibility == "selected" && grantedAssetIds.Contains(va.Id));
+                if (visible)
+                    vaultAssets[va.LogicalPath] = va;
+            }
+        }
 
         var projected = allAssets.Select(a =>
         {
@@ -694,9 +980,26 @@ public sealed partial class ProjectIntelligenceStore(
             var isOrphan = usedBy.Count == 0 && !a.FileName.Equals("icon.svg", StringComparison.OrdinalIgnoreCase) && !a.FileName.Equals("icon.png", StringComparison.OrdinalIgnoreCase);
             vaultAssets.TryGetValue(resPath, out var va);
             if (va is null) vaultAssets.TryGetValue(a.FilePath, out va);
+
+            int? width = null, height = null;
+            if (!string.IsNullOrWhiteSpace(a.DimensionsJson))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(a.DimensionsJson);
+                    if (doc.RootElement.TryGetProperty("width", out var w) && w.TryGetInt32(out var wi)) width = wi;
+                    if (doc.RootElement.TryGetProperty("height", out var h) && h.TryGetInt32(out var hi)) height = hi;
+                }
+                catch (JsonException) { }
+            }
+
+            var modKey = CodeModuleProjection.ModuleKeyFor(a.FilePath, projectRoot);
+            var fCount = findingCountsByPath.GetValueOrDefault(a.FilePath);
+
             return new ProjectAssetDto(
                 a.Id, a.FilePath, a.FileName, a.AssetType, a.FileSizeBytes, a.MimeType, a.FileHash,
-                usedBy.Count, usedBy, isDup, isOrphan, va?.Id, va?.Visibility);
+                usedBy.Count, usedBy, isDup, isOrphan, va?.Id, va?.Visibility,
+                width, height, modKey, fCount);
         }).AsEnumerable();
 
         if (!string.IsNullOrWhiteSpace(assetType))
@@ -708,6 +1011,32 @@ public sealed partial class ProjectIntelligenceStore(
         }
         if (onlyOrphans == true) projected = projected.Where(a => a.IsOrphan);
         if (onlyDuplicates == true) projected = projected.Where(a => a.IsDuplicate);
+        if (!string.IsNullOrWhiteSpace(moduleKey))
+        {
+            var mk = moduleKey.Trim();
+            projected = projected.Where(a => string.Equals(a.ModuleKey, mk, StringComparison.OrdinalIgnoreCase));
+        }
+        if (!string.IsNullOrWhiteSpace(folderPrefix))
+        {
+            var fp = folderPrefix.Trim().Replace('\\', '/').Trim('/');
+            if (fp.Length > 0)
+                projected = projected.Where(a => a.FilePath.StartsWith(fp + "/", StringComparison.OrdinalIgnoreCase) || a.FilePath.Equals(fp, StringComparison.OrdinalIgnoreCase));
+        }
+        if (minSizeBytes.HasValue) projected = projected.Where(a => a.FileSizeBytes >= minSizeBytes.Value);
+        if (maxSizeBytes.HasValue) projected = projected.Where(a => a.FileSizeBytes <= maxSizeBytes.Value);
+        if (minWidth.HasValue) projected = projected.Where(a => a.Width.HasValue && a.Width.Value >= minWidth.Value);
+        if (maxWidth.HasValue) projected = projected.Where(a => a.Width.HasValue && a.Width.Value <= maxWidth.Value);
+        if (minHeight.HasValue) projected = projected.Where(a => a.Height.HasValue && a.Height.Value >= minHeight.Value);
+        if (maxHeight.HasValue) projected = projected.Where(a => a.Height.HasValue && a.Height.Value <= maxHeight.Value);
+
+        projected = (sortBy ?? "name").Trim().ToLowerInvariant() switch
+        {
+            "size" or "size_desc" => projected.OrderByDescending(a => a.FileSizeBytes).ThenBy(a => a.FilePath, StringComparer.OrdinalIgnoreCase),
+            "size_asc" => projected.OrderBy(a => a.FileSizeBytes).ThenBy(a => a.FilePath, StringComparer.OrdinalIgnoreCase),
+            "usage" or "usage_desc" => projected.OrderByDescending(a => a.UsageCount).ThenBy(a => a.FilePath, StringComparer.OrdinalIgnoreCase),
+            "usage_asc" => projected.OrderBy(a => a.UsageCount).ThenBy(a => a.FilePath, StringComparer.OrdinalIgnoreCase),
+            _ => projected.OrderBy(a => a.FilePath, StringComparer.OrdinalIgnoreCase)
+        };
 
         var list = projected.ToList();
         var paged = list.Skip((page - 1) * pageSize).Take(pageSize).ToList();

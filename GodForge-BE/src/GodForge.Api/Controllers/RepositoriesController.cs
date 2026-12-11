@@ -1,6 +1,7 @@
 using GodForge.Api.Contracts.Repositories;
 using GodForge.Application.Common.Interfaces;
 using GodForge.Application.Common.Models;
+using GodForge.Application.Features.Delivery;
 using GodForge.Application.Features.Repositories.Commands.LinkRepository;
 using GodForge.Application.Features.Repositories.Commands.ProvisionHostedRepository;
 using GodForge.Application.Features.Repositories.Commands.RecoverHostedRepository;
@@ -20,11 +21,13 @@ public sealed class RepositoriesController : BaseApiController
 {
     private readonly IMediator _mediator;
     private readonly ICurrentUser _currentUser;
+    private readonly IDeliveryPlatformService? _delivery;
 
-    public RepositoriesController(IMediator mediator, ICurrentUser currentUser)
+    public RepositoriesController(IMediator mediator, ICurrentUser currentUser, IDeliveryPlatformService? delivery = null)
     {
         _mediator = mediator;
         _currentUser = currentUser;
+        _delivery = delivery;
     }
 
     /// <summary>
@@ -145,8 +148,20 @@ public sealed class RepositoriesController : BaseApiController
         => HandleResult(await _mediator.Send(new BranchProtectionRequest(projectId, ActorId, branch, body.Enabled), cancellationToken));
 
     [HttpGet("/api/v1/projects/{projectId:guid}/repository/branches")]
-    public Task<IActionResult> Branches(Guid projectId, CancellationToken cancellationToken, int page = 1, int pageSize = 20)
-        => Browse(new(projectId, ActorId, RepositoryBrowseOperation.Branches, Page: page, PageSize: pageSize), cancellationToken);
+    public async Task<IActionResult> Branches(Guid projectId, CancellationToken cancellationToken, int page = 1, int pageSize = 20, [FromQuery] bool enriched = false)
+    {
+        if (enriched && _delivery is not null)
+            return HandleResult(await _delivery.GetEnrichedBranchesAsync(projectId, ActorId, page, pageSize, cancellationToken));
+        return await Browse(new(projectId, ActorId, RepositoryBrowseOperation.Branches, Page: page, PageSize: pageSize), cancellationToken);
+    }
+
+    [HttpPost("/api/v1/projects/{projectId:guid}/repository/branches")]
+    public async Task<IActionResult> CreateBranch(Guid projectId, [FromBody] CreateBranchRequestDto request, CancellationToken cancellationToken)
+        => HandleResult(await _delivery!.CreateBranchAsync(projectId, ActorId, request, CorrelationId, cancellationToken));
+
+    [HttpGet("/api/v1/projects/{projectId:guid}/repository/diff")]
+    public async Task<IActionResult> GetDiff(Guid projectId, [FromQuery] string baseSha, [FromQuery] string headSha, CancellationToken cancellationToken)
+        => HandleResult(await _delivery!.GetRevisionDiffAsync(projectId, ActorId, baseSha, headSha, cancellationToken));
 
     [HttpGet("/api/v1/projects/{projectId:guid}/repository/commits")]
     public Task<IActionResult> Commits(Guid projectId, CancellationToken cancellationToken, string? branch = null, int page = 1, int pageSize = 20)
@@ -159,6 +174,97 @@ public sealed class RepositoriesController : BaseApiController
     [HttpGet("/api/v1/projects/{projectId:guid}/repository/blob")]
     public Task<IActionResult> Blob(Guid projectId, CancellationToken cancellationToken, string? commitSha = null, string path = "")
         => Browse(new(projectId, ActorId, RepositoryBrowseOperation.Blob, CommitSha: commitSha, Path: path), cancellationToken);
+
+    /// <summary>
+    /// Returns an authorized, safely decoded and aspect-preserving binary thumbnail (64, 128, 256, or 512px)
+    /// for an ordinary Git image or a revision-pinned protected Asset Vault image.
+    /// </summary>
+    [HttpGet("/api/v1/projects/{projectId:guid}/repository/media/preview")]
+    public async Task<IActionResult> MediaPreview(
+        Guid projectId,
+        [FromQuery] string commitSha,
+        [FromQuery] string path,
+        [FromQuery] int size = 256,
+        [FromQuery] bool pixelArt = false,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await _mediator.Send(
+            new GodForge.Application.Features.Media.GetMediaPreviewQuery(projectId, ActorId, commitSha, path, size, pixelArt),
+            cancellationToken);
+        if (!result.IsSuccess) return HandleResult(result);
+
+        return BuildSafeMediaResponse(result.Value, asAttachment: false);
+    }
+
+    /// <summary>
+    /// Returns the authorized original verified image or audio asset at the exact Git commit or revision-pinned Vault version.
+    /// </summary>
+    [HttpGet("/api/v1/projects/{projectId:guid}/repository/media/original")]
+    public async Task<IActionResult> MediaOriginal(
+        Guid projectId,
+        [FromQuery] string commitSha,
+        [FromQuery] string path,
+        [FromQuery] bool download = false,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await _mediator.Send(
+            new GodForge.Application.Features.Media.GetMediaOriginalQuery(projectId, ActorId, commitSha, path),
+            cancellationToken);
+        if (!result.IsSuccess) return HandleResult(result);
+
+        return BuildSafeMediaResponse(result.Value, asAttachment: download);
+    }
+
+    /// <summary>
+    /// Returns verified media metadata (dimensions, MIME, SHA-256, source, protected version, .import &amp; Godot Sprite/TileSet metadata).
+    /// </summary>
+    [HttpGet("/api/v1/projects/{projectId:guid}/repository/media/metadata")]
+    public async Task<IActionResult> MediaMetadata(
+        Guid projectId,
+        [FromQuery] string commitSha,
+        [FromQuery] string path,
+        CancellationToken cancellationToken = default)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        return HandleResult(await _mediator.Send(
+            new GodForge.Application.Features.Media.GetMediaMetadataQuery(projectId, ActorId, commitSha, path),
+            cancellationToken));
+    }
+
+    /// <summary>
+    /// Compares a media asset across two exact Git revisions, including RGBA pixel equivalence and dimension/size deltas.
+    /// </summary>
+    [HttpGet("/api/v1/projects/{projectId:guid}/repository/media/compare")]
+    public async Task<IActionResult> CompareMedia(
+        Guid projectId,
+        [FromQuery] string baseCommitSha,
+        [FromQuery] string headCommitSha,
+        [FromQuery] string path,
+        [FromQuery] string? basePath = null,
+        CancellationToken cancellationToken = default)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        return HandleResult(await _mediator.Send(
+            new GodForge.Application.Features.Media.CompareMediaRevisionsQuery(projectId, ActorId, baseCommitSha, headCommitSha, path, basePath),
+            cancellationToken));
+    }
+
+    private IActionResult BuildSafeMediaResponse(GodForge.Application.Features.Media.MediaPreviewBinaryResult media, bool asAttachment)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        Response.Headers["X-Content-Type-Options"] = "nosniff";
+        Response.Headers["X-GodForge-Media-Source"] = media.Source;
+        Response.Headers["X-GodForge-Content-Sha256"] = media.ContentSha256;
+        Response.Headers["X-GodForge-Cache-Hit"] = media.CacheHit ? "true" : "false";
+        if (media.Width.HasValue) Response.Headers["X-GodForge-Media-Width"] = media.Width.Value.ToString();
+        if (media.Height.HasValue) Response.Headers["X-GodForge-Media-Height"] = media.Height.Value.ToString();
+        if (media.IsSanitizedSvg)
+            Response.Headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
+        return asAttachment
+            ? File(media.Bytes, media.ContentType, media.FileName)
+            : File(media.Bytes, media.ContentType);
+    }
 
     private async Task<IActionResult> Browse(BrowseRepositoryQuery query, CancellationToken cancellationToken)
     {

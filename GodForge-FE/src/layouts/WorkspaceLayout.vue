@@ -44,7 +44,7 @@ const current = computed(() => destinations.find(item => item.name === route.nam
 // the command palette, but they do not compete for rail space.
 const links = computed(() => railedDestinations.filter(item => item.scope === scope.value && permitted(item, org.value, project.value)));
 const groups = computed(() => {
-    const order = ['workspace', 'project', 'explore', 'quality', 'manage', 'account'];
+    const order = ['workspace', 'project', 'delivery', 'explore', 'quality', 'manage', 'account'];
     const present = [...new Set(links.value.map(item => item.group))];
     return present.sort((a, b) => {
         const ai = order.indexOf(a); const bi = order.indexOf(b);
@@ -123,9 +123,21 @@ const lastWorkspace = ref('/dashboard');
 const collapseKey = 'godforge:rail:' + auth.user?.id;
 const preference = ref<boolean>();
 try { const saved = localStorage.getItem(collapseKey); if (saved !== null) preference.value = saved === '1'; } catch { /* optional */ }
-const collapsed = computed(() => preference.value ?? ['canvas','editor'].includes(String(route.meta.layout)));
+const isCanvasLayout = computed(() => String(route.meta.layout) === 'canvas');
+const canvasRailExpanded = ref(false);
+watch(() => route.path, () => {
+    canvasRailExpanded.value = false;
+});
+const collapsed = computed(() => {
+    if (isCanvasLayout.value) return !canvasRailExpanded.value;
+    return preference.value ?? ['canvas', 'editor'].includes(String(route.meta.layout));
+});
 function toggleRail() {
     if (focus.value) { focus.value = false; return; }
+    if (isCanvasLayout.value) {
+        canvasRailExpanded.value = !canvasRailExpanded.value;
+        return;
+    }
     preference.value = !collapsed.value;
     try { localStorage.setItem(collapseKey, preference.value ? '1' : '0'); } catch { /* optional */ }
 }
@@ -165,7 +177,7 @@ function escape() {
 }
 </script>
 <template>
-    <div class="app-shell" :class="{ 'rail-small': collapsed, 'rail-hidden': focus, 'drawer-open': drawer }" @keydown.esc="escape">
+    <div class="app-shell" :class="{ 'rail-small': collapsed, 'rail-hidden': focus, 'drawer-open': drawer, 'studio-canvas-shell': isCanvasLayout }" @keydown.esc="escape">
         <a href="#workspace-main" class="skip-link">{{ t('common.nav.skipToWorkspace') }}</a>
         <header class="workspace-topbar">
             <button class="gf-icon-btn desktop-rail" :aria-label="t(collapsed || focus ? 'common.nav.expandSidebar' : 'common.nav.collapseSidebar')" @click="toggleRail"><i class="bi bi-layout-sidebar" /></button>
@@ -247,7 +259,7 @@ function escape() {
                 </div>
             </main>
         </div>
-        <ProjectAssistant v-if="scope === 'project' && project && org && !pending && !failure && !denied" v-show="route.name !== 'projectAiAdvisory'" :key="identity" />
+        <ProjectAssistant v-if="scope === 'project' && project && org && !pending && !failure && !denied" v-show="route.name !== 'projectAiAdvisory' && !isCanvasLayout" :key="identity" />
     </div>
 </template>
 <style src="../styles/shell.css"></style>

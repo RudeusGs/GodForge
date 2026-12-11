@@ -15,7 +15,7 @@ public sealed partial class GitWorkspaceService : IRepositoryWorkspaceService, I
 {
     private static readonly Dictionary<Guid, RepositoryLockEntry> RepositoryLocks = new();
     private static readonly object RepositoryLocksSync = new();
-    private static readonly TimeSpan InitialLimitMonitorInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan InitialLimitMonitorInterval = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan MaximumLimitMonitorInterval = TimeSpan.FromSeconds(30);
     private const int MaximumCapturedGitOutputCharacters = 64 * 1024;
 
@@ -198,7 +198,7 @@ public sealed partial class GitWorkspaceService : IRepositoryWorkspaceService, I
                         "--filter=blob:none", "--no-checkout",
                         "--branch", branch, "--", remoteUrl, workspacePath);
                 await RunGitAsync(cloneArgs, cancellationToken, workspacePath, gitContext);
-                await EnsureRemoteTreeFileCountAsync(workspacePath, "HEAD", cancellationToken);
+                await EnsureRemoteTreeLimitsAsync(workspacePath, "HEAD", checkBlobSizes: isHostedForgejo, cancellationToken);
                 await RunGitAsync(
                     BuildNetworkArguments(remote,
                         "-C", workspacePath, "checkout", "-B", branch, "HEAD"),
@@ -226,15 +226,16 @@ public sealed partial class GitWorkspaceService : IRepositoryWorkspaceService, I
                 await RunGitAsync(
                     new[] { "-C", workspacePath, "remote", "set-url", "origin", remoteUrl },
                     cancellationToken);
+                var refspec = $"+refs/heads/{branch}:refs/remotes/origin/{branch}";
                 var fetchArgs = isHostedForgejo
                     ? BuildNetworkArguments(remote,
-                        "-C", workspacePath, "fetch", "--prune", "--depth", "50",
-                        "origin", branch)
+                        "-C", workspacePath, "fetch", "--no-tags", "--depth", "50",
+                        "origin", refspec)
                     : BuildNetworkArguments(remote,
-                        "-C", workspacePath, "fetch", "--prune", "--depth", "50",
-                        "--filter=blob:none", "origin", branch);
+                        "-C", workspacePath, "fetch", "--no-tags", "--depth", "50",
+                        "--filter=blob:none", "origin", refspec);
                 await RunGitAsync(fetchArgs, cancellationToken, workspacePath, gitContext);
-                await EnsureRemoteTreeFileCountAsync(workspacePath, $"origin/{branch}", cancellationToken);
+                await EnsureRemoteTreeLimitsAsync(workspacePath, $"origin/{branch}", checkBlobSizes: isHostedForgejo, cancellationToken);
                 await RunGitAsync(
                     BuildNetworkArguments(remote,
                         "-C", workspacePath, "checkout", "-B", branch, $"origin/{branch}"),
@@ -258,7 +259,7 @@ public sealed partial class GitWorkspaceService : IRepositoryWorkspaceService, I
                     ? await ValidateHostedRemoteUrlAsync(remoteUrl, cancellationToken)
                     : await ValidateRemoteUrlAsync(remoteUrl, cancellationToken);
                 await RunGitAsync(BuildNetworkArguments(remote, "-C", workspacePath, "fetch", "--no-tags", "--depth", "50", "origin", targetCommitSha), cancellationToken, workspacePath, gitContext);
-                await EnsureRemoteTreeFileCountAsync(workspacePath, targetCommitSha, cancellationToken);
+                await EnsureRemoteTreeLimitsAsync(workspacePath, targetCommitSha, checkBlobSizes: isHostedForgejo, cancellationToken);
                 await RunGitAsync(BuildNetworkArguments(remote, "-C", workspacePath, "checkout", "--detach", targetCommitSha), cancellationToken, workspacePath, gitContext);
                 await RunGitAsync(new[] { "-C", workspacePath, "clean", "-ffd" }, cancellationToken);
             }
@@ -325,16 +326,20 @@ public sealed partial class GitWorkspaceService : IRepositoryWorkspaceService, I
         }
     }
 
-    private async Task EnsureRemoteTreeFileCountAsync(
+    private async Task EnsureRemoteTreeLimitsAsync(
         string workspacePath,
         string treeish,
+        bool checkBlobSizes,
         CancellationToken cancellationToken)
     {
-        // Tree objects contain paths but not reliable blob sizes. Asking Git for
-        // `ls-tree -l` can lazily download omitted blobs in a partial clone, which
-        // would defeat the pre-check. Stream NUL-delimited paths and terminate as
-        // soon as the configured limit is exceeded instead of buffering the tree.
-        var arguments = new[] { "-C", workspacePath, "ls-tree", "-r", "-z", "--name-only", treeish };
+        // On partial clones (--filter=blob:none), asking Git for `ls-tree -l` would lazily fetch
+        // omitted blobs and defeat the pre-check, so stream NUL-delimited paths for file counts
+        // while the 250ms workspace monitor enforces size live during checkout. On hosted clones
+        // (where objects are already fetched locally), inspect exact blob sizes BEFORE checkout
+        // unpacks files onto disk so oversized working trees are aborted pre-checkout.
+        var arguments = checkBlobSizes
+            ? new[] { "-C", workspacePath, "ls-tree", "-r", "-l", "-z", treeish }
+            : new[] { "-C", workspacePath, "ls-tree", "-r", "-z", "--name-only", treeish };
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(_settings.GitCommandTimeoutSeconds));
         using var process = new Process { StartInfo = CreateGitStartInfo(arguments) };
@@ -350,17 +355,30 @@ public sealed partial class GitWorkspaceService : IRepositoryWorkspaceService, I
 
         try
         {
-            var exceedsLimit = await ExceedsNullDelimitedEntryLimitAsync(
-                process.StandardOutput.BaseStream,
-                _settings.MaxFiles,
-                timeout.Token);
-            if (exceedsLimit)
+            string? violationMessage = null;
+            if (checkBlobSizes)
+            {
+                violationMessage = await CheckLsTreeLongLimitsAsync(
+                    process.StandardOutput.BaseStream,
+                    _settings.MaxFiles,
+                    _settings.MaxRepositoryBytes,
+                    timeout.Token);
+            }
+            else if (await ExceedsNullDelimitedEntryLimitAsync(
+                         process.StandardOutput.BaseStream,
+                         _settings.MaxFiles,
+                         timeout.Token))
+            {
+                violationMessage = "Repository exceeds the configured file-count limit.";
+            }
+
+            if (violationMessage is not null)
             {
                 TryKill(process);
                 await WaitForExitAfterKillAsync(process);
                 _ = await stderrTask;
                 DeleteWorkspace(workspacePath);
-                throw new RepositoryLimitExceededException("Repository exceeds the configured file-count limit.");
+                throw new RepositoryLimitExceededException(violationMessage);
             }
 
             await process.WaitForExitAsync(timeout.Token);
@@ -496,6 +514,73 @@ public sealed partial class GitWorkspaceService : IRepositoryWorkspaceService, I
         }
     }
 
+    internal static async Task<string?> CheckLsTreeLongLimitsAsync(
+        Stream stream,
+        int maximumEntries,
+        long maximumBytes,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        var buffer = ArrayPool<byte>.Shared.Rent(16 * 1024);
+        var record = new List<byte>(256);
+        try
+        {
+            var entryCount = 0;
+            long totalBytes = 0;
+            while (true)
+            {
+                var bytesRead = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken);
+                if (bytesRead == 0)
+                    return null;
+
+                for (var index = 0; index < bytesRead; index++)
+                {
+                    var b = buffer[index];
+                    if (b != 0)
+                    {
+                        if (record.Count < 4096)
+                            record.Add(b);
+                        continue;
+                    }
+
+                    entryCount++;
+                    if (entryCount > maximumEntries)
+                        return "Repository exceeds the configured file-count limit.";
+
+                    // Format: "<mode> <type> <object> <size>\t<path>"
+                    var line = Encoding.UTF8.GetString(record.ToArray());
+                    record.Clear();
+                    var tabIndex = line.IndexOf('\t');
+                    if (tabIndex > 0)
+                    {
+                        var meta = line[..tabIndex].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                        if (meta.Length >= 4 &&
+                            string.Equals(meta[1], "blob", StringComparison.Ordinal) &&
+                            long.TryParse(meta[3], out var blobSize) &&
+                            blobSize > 0)
+                        {
+                            try
+                            {
+                                totalBytes = checked(totalBytes + blobSize);
+                            }
+                            catch (OverflowException)
+                            {
+                                return "Repository exceeds the configured processing size limit.";
+                            }
+
+                            if (totalBytes > maximumBytes)
+                                return "Repository exceeds the configured processing size limit.";
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
     private static ProcessStartInfo CreateGitStartInfo(
         IReadOnlyCollection<string> arguments,
         GitExecutionContext? gitContext = null)
@@ -509,6 +594,24 @@ public sealed partial class GitWorkspaceService : IRepositoryWorkspaceService, I
             CreateNoWindow = true
         };
         ConfigureGitEnvironment(startInfo, gitContext);
+
+        // Enforce defense-in-depth safety flags on every managed Git invocation:
+        // disable hooks, symlinks, submodule recursion, and file:// protocol traversal.
+        var nullDevice = OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
+        foreach (var flag in new[]
+                 {
+                     "-c", "core.symlinks=false",
+                     "-c", $"core.hooksPath={nullDevice}",
+                     "-c", "submodule.recurse=false",
+                     "-c", "protocol.file.allow=never",
+                     "-c", "fetch.fsckObjects=true",
+                     "-c", "transfer.fsckObjects=true",
+                     "-c", "advice.detachedHead=false"
+                 })
+        {
+            startInfo.ArgumentList.Add(flag);
+        }
+
         foreach (var argument in arguments)
             startInfo.ArgumentList.Add(argument);
         return startInfo;

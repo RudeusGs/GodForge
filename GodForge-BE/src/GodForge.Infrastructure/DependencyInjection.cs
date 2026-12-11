@@ -64,6 +64,7 @@ public static class DependencyInjection
         services.AddScoped<GodForge.Application.Features.AssetVault.IProtectedAssetPolicyService, ProtectedAssetPolicyService>();
         services.AddSingleton<ProtectedAssetGuardInstaller>();
         services.AddScoped<GodForge.Application.Features.Collaboration.ICollaborationStore, CollaborationStore>();
+        services.AddScoped<GodForge.Application.Features.Delivery.IDeliveryPlatformService, GodForge.Infrastructure.Delivery.DeliveryPlatformService>();
         services.AddSingleton<GodForge.Application.Features.Collaboration.IReportDocumentBuilder, GodForge.Infrastructure.Reports.SimplePdfReportBuilder>();
         services.AddScoped<IActivityRepository, ActivityRepository>();
         services.AddScoped<INotificationRepository, NotificationRepository>();
@@ -251,7 +252,8 @@ public static class DependencyInjection
             services.AddDistributedMemoryCache();
         }
 
-        services.AddSingleton<IWorkspaceRealtimePublisher, RedisWorkspaceRealtimePublisher>();
+        services.AddSingleton<RedisWorkspaceRealtimePublisher>();
+        services.AddSingleton<IWorkspaceRealtimePublisher>(sp => sp.GetRequiredService<RedisWorkspaceRealtimePublisher>());
 
         services.AddMemoryCache();
         services.AddSingleton<ICacheService, GodForge.Infrastructure.Caching.RedisCacheService>();
@@ -261,14 +263,20 @@ public static class DependencyInjection
             serviceProvider.GetRequiredService<IDistributedCache>(),
             serviceProvider.GetRequiredService<IOptions<JwtSettings>>(),
             serviceProvider.GetRequiredService<ILogger<SessionValidationService>>(),
-            enablePositiveCache: !string.IsNullOrWhiteSpace(redisConfiguration)));
+            enablePositiveCache: !string.IsNullOrWhiteSpace(redisConfiguration),
+            realtime: serviceProvider.GetService<IWorkspaceRealtimePublisher>()));
 
         services.AddSingleton<ISecretRedactor, SecretRedactor>();
         services.AddScoped<IRepositoryContextBuilder, RepositoryContextBuilder>();
         services.AddScoped<IDeterministicProjectAnalyzer, DeterministicProjectAnalyzer>();
         services.AddScoped<IGodotParserEngine, GodotParserEngine>();
         services.AddSingleton<IDeterministicHealthEngine, DeterministicHealthEngine>();
-        services.AddScoped<IProjectIntelligenceStore, ProjectIntelligenceStore>();
+        services.AddScoped<ProjectIntelligenceStore>();
+        services.AddScoped<IProjectIntelligenceStore>(sp => sp.GetRequiredService<ProjectIntelligenceStore>());
+        services.AddScoped<IProjectExplorationStore>(sp => sp.GetRequiredService<ProjectIntelligenceStore>());
+        services.AddScoped<IAiContextExportGenerator, GodForge.Infrastructure.Reports.AiContextExportGenerator>();
+        services.AddSingleton<GodForge.Infrastructure.Media.MediaPreviewProcessor>();
+        services.AddScoped<GodForge.Application.Features.Media.IUnifiedMediaPreviewService, GodForge.Infrastructure.Media.UnifiedMediaPreviewService>();
         services.AddScoped<IDependencyGraphBuilder, DependencyGraphBuilder>();
         services.AddSingleton<IRepositoryLockProvider, PostgresRepositoryLockProvider>();
         services.AddScoped<IRepositoryWorkspaceService, GitWorkspaceService>();

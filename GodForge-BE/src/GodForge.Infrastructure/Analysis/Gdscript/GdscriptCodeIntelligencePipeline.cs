@@ -85,6 +85,8 @@ public sealed class GdscriptCodeIntelligencePipeline
         var scopePathsByFile = new Dictionary<string, IReadOnlyDictionary<int, string>>(StringComparer.Ordinal);
 
         // Stage 1 + 2 + 3: extract declarations and usages for every file.
+        // Hoist resource target map outside the loop to keep extraction O(N) instead of O(N^2).
+        var resourceTargets = BuildResourceTargets(files, projectRootPath);
         foreach (var (filePath, source) in files.OrderBy(kv => kv.Key, StringComparer.Ordinal))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -117,7 +119,7 @@ public sealed class GdscriptCodeIntelligencePipeline
                 filePath,
                 source,
                 scopeResolver,
-                BuildResourceTargets(files, projectRootPath),
+                resourceTargets,
                 _symbolExtractor.ScopePathOfLine);
             rawReferences.AddRange(fileReferences);
         }

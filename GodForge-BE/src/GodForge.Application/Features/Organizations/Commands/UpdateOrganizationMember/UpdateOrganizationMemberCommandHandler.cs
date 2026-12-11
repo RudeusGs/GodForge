@@ -3,6 +3,7 @@ using GodForge.Application.Common.Interfaces.Repositories;
 using GodForge.Application.Common.Models;
 using GodForge.Application.Common.Security;
 using GodForge.Application.Common.Text;
+using GodForge.Application.Features.Delivery;
 using GodForge.Application.Features.Organizations.DTOs;
 using GodForge.Domain.Entities.Core;
 using GodForge.Domain.Enums;
@@ -15,6 +16,8 @@ public sealed class UpdateOrganizationMemberCommandHandler : OrganizationCommand
     private readonly IUserRepository _users;
     private readonly IAuditWriter _auditWriter;
     private readonly IClock _clock;
+    private readonly IDeliveryPlatformService? _delivery;
+    private readonly IWorkspaceRealtimePublisher? _realtime;
 
     public UpdateOrganizationMemberCommandHandler(
         IOrganizationRepository organizations,
@@ -23,11 +26,15 @@ public sealed class UpdateOrganizationMemberCommandHandler : OrganizationCommand
         IUnitOfWork unitOfWork,
         IUserRepository users,
         IAuditWriter auditWriter,
-        IClock clock) : base(organizations, members, projectMembers, unitOfWork)
+        IClock clock,
+        IDeliveryPlatformService? delivery = null,
+        IWorkspaceRealtimePublisher? realtime = null) : base(organizations, members, projectMembers, unitOfWork)
     {
         _users = users;
         _auditWriter = auditWriter;
         _clock = clock;
+        _delivery = delivery;
+        _realtime = realtime;
     }
 
     public async Task<Result<OrganizationMemberDto>> Handle(UpdateOrganizationMemberCommand request, CancellationToken cancellationToken)
@@ -87,7 +94,17 @@ public sealed class UpdateOrganizationMemberCommandHandler : OrganizationCommand
             target.Change(newRole, newStatus, request.ActorId, request.Version, now);
 
             if (newStatus == MembershipStatus.Suspended)
+            {
                 await _projectMembers.SuspendAllForOrganizationUserAsync(request.OrganizationId, request.UserId, now, cancellationToken);
+                if (_delivery is not null)
+                {
+                    foreach (var affectedProjectId in affectedProjectIds)
+                    {
+                        await _delivery.HandleMemberAccessRevokedAsync(
+                            affectedProjectId, request.UserId, "Organization membership suspended", cancellationToken);
+                    }
+                }
+            }
 
             await _auditWriter.WriteAuditAsync(
                 request.ActorId, null, "organization.member_updated", "organization-member", target.Id, "succeeded",
@@ -98,6 +115,24 @@ public sealed class UpdateOrganizationMemberCommandHandler : OrganizationCommand
                 return await RollbackAsync<OrganizationMemberDto>(save, cancellationToken);
 
             await _unitOfWork.CommitTransactionAsync(cancellationToken);
+            if (newStatus == MembershipStatus.Suspended && _realtime is not null)
+            {
+                try
+                {
+                    await _realtime.PublishControlEventAsync(
+                        new WorkspaceRealtimeControlEvent(
+                            WorkspaceAccessRevocationScope.OrganizationMembership,
+                            UserId: request.UserId,
+                            OrganizationId: request.OrganizationId,
+                            ProjectIds: affectedProjectIds,
+                            Reason: "organization.member_suspended"),
+                        cancellationToken);
+                }
+                catch
+                {
+                    // Best-effort push; delivery-time revalidation remains authoritative.
+                }
+            }
             return OrganizationMemberDto.From(target, targetUser);
         }
         catch

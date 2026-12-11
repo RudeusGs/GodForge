@@ -5,7 +5,6 @@ import type { GraphMode } from '@/features/graph/graphTypes';
 
 const props = defineProps<{
     modelValue: GraphMode;
-    /** Disables the selector while a refetch is in flight. */
     disabled?: boolean;
 }>();
 
@@ -27,25 +26,26 @@ function select(mode: GraphMode) {
     <div
         role="group"
         :aria-label="t('intelligence.graph.modes.selectorLabel')"
-        class="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-md border border-[var(--gf-border-strong)] bg-[var(--gf-surface-secondary)] p-0.5"
+        class="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-[var(--gf-border)] bg-[var(--gf-canvas)] p-0.5"
+        data-testid="graph-mode-selector"
     >
         <button
             v-for="mode in GRAPH_MODES"
             :key="mode"
             type="button"
-            class="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-60"
+            class="inline-flex h-7 items-center gap-1.5 rounded px-2 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-60"
             :class="modelValue === mode
                 ? 'bg-[var(--gf-surface)] text-[var(--gf-brand)] shadow-[var(--gf-shadow-xs)]'
                 : 'text-[var(--gf-text-secondary)] hover:text-[var(--gf-text)]'"
             :aria-pressed="modelValue === mode"
             :aria-current="modelValue === mode ? 'true' : undefined"
             :disabled="disabled"
-            :title="t(`intelligence.graph.modes.${mode}Desc`)"
+            :title="`${t(`intelligence.graph.modes.${mode}`)} — ${t(`intelligence.graph.modes.${mode}Desc`)}`"
             :data-graph-mode="mode"
             @click="select(mode)"
         >
-            <i class="bi text-[11px]" :class="graphModeIconClass(mode)" aria-hidden="true" />
-            <span class="hidden lg:inline">{{ t(`intelligence.graph.modes.${mode}`) }}</span>
+            <i class="bi text-xs" :class="graphModeIconClass(mode)" aria-hidden="true" />
+            <span class="hidden xl:inline">{{ t(`intelligence.graph.modes.${mode}`) }}</span>
         </button>
     </div>
 </template>

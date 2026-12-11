@@ -18,6 +18,7 @@ const router = createRouter({
             meta: { requiresAuth: true },
             children: [
                 { path: '/my-projects', name: 'myProjects', component: () => import('../views/MyProjectsView.vue') },
+                { path: '/my-work', name: 'myWork', component: () => import('../views/MyWorkView.vue') },
                 { path: '/organizations', name: 'organizations', component: () => import('../views/DashboardView.vue') },
                 { path: '/profile', name: 'accountProfile', component: () => import('../views/UserProfileView.vue') },
                 { path: '/account/preferences', name: 'accountPreferences', component: () => import('../views/AccountPreferencesView.vue') },
@@ -27,6 +28,10 @@ const router = createRouter({
                 { path: '/organizations/:organizationId/projects', name: 'organizationProjects', component: () => import('../views/OrganizationProjectsView.vue') },
                 { path: '/organizations/:organizationId/projects/:projectId', name: 'projectDetail', component: () => import('../views/ProjectDetailView.vue') },
                 { path: '/organizations/:organizationId/projects/:projectId/repository', name: 'projectRepository', component: () => import('../views/ProjectRepositoryView.vue') },
+                { path: '/organizations/:organizationId/projects/:projectId/work', name: 'projectWorkItems', component: () => import('../views/ProjectWorkItemsView.vue') },
+                { path: '/organizations/:organizationId/projects/:projectId/pull-requests', name: 'projectPullRequests', component: () => import('../views/ProjectPullRequestsView.vue') },
+                { path: '/organizations/:organizationId/projects/:projectId/planning', name: 'projectPlanning', component: () => import('../views/ProjectPlanningView.vue') },
+                { path: '/organizations/:organizationId/projects/:projectId/workload', name: 'projectWorkload', component: () => import('../views/ProjectWorkloadView.vue') },
                 { path: '/organizations/:organizationId/projects/:projectId/revisions', name: 'projectRevisions', component: () => import('../views/ProjectRevisionsView.vue') },
                 { path: '/organizations/:organizationId/projects/:projectId/health', name: 'projectHealth', component: () => import('../views/ProjectHealthView.vue') },
                 { path: '/organizations/:organizationId/projects/:projectId/graph', name: 'projectDependencyGraph', component: () => import('../views/ProjectDependencyGraphView.vue') },

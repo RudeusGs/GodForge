@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using GodForge.Application.Common.Interfaces;
 using GodForge.Infrastructure.Configuration;
 using GodForge.Infrastructure.Git;
@@ -147,5 +148,26 @@ public sealed class GitWorkspaceServiceTests
     {
         var actual = GitWorkspaceService.ParseRemoteHeadBranch(lsRemoteOutput);
         Assert.Equal(expected, actual);
+    }
+
+    [Fact]
+    public async Task CheckLsTreeLongLimitsAsync_RejectsOversizedBlobsAndExcessiveFilesPreCheckout()
+    {
+        var treeBytes = Encoding.UTF8.GetBytes(
+            "100644 blob 0123456789abcdef0123456789abcdef01234567    600\tassets/hero.png\0" +
+            "100644 blob 1123456789abcdef0123456789abcdef01234567    500\tassets/boss.png\0");
+
+        await using var withinStream = new MemoryStream(treeBytes);
+        Assert.Null(await GitWorkspaceService.CheckLsTreeLongLimitsAsync(withinStream, maximumEntries: 2, maximumBytes: 1100));
+
+        await using var oversizedBytesStream = new MemoryStream(treeBytes);
+        var sizeViolation = await GitWorkspaceService.CheckLsTreeLongLimitsAsync(oversizedBytesStream, maximumEntries: 10, maximumBytes: 1000);
+        Assert.NotNull(sizeViolation);
+        Assert.Contains("size limit", sizeViolation, StringComparison.OrdinalIgnoreCase);
+
+        await using var tooManyFilesStream = new MemoryStream(treeBytes);
+        var countViolation = await GitWorkspaceService.CheckLsTreeLongLimitsAsync(tooManyFilesStream, maximumEntries: 1, maximumBytes: 10000);
+        Assert.NotNull(countViolation);
+        Assert.Contains("file-count limit", countViolation, StringComparison.OrdinalIgnoreCase);
     }
 }

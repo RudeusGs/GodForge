@@ -28,6 +28,7 @@ async function installAuthContract(context: BrowserContext) {
       return reply(state.refreshFails ? 503 : state.authenticated ? 200 : 401, auth);
     }
     if (path.endsWith('/users/me/settings')) return reply(200, { theme: 'dark', notificationInApp: true, notificationEmail: true, notificationDigest: 'off', version: 1, createdAt: session.createdAt, updatedAt: session.createdAt });
+    if (path.endsWith('/users/me/notification-preferences')) return reply(200, { inAppEnabled: true, emailEnabled: true, mentionsEnabled: true, reviewRequestsEnabled: true, assignmentsEnabled: true, deadlineRemindersEnabled: true, analysisCompletedEnabled: true });
     if (path.endsWith('/auth/login')) {
       state.authenticated = true;
       return reply(200, auth);

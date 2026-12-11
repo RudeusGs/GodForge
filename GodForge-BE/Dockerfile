@@ -7,7 +7,7 @@ RUN --mount=type=cache,id=godforge-nuget,target=/root/.nuget/packages dotnet pub
 RUN --mount=type=cache,id=godforge-nuget,target=/root/.nuget/packages dotnet publish GodForge-BE/src/GodForge.Worker/GodForge.Worker.csproj -c Release --no-restore -p:UseAppHost=false -o /publish/worker
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS api
-RUN apt-get update && apt-get install -y --no-install-recommends curl git ca-certificates libbrotli1 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends curl git ca-certificates libbrotli1 && rm -rf /var/lib/apt/lists/*
 RUN mkdir /workspaces && chmod 1777 /workspaces
 COPY docker/backend-entrypoint.sh /usr/local/bin/backend-entrypoint.sh
 RUN sed -i 's/\r$//' /usr/local/bin/backend-entrypoint.sh && chmod +x /usr/local/bin/backend-entrypoint.sh
@@ -21,7 +21,7 @@ ENTRYPOINT ["/usr/local/bin/backend-entrypoint.sh"]
 CMD ["GodForge.Api.dll"]
 
 FROM mcr.microsoft.com/dotnet/runtime:10.0 AS worker
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates libbrotli1 \
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends git ca-certificates libbrotli1 \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir /workspaces && chmod 1777 /workspaces
 COPY docker/backend-entrypoint.sh /usr/local/bin/backend-entrypoint.sh

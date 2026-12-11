@@ -3,6 +3,7 @@ import { i18n as messageCatalog } from '@/i18n';
 import { computed, onMounted, onScopeDispose, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { settingsApi, type UserPreferences, type UserPreferencesInput } from '@/api/settings.api';
+import { deliveryApi, type NotificationPreferenceItem } from '@/api/delivery.api';
 import { extractErrorCode, workspaceError } from '@/features/workspace/workspaceState';
 import { applyTheme } from '@/features/theme';
 import ResourceState from '@/components/workspace/ResourceState.vue';
@@ -17,6 +18,9 @@ const saving = ref(false);
 const error = ref('');
 const feedback = ref('');
 const conflict = ref(false);
+const categoryPrefs = ref<NotificationPreferenceItem[]>([]);
+const savingCategories = ref(false);
+const categoryFeedback = ref('');
 let disposed = false;
 let generation = 0;
 onScopeDispose(() => { disposed = true; generation++; });
@@ -62,7 +66,36 @@ async function save() {
     } finally { if (!disposed && current === generation) saving.value = false; }
 }
 
-onMounted(load);
+async function loadCategoryPrefs() {
+    try {
+        const res = await deliveryApi.getNotificationPreferences();
+        if (!disposed) categoryPrefs.value = res.data ?? [];
+    } catch {
+        // Optional progressive enhancement; core preferences still work cleanly.
+    }
+}
+
+async function saveCategoryPrefs() {
+    if (savingCategories.value || categoryPrefs.value.length === 0) return;
+    savingCategories.value = true;
+    categoryFeedback.value = '';
+    try {
+        const res = await deliveryApi.updateNotificationPreferences(categoryPrefs.value);
+        if (!disposed) {
+            categoryPrefs.value = res.data ?? categoryPrefs.value;
+            categoryFeedback.value = t('delivery.ownerDashboard.notifPrefsSaved');
+        }
+    } catch (cause) {
+        if (!disposed) error.value = workspaceError(cause);
+    } finally {
+        if (!disposed) savingCategories.value = false;
+    }
+}
+
+onMounted(() => {
+    void load();
+    void loadCategoryPrefs();
+});
 </script>
 
 <template>
@@ -108,6 +141,35 @@ onMounted(load);
                     </fieldset>
                 </form>
             </ResourceState>
+
+            <!-- Per-Event Delivery & Collaboration Notification Categories -->
+            <section v-if="categoryPrefs.length > 0" class="workspace-panel mt-5 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                        <h2 class="text-sm font-semibold text-[var(--gf-text)]">{{ t('delivery.ownerDashboard.notifPrefsTitle') }}</h2>
+                        <p class="mt-0.5 text-xs text-[var(--gf-text-secondary)]">{{ t('delivery.ownerDashboard.notifPrefsDesc') }}</p>
+                    </div>
+                    <button type="button" class="gf-btn-primary text-xs" :disabled="savingCategories" @click="saveCategoryPrefs">
+                        {{ savingCategories ? t('common.actions.saving') : t('common.actions.save') }}
+                    </button>
+                </div>
+                <p v-if="categoryFeedback" role="status" class="rounded-lg bg-[var(--gf-brand-soft)] px-3 py-2 text-xs text-[var(--gf-text)]">{{ categoryFeedback }}</p>
+                <div class="divide-y divide-[var(--gf-border)] rounded-lg border border-[var(--gf-border)]">
+                    <div v-for="pref in categoryPrefs" :key="pref.eventType" class="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
+                        <span class="font-mono font-medium text-[var(--gf-text)]">{{ pref.eventType }}</span>
+                        <div class="flex items-center gap-4">
+                            <label class="flex items-center gap-1.5 text-[var(--gf-text-secondary)]">
+                                <input v-model="pref.inApp" type="checkbox" />
+                                {{ t('delivery.ownerDashboard.notifInApp') }}
+                            </label>
+                            <label class="flex items-center gap-1.5 text-[var(--gf-text-secondary)]">
+                                <input v-model="pref.email" type="checkbox" />
+                                {{ t('delivery.ownerDashboard.notifEmail') }}
+                            </label>
+                        </div>
+                    </div>
+                </div>
+            </section>
 
             <!-- Client-persisted Language Switcher (outside the strict 4-label backend preferences form) -->
             <section class="workspace-panel mt-5 flex flex-wrap items-center justify-between gap-4">

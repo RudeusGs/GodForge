@@ -33,6 +33,7 @@ public sealed class UserSessionRepository : IUserSessionRepository
                 _context.Users.Any(user =>
                     user.Id == userId &&
                     user.Status == UserStatus.Active &&
+                    user.DeletedAt == null &&
                     user.SecurityStamp == securityStamp))
             .Select(session => (DateTimeOffset?)session.ExpiresAt)
             .SingleOrDefaultAsync(cancellationToken);

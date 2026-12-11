@@ -1,3 +1,4 @@
+using GodForge.Application.Common.Models.Analysis;
 using GodForge.Infrastructure.Analysis;
 using GodForge.Infrastructure.Configuration;
 using Microsoft.Extensions.Options;
@@ -241,5 +242,40 @@ public sealed class GodotParserAndHealthEngineTests : IDisposable
 
         var incremental = await parser.ParseIncrementalAsync(_tempRoot, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "scenes/main.tscn" }, first);
         Assert.DoesNotContain(incremental.Result.Diagnostics, d => d.Code == "GODOT_RESOURCE_MISSING");
+    }
+
+    [Fact]
+    public void HealthEngine_RecordsActualRuleCoverageDistinguishingCompletedSkippedPartialUnsupportedAndFailed()
+    {
+        var engine = new DeterministicHealthEngine();
+
+        // 1. Missing project.godot -> scene/dependency/asset rules MUST be marked Skipped (NOT in EvaluatedRuleCodes!).
+        var missingProject = new GodotParseResult(
+            "1.0.0", "invalid", false, null, null, null, "h1", 2, 100,
+            [], [], [], [], [],
+            [new ParsedDiagnostic("project.godot", "critical", "GODOT_PROJECT_FILE_MISSING", "Missing project.godot", null, null)]);
+        var missingEval = engine.Evaluate(missingProject, 0, [], new HashSet<string>());
+        Assert.Contains("GODOT_PROJECT_FILE_MISSING", missingEval.EvaluatedRuleCodes!);
+        Assert.DoesNotContain("GODOT_CIRCULAR_DEPENDENCY", missingEval.EvaluatedRuleCodes!);
+        Assert.DoesNotContain("GODOT_SCENE_OVERSIZED", missingEval.EvaluatedRuleCodes!);
+        Assert.Contains(missingEval.RuleEvaluations!, r => r.RuleCode == "GODOT_CIRCULAR_DEPENDENCY" && r.Status == RuleEvaluationStatus.Skipped);
+        Assert.Contains(missingEval.RuleEvaluations!, r => r.RuleCode == "GODOT_PROJECT_FILE_INVALID" && r.Status == RuleEvaluationStatus.Skipped);
+
+        // 2. Partial scene error + unsupported & failed extra diagnostics -> exact statuses recorded, NOT falsely Completed!
+        var partialProject = new GodotParseResult(
+            "1.0.0", "valid", true, "Game", "4.4", "res://scenes/main.tscn", "h2", 4, 2048,
+            [new ParsedScene("scenes/main.tscn", "main", 3, null, 1, "Main", "Node2D", "s1", [], [])],
+            [], [], [], [],
+            [
+                new ParsedDiagnostic("scenes/broken.tscn", "error", "GODOT_SCENE_PARSE_FAILED", "Corrupt scene", 1, 1),
+                new ParsedDiagnostic("shaders/x.gdshader", "warning", "GODOT_FORMAT_UNSUPPORTED", "Unsupported shader", 1, 1)
+            ]);
+        var partialEval = engine.Evaluate(partialProject, 0, [], new HashSet<string>());
+        Assert.Contains(partialEval.RuleEvaluations!, r => r.RuleCode == "GODOT_SCENE_OVERSIZED" && r.Status == RuleEvaluationStatus.Partial && r.FailedFilePaths!.Contains("scenes/broken.tscn"));
+        Assert.Contains(partialEval.RuleEvaluations!, r => r.RuleCode == "GODOT_SCENE_PARSE_FAILED" && r.Status == RuleEvaluationStatus.Failed);
+        Assert.Contains(partialEval.RuleEvaluations!, r => r.RuleCode == "GODOT_FORMAT_UNSUPPORTED" && r.Status == RuleEvaluationStatus.Unsupported);
+        Assert.DoesNotContain("GODOT_SCENE_OVERSIZED", partialEval.EvaluatedRuleCodes!);
+        Assert.Contains("GODOT_ORPHAN_ASSET", partialEval.EvaluatedRuleCodes!);
+        Assert.Contains("scenes/main.tscn", partialEval.CoveredFilePaths!);
     }
 }
