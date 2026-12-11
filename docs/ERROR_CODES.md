@@ -200,3 +200,32 @@ Public errors use stable `SCREAMING_SNAKE_CASE`, safe messages and correlation I
 | `WORKER_MESSAGE_INVALID` | dead-lettered | Invalid message schema/identity. |
 | `WORKSPACE_CLEANUP_FAILED` | warning/failed | Temporary cleanup failed and requires retry/alert. |
 | `OUTBOX_DISPATCH_FAILED` | retrying | Durable event not yet published. |
+
+## Collaborative Delivery, Code Review & Work Management (`FR-29`–`FR-35`)
+
+| Code | Status | Meaning |
+|---|---:|---|
+| `HOSTED_WRITE_UNSUPPORTED` | 409 | Linked repository does not support provider-side branch creation, PR creation, or merge mutations. |
+| `BRANCH_ALREADY_EXISTS` | 409 | Target branch already exists in the Git provider. |
+| `REVIEW_ANCHOR_INVALID` | 400 | Source anchor path, commit SHA, or line range does not match verified repository content. |
+| `DISCUSSION_NOT_FOUND` | 404 | Discussion thread or comment is absent or masked. |
+| `PULL_REQUEST_NOT_FOUND` | 404 | Pull request projection is absent or masked. |
+| `PULL_REQUEST_HEAD_SHA_REQUIRED` | 400 | Provider merge request requires a valid 40-character `expectedHeadCommitSha` bound to the reviewed head. |
+| `PULL_REQUEST_HEAD_MISMATCH` | 409 | Pull request head commit advanced concurrently on Forgejo before merge; merge aborted and stale approvals invalidated. |
+| `PULL_REQUEST_MERGE_BLOCKED` | 409 | Merge prerequisites (approvals, resolved discussions, analysis gates, target branch protection, or provider mergeability) are not satisfied. |
+| `PULL_REQUEST_SELF_APPROVAL_FORBIDDEN` | 403 | Project review policy prohibits pull request authors from approving their own changes. |
+| `WORK_ITEM_NOT_FOUND` | 404 | Work item is absent or masked. |
+| `WORK_ITEM_TRANSITION_INVALID` | 409 | Requested state transition violates workflow or role policy. |
+| `WORK_ITEM_ACCEPTANCE_REQUIRED` | 409 | Work items cannot transition directly to `done` via Kanban/status transition; the canonical acceptance endpoint is required. |
+| `WORK_ITEM_SELF_ACCEPTANCE_FORBIDDEN` | 403 | Self-acceptance by the work item author/assignee is forbidden unless explicitly enabled on a single-member project. |
+| `WORK_ITEM_DEPENDENCY_CYCLE` | 409 | Parent-child or blocking relationship would introduce a dependency cycle. |
+| `WORK_ITEM_ACCEPTANCE_BLOCKED` | 409 | Required acceptance gates (coherent single-PR merge + active review approval + deterministic analysis + branch-aware findings + criteria + checklist) are not satisfied. |
+| `FINDING_WORK_ITEM_DUPLICATE` | 409 | An active remediation work item is already linked to this finding and branch scope. |
+| `PLAN_CHANGE_REASON_REQUIRED` | 400 | Modifying approved plan scope or dates requires a documented change reason. |
+| `MILESTONE_NOT_FOUND` | 404 | Milestone is absent or masked. |
+| `MILESTONE_ACCEPTANCE_BLOCKED` | 409 | Milestone delivery criteria or included work items are not yet accepted. |
+| `SPRINT_NOT_FOUND` | 404 | Sprint is absent or masked. |
+| `CHANGE_REASON_REQUIRED` | 400 | Removing, renaming, promoting, or demoting mandatory checklist items, delivery evidence, or blocking dependencies requires a documented reason. |
+| `WORK_ITEM_IMMUTABLE_STATE` | 409 | Checklist, Git evidence, finding links, or dependencies cannot be mutated on `done` or `cancelled` work items without first reopening. |
+| `PR_DIFF_TRUNCATED` | 409 | Pull request changed file list exceeded the configured retrieval cap (2,000 files), preventing server-side verification of an unretrieved inline anchor. |
+| `PR_HISTORY_TRUNCATED` | 409 | Pull request commit history exceeded the configured retrieval cap (2,000 commits), preventing server-side verification of an unretrieved commit SHA. |

@@ -124,9 +124,44 @@ All four code-intelligence tables are **revision-bound**: every row carries both
 | `finding_assignments` | finding identity/project, assignee, priority/due | active assignee/status |
 | `finding_comments` | finding identity, author, body, edited | finding+time |
 | `finding_status_history` | finding identity, from/to, actor, revision ref | finding+time |
+| `finding_occurrences` | immutable revision observation (`analysis_run_id + stable_finding_key` unique, `commit_sha`, `branch_name`, rule/evidence) | project+key, snapshot+key |
+| `branch_finding_states` | branch-scoped remediation (`project_id + branch_name + stable_finding_key` unique, status, first/last/verified commit, version) | project+branch+status |
+| `review_threads` | unified contextual threads (`context_type`, `branch_name`, `commit_sha`, `file_path`, line/column range, `diff_side`, `context_fingerprint`, `pull_request_id`, `anchor_status`, `version`) | project+context, repo+commit+path, pr_id |
+| `review_thread_comments` | threaded replies (`parent_comment_id`, edit count/metadata, tombstone `is_deleted`, mentions JSON, `version`) | thread+time |
+| `review_comment_edit_history` | append-only edit audit trail (`comment_id`, `previous_content`, `edited_by`, `edited_at`) | comment+time |
+| `review_anchor_mappings` | deterministic mapped anchors per target commit (`thread_id + target_commit_sha` unique, mapped path/lines, status) | thread+target_commit |
 | `notifications` | recipient, type, project, read/status, dedupe key | recipient+unread, dedupe unique |
 | `notification_preferences` | user unique, channels/types | user unique |
 | `activities` | project, actor, action, target, status, correlation | project+time, actor+time |
+
+### `delivery`
+
+| Table | Key fields and constraints | Important indexes |
+|---|---|---|
+| `project_delivery_policies` | project unique, review/acceptance/auto-analyze policy, timezone, estimation unit, key prefix, `version` | project unique |
+| `project_member_delegations` | explicit audited owner delegations (`project_id`, `user_id`, `permission_key`, active/revoked) | project+user+permission |
+| `pull_requests` | real Forgejo PR projections (`repository_id + provider_pr_number` unique, branches, head/base/merge SHAs, sync state, `version`) | project+state, repo+pr_number |
+| `pull_request_reviewers` | assigned active reviewers (`pull_request_id + user_id` unique, status incl. `needs_reassignment`) | pr_id, user_id+status |
+| `pull_request_reviews` | review decisions bound to exact `reviewed_head_sha`, `is_stale`, `invalidated_by_commit_sha` | pr_id+created_at |
+| `project_plans` | project unique plan objectives, dates, timezone, phases, criteria, current & baseline version numbers, `version` | project unique |
+| `project_plan_versions` | immutable versioned plan & baseline snapshots (`project_plan_id + version_number` unique, change reason, actor) | plan+version |
+| `milestones` | delivery objectives, dates, owner, status, criteria, acceptance/cancel metadata, `version` | project+status+target_date |
+| `milestone_acceptance_records` | immutable milestone acceptance/reopen/cancel audit trail | milestone+time |
+| `sprints` | optional planning groupings linked to project/milestone, dates, capacity, `version` | project+status |
+| `project_work_item_sequences` | concurrency-safe project-local work item key generator (`project_id` PK, `prefix`, `next_number`) | project PK |
+| `work_items` | project-scoped items (`project_id + key` unique, type, status, workflow mode, priority, assignee/reviewer/acceptance owner, effort, milestone/sprint/parent, `is_blocked`, `needs_reassignment`, `version`) | project+status, project+assignee, project+milestone |
+| `work_item_collaborators` | additional collaborators/watchers (`work_item_id + user_id` unique) | work_item_id, user_id |
+| `work_item_effort_logs` | optional actual effort records per work item & actor | work_item_id+date |
+| `work_item_checklist_items` | ordered acceptance checklist entries | work_item_id+sort_order |
+| `work_item_dependencies` | typed links (`blocks`, `relates_to`, `duplicates`; unique triple, cycle-checked in Application) | source, target |
+| `work_item_status_history` | append-only workflow state transitions with actor & reason | work_item_id+time |
+| `work_item_git_links` | manual/auto links to branches, commits, PRs with `link_method` & provenance | work_item_id, repo+commit, pr_id |
+| `work_item_finding_links` | many-to-many finding <-> work item remediation links (`work_item_id + stable_finding_key` unique) | work_item_id, project+finding_key |
+| `work_item_attachments` | authorized project/Vault deliverable attachments | work_item_id |
+| `work_item_acceptances` | immutable acceptance/rejection/reopen evidence records | work_item_id+time |
+| `work_item_saved_filters` | personal or shared project work item filter views | project+owner |
+| `project_progress_snapshots` | daily timezone-anchored progress & scope snapshots (`project_id + snapshot_date` unique) | project+snapshot_date |
+| `project_member_capacities` | optional manager-configured team member effort capacity (`project_id + user_id` unique) | project+user |
 
 ### `ops`, `audit`, `governance`, `search`
 
@@ -185,3 +220,15 @@ and are EF concurrency tokens. Existing job `claim_token`, heartbeat and attempt
 columns provide lease fencing; no second job table is introduced. Provider I/O
 runs between claim and completion transactions. Existing M1 migrations remain
 unchanged; fresh and prior-M1 upgrade tests include model snapshot consistency.
+
+## 4.7 Collaborative Delivery & Governance Hardening additions
+
+`20261204044126_AddCollaborativeDeliveryPlatform` adds 28 delivery, review, planning, milestone, sprint, workload, delegation, and branch-aware finding tables (`delivery.*`, `collab.branch_finding_states`, `collab.finding_occurrences`, `collab.review_comment_edit_histories`, `collab.review_anchor_mappings`) and extends existing `review_threads`, `review_thread_comments`, and `notifications` forward-only without destroying historical data.
+
+`20261204072438_HardenCollaborativeDeliveryGovernance` adds 5 strictly additive columns and 1 unique filtered index with zero destructive operations:
+
+- `delivery.work_items.is_in_approved_plan` (`boolean`, default `true`) — separates official approved plan scope from unapproved developer backlog.
+- `delivery.work_item_git_links.is_delivery_evidence` (`boolean`, default `true`) — distinguishes required delivery evidence from informational links.
+- `delivery.work_item_acceptances.idempotency_key` (`varchar(128)`, nullable) + unique filtered index `ux_work_item_acceptances_idempotency` on `(project_id, work_item_id, action, idempotency_key) WHERE idempotency_key IS NOT NULL` — prevents duplicate acceptance records on retried or concurrent requests.
+- `delivery.project_delivery_policies.allow_single_member_self_acceptance` (`boolean`, default `false`) — explicit audited opt-in for single-member solo projects.
+- `collab.branch_finding_states.last_evaluated_at` (`timestamptz`, nullable) — enforces monotonic revision ordering so older completed analysis runs never overwrite newer branch-head finding states.

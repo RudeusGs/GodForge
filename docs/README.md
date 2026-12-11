@@ -79,4 +79,6 @@ This directory contains the authoritative architecture, functional requirements,
 | [Design System](DESIGN_SYSTEM.md) | Developer Workspace dark/light tokens, typography, and Vue UI primitives. |
 | [Live Demo Guide](DEMO_GUIDE.md) | Step-by-step runbook for presenting GodForge live. |
 | [Demo Dataset Specification](DEMO_DATASET.md) | Godot 4.3 demo fixtures and idempotent `seed-demo.mjs` specification. |
+| [Performance Benchmarks](BENCHMARKS.md) | Measured 3-tier parser, incremental analysis, live API, and Code Intelligence benchmarks. |
+| [Known Limitations](KNOWN_LIMITATIONS.md) | Honest engineering, security, Forgejo, and local-vs-production boundaries. |
 | [Release Verification Report](RELEASE_VERIFICATION.md) | Latest executed verification commands, test counts, and audit evidence. |

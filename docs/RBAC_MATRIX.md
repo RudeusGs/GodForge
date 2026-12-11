@@ -102,6 +102,29 @@ A higher-level policy may reduce permissions. It must not silently increase a pr
 | `jobs.cancel` | ✓ | ✓ | own |  |  |
 | `reports.export` | ✓ | ✓ | ✓ | ✓ |  |
 | `projectAudit.read` | ✓ | ✓ |  |  |  |
+| `workItems.read` | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `workItems.create` | ✓ | ✓ | ✓ |  |  |
+| `workItems.update` | ✓ | ✓ | ✓ |  |  |
+| `workItems.assign` | ✓ | ✓ |  |  |  |
+| `workItems.transition` | ✓ | ✓ | ✓ | ✓ |  |
+| `workItems.delete` | ✓ | ✓ |  |  |  |
+| `workItems.accept` | ✓ | delegated |  |  |  |
+| `plans.read` | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `plans.manage` | ✓ | delegated |  |  |  |
+| `milestones.manage` | ✓ | ✓ |  |  |  |
+| `progress.read` | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `workload.read` | ✓ | ✓ |  |  |  |
+| `discussions.read` | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `discussions.create` | ✓ | ✓ | ✓ | ✓ |  |
+| `discussions.moderate` | ✓ | ✓ |  |  |  |
+| `reviews.create` | ✓ | ✓ | ✓ | ✓ |  |
+| `reviews.approve` | ✓ | ✓ |  | ✓ |  |
+| `pullRequests.read` | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `pullRequests.create` | ✓ | ✓ | ✓ |  |  |
+| `pullRequests.merge` | ✓ | ✓ |  |  |  |
+| `branches.create` | ✓ | ✓ | ✓ |  |  |
+
+`delegated` permissions (`plans.manage`, `workItems.accept`) default to `ProjectOwner` and may be explicitly granted to active project members via audited `delivery.project_member_delegations`. Self-approval prevention and reviewer role requirements are enforced in Application handlers per `ProjectDeliveryPolicy`.
 
 For project membership changes, `limited` means Maintainer cannot add, promote, demote or remove ProjectOwner and cannot grant a role above Maintainer.
 
@@ -139,3 +162,19 @@ Provider integration and revocation acceptance remain open.
 - Revoking an organization membership immediately removes project/repository visibility and private contribution details even if a stale project membership row exists.
 - Private contribution aggregates (`ShowPrivateContributions = true`) return anonymous counts only with all resource identifiers (`projectId`, `organizationId`, `repositoryId`, names, SHAs) stripped to `null`.
 - All viewer-dependent profile endpoints emit `Cache-Control: private, no-store` and `Vary: Authorization`.
+
+## Collaborative Delivery Governance & Field-Level Work Item Authorization (`FR-29`–`FR-35`, hardened 2026-12-04)
+
+Execution fields are strictly separated from planning and governance fields on `CreateWorkItemAsync`, `UpdateWorkItemAsync`, and `TransitionWorkItemAsync`:
+
+- `workItems.assign` — assign/reassign other project members (Developers may only self-assign unassigned items or unassign themselves; assignment takeover of another member's work is forbidden).
+- `workItems.selectReviewer` — select or change work item / PR reviewers (`ProjectOwner`, `Maintainer`, or audited delegation); target must be an active project member eligible to review (`reviews.create` / `reviews.approve`).
+- `workItems.selectAcceptanceOwner` — select or change `acceptanceOwnerUserId` (`ProjectOwner` or audited delegation); prevents Developers from granting themselves acceptance authority. Target must hold acceptance authority.
+- `workItems.manageEstimates` — set or modify official `estimatedEffort` (`ProjectOwner` or `plans.manage` delegation).
+- `workItems.managePlanScope` — set or modify `isInApprovedPlan`, `excludeFromProgress`, `milestoneId`, `sprintId`, `startDate`, `dueDate`, `parentWorkItemId` (`ProjectOwner` or `plans.manage` delegation). Developer-created items default to `isInApprovedPlan = false` (unapproved backlog) so they cannot distort official plan progress.
+- `workItems.manageGovernance` — switch `workflowMode` (including preventing code items from downgrading to `lightweight`) and modify official `acceptanceCriteria` (`ProjectOwner`, `Maintainer`, or audited delegation).
+- `workItems.cancel` — cancel planned work with mandatory reason (`ProjectOwner`, `Maintainer`, or audited delegation).
+- `workItems.accept` — canonical acceptance/rejection/reopening authority (`ProjectOwner`, delegated `workItems.accept`, or eligible assigned `acceptanceOwnerUserId`). Self-acceptance by the work author/assignee is blocked unless `ProjectDeliveryPolicy.AllowSingleMemberSelfAcceptance` is explicitly enabled in a single-member project (and audited).
+- Kanban / status transitions (`POST /work-items/{key}/transition`) NEVER bypass acceptance (`toStatus = "done"` returns `409 WORK_ITEM_ACCEPTANCE_REQUIRED`).
+- All delivery write endpoints verify active, non-archived project and organization status and active project+org membership server-side.
+- Frontend `GodForge-FE/src/features/workspace/permissions.ts` mirrors all 6 granular permissions byte-for-byte with backend `RolePermissions.cs`.

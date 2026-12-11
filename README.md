@@ -1,206 +1,205 @@
 # GodForge
 
-A specialized Git and project-intelligence platform for Godot Engine development teams.
+**GodForge** is a web-based repository management, static analysis, architecture visualization, and Git-native collaborative delivery platform tailored specifically for **Godot Engine 4** projects.
 
-GodForge bridges the gap between raw Git repositories and game engine architecture. While generic Git hosting services treat Godot projects as opaque collections of text and binary files, GodForge provides tenant-aware project management, asset visibility boundaries, and an engine-aware analysis pipeline tailored specifically to Godot games and tools.
+Generic Git hosting platforms treat game projects as opaque text and binary blobs: they cannot parse Godot scene trees (`.tscn`), resource references (`.tres`), GDScript scopes and signals (`.gd`), or enforce asset storage boundaries separate from Git history. GodForge integrates hosted Git (via **Forgejo 15**) with a non-executing Godot static analysis pipeline, an interactive Dependency Canvas, an S3-backed **Asset Vault** with server-side Git push guards, and evidence-backed work item delivery.
 
-GodForge does not reinvent Git protocols or replace Git servers: external Git providers or self-hosted Forgejo instances serve as the authoritative Git-object storage. GodForge owns the multi-tenant collaboration layer, scene/script validation, architecture dependency graph extraction, and project health analysis.
+> **Project Scope & Status:** GodForge is a graduation thesis project (*"Xây dựng hệ thống quản lý, phân tích và trực quan hóa dự án Godot Engine trên nền tảng Web"*) and engineering portfolio system verified end-to-end on local containerized infrastructure (**Graduation Ready**). It has **not** been deployed to or load-tested on a live public cloud production cluster (**Production Ready: Not Verified**). See [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md).
 
 ---
 
-## Architecture Overview
+## Core Capabilities
 
-GodForge follows **Clean Architecture** and **CQRS (Command Query Responsibility Segregation)**:
+- **Godot-Aware Static Analysis:** Safely parses `project.godot`, `.tscn`, `.tres`, `.gd`, `.gdshader`, `.import`, and supported `.cs` metadata on immutable Git commits without executing Godot Editor or untrusted repository code.
+- **GDScript Code Intelligence Studio:** Lexical tokenization, scoped symbol extraction (handling local variable shadowing and inheritance), cross-file calls, variable reads/writes, signal connections, module relationship inspection, Dependency Structure Matrix (DSM), bounded path finding, and async AI Context Pack export (`JSON`, `XML`, `Markdown`, streaming `ZIP`).
+- **Interactive Dependency Visualization:** Five deterministic exploration modes (`Architecture`, `Module`, `Focus`, `Scene`, `Health`), Tarjan strongly connected component (`O(V + E)`) cycle detection, reverse impact analysis, semantic zoom, and contextual source/media inspectors.
+- **Deterministic Health Assessment:** Versioned 5-category health scoring (`Structure`, `Dependency`, `Asset`, `Security`, `Maintainability`) with auditable suppressions, branch-aware finding verification (`RuleEvaluationRecord`), and bilingual explanations (`en-US` / `vi-VN`) independent of external AI providers.
+- **Git-Diff Incremental Analysis:** Expands reverse-dependency closures from `git diff --name-status` with automatic fallback to full analysis on global/version changes, preserving bit-for-bit normalized equivalence with full parses.
+- **Git-Native Collaborative Delivery:** Integrated `Project Plan -> Immutable Baseline -> Milestone -> Work Item -> Branch -> Commit -> Pull Request -> Inline Diff Review -> Conditional Merge -> Post-Merge Analysis -> Owner Acceptance -> Official Progress`, with field-level RBAC and non-code deliverable workflows.
+- **Protected Asset Vault & Push Guard:** Private MinIO object storage with 5 visibility scopes, magic-byte quarantine, header-only `SkiaSharp` decompression-bomb caps, SVG sanitization, short-lived signed downloads (`300s` TTL), and a server-side Forgejo `pre-receive` hook blocking raw protected assets from entering Git history.
+- **Optional AI Advisory & Bilingual Reports:** Server-side Gemini integration (disabled by default, secret-redacted, schema-validated, zero write authority) and async Worker-rendered technical reports (`PDF 1.4` with embedded `BeVietnamPro` Unicode font for Vietnamese, `JSON`, and formula-safe `CSV`).
 
-```text
-Browser Client (Vue 3 + TypeScript + Vite + Tailwind CSS)
-                       |
-                       v
-         ASP.NET Core Web API (.NET 10 LTS)
-         +-- MediatR CQRS Pipelines & FluentValidation
-         +-- JWT Authentication & HttpOnly Session Cookies
-         +-- Server-Evaluated Multi-Tenant RBAC Matrix
-                       |
-        +--------------+--------------+
-        |              |              |
-        v              v              v
-  PostgreSQL 16     Redis 7       RabbitMQ 3.13
-  (Business Data   (Distributed   (Asynchronous
-   & Outbox)       Locks & Cache)  Job Transport)
-                       |
-                       v
-         GodForge Background Worker (.NET 10 LTS)
-         +-- Outbox Message Dispatcher
-         +-- Isolated Workspace Execution
-         +-- Analysis Pipeline & Engine Validation
+---
+
+## Screenshots
+
+Captured from the live containerized web application (`Nginx + Vue 3 + ASP.NET Core + Forgejo 15 + PostgreSQL 16 + Worker`, `Gemini__Enabled=false`):
+
+| Project Owner Dashboard (Dark Mode) | Interactive Studio Dependency Canvas |
+|---|---|
+| ![Project Dashboard](docs/assets/screenshots/02-project-dashboard.png) | ![Dependency Graph](docs/assets/screenshots/03-dependency-graph.png) |
+
+| GDScript Code Intelligence Studio | Deterministic Health & Findings |
+|---|---|
+| ![Code Intelligence](docs/assets/screenshots/04-code-intelligence.png) | ![Health Report](docs/assets/screenshots/05-health-report.png) |
+
+| Project Plan, Milestones & Timeline | MinIO Asset Vault & Quarantine |
+|---|---|
+| ![Project Planning](docs/assets/screenshots/07-project-planning.png) | ![Asset Vault](docs/assets/screenshots/08-asset-vault.png) |
+
+---
+
+## System Architecture
+
+GodForge follows **Clean Architecture** (`Domain -> Application -> Infrastructure -> Api / Worker`) and **CQRS** (`MediatR` + `FluentValidation`) with clear source-of-truth boundaries:
+
+```mermaid
+flowchart LR
+    Browser["Vue 3 + TypeScript SPA"] --> Nginx["Nginx Reverse Proxy"]
+    Nginx -->|"REST /api/v1 & SignalR /hubs/workspace"| Api["ASP.NET Core API (.NET 10)"]
+
+    subgraph CleanArch["Backend Layers (.NET 10 LTS)"]
+        Api --> App["GodForge.Application\n(CQRS, Validators, RBAC)"]
+        App --> Domain["GodForge.Domain\n(Entities & Invariants)"]
+        Api --> Infra["GodForge.Infrastructure\n(EF Core, Parser, Git, Storage)"]
+        Worker["GodForge.Worker\n(Async Pipeline & Heartbeats)"] --> App
+        Worker --> Infra
+    end
+
+    Infra --> PG[("PostgreSQL 16\nBusiness Data, Outbox/Inbox")]
+    Infra --> Redis[("Redis 7\nRate Limits, Cache, SignalR Control")]
+    Infra --> RMQ[["RabbitMQ 3.13\nQueues, Retry & DLQ"]]
+    RMQ --> Worker
+    Infra --> Forgejo[("Forgejo 15\nHosted Git, PRs & Hooks")]
+    Forgejo -->|"HMAC Webhooks"| Api
+    Infra --> MinIO[("MinIO S3\nAsset Vault & Reports")]
+    Infra -.->|"Optional Advisory Only"| Gemini["Gemini API\n(Disabled by Default)"]
 ```
 
-### Architectural Invariants
-- **Database Authority:** PostgreSQL is the source of truth for business data, tenancy, and job state. Redis is strictly for caching and distributed locks; RabbitMQ is strictly transport.
-- **Tenant Isolation:** Every project belongs to exactly one organization. Effective permissions represent the intersection of platform minimums, organization policy, project role, and resource policies.
-- **Untrusted Code Sandbox:** Repository contents are treated as untrusted data. GodForge never executes untrusted Godot game scripts, editor plugins, or binary extensions on host servers or worker containers.
+### Source-of-Truth Boundaries
+- **PostgreSQL 16:** Authoritative store for identity, tenancy, RBAC, delivery state, analysis metadata, durable job records, and transactional Outbox/Inbox.
+- **Forgejo 15:** Authoritative store for hosted Git objects, refs, pull requests, branch protection, and actual merge commits.
+- **MinIO:** Private binary object storage for Asset Vault versions, derived thumbnails, and rendered technical reports.
+- **Redis 7 & RabbitMQ 3.13:** Ephemeral cache/rate-limiting/SignalR control backplane and durable message transport respectively (never business source of truth).
 
 ---
 
-## Current Implemented Functionality
+## Technical Highlights
 
-### Implemented & Verified
-- **Identity & Authentication (M1):** Email registration with one-time verification challenge (OTP), secure login with memory-only access tokens and `HttpOnly` `SameSite=Strict` refresh cookies, multi-device session management, remote revocation, and password recovery.
-- **Organization Management, Projects & Policies (M1):** Multi-tenant organizations, server-paginated member directories (>100 members), invitations with URL token scrubbing, atomic ownership transfers, project archive/restore/deletion requests, user preferences, and hierarchical AI policy resolution (`Platform > Organization > Project`).
-- **Hosted & Linked Git Integration (M2):** Real Forgejo repository provisioning, HTTPS/SSH clone & push, branch protection, tree/blob/commit browsing, signed webhooks with replay protection, outage recovery, and asynchronous external permission revocation reconciliation (`FR-27.2` / `AC-FR-27.2-02`).
-- **Durable Worker & Jobs (M3):** Transactional outbox/inbox, RabbitMQ retries & DLQ admin operations, worker heartbeats, PostgreSQL advisory locks, job stage timelines, cancel/retry APIs, and SignalR `/hubs/workspace`.
-- **Godot Validation, Parser, Graph, Health & Comparison (M4–M6):** Non-executing deterministic parser for `project.godot`, `.tscn`, `.tres`, `.gd`, `.cs`, `.gdshader`, `.import`; Tarjan SCC cycle detection & bounded reverse Impact Analysis graph; 5-category deterministic Health Engine with suppression; real Git-diff incremental Worker execution with canonical output equivalence; MinIO-backed revision comparison diffs; and tenant-authorized `Ctrl+K` global search.
-- **Optional AI Advisory (M7):** Server-side Gemini integration (`gemini-3.8-flash` default with bounded transient retry, evidence-path allow-list, secret redaction, policy gating) verified in both live enabled and degraded/disabled modes (never alters deterministic health scores).
-- **Asset Vault (M8):** Private binary asset storage via live MinIO AWS SigV4 adapter (with local fallback), executable/magic-byte quarantine checks, 5 visibility scopes (`public`, `project`, `organization`, `selected`, `owner`), short-lived signed downloads & authorized previews, download auditing, and role-filtered SHA-256 manifest validation.
-- **Collaboration, Dashboard & Technical Reports (M9):** Finding assignment, versioned workflow transitions, comment threads, in-app notifications, Project Intelligence Dashboard with SVG trend chart, and async Worker-rendered PDF 1.4 / JSON / CSV technical reports with dual-point permission revalidation and provenance.
-- **Observability, Retention & Live Demo (M10):** OpenTelemetry-compatible `.NET Meter` metrics, `LegalHold`-aware retention worker, Godot 4.3 demo fixtures (`demo/fixtures/`), isolated `godforge-demo` lifecycle (`npm run demo:start`, `demo:seed`, `demo:verify`, `demo:stop`), and zero-mock live E2E acceptance (`npm run test:demo:e2e`).
+- **Non-Executing Godot Parser & GDScript Resolver:** Static analysis pipeline (`GodotParserEngine`, `GdscriptCodeIntelligencePipeline`) handles `.tscn`/`.tres` resource tables, signal connections, inheritance, autoloads, and local variable shadowing while reporting unresolved dynamic dispatch truthfully.
+- **Tarjan SCC & Reverse Impact Analysis:** `DependencyGraphBuilder` detects circular dependencies in $O(V + E)$ time and computes reverse-dependency closures for both impact exploration and incremental re-parsing.
+- **Incremental Analysis with Equivalence Guarantee:** `ParseIncrementalAsync` pairs `git diff --name-status` with reverse-dependency expansion, symbol-index reuse on non-`.gd` commits, and mandatory full fallback on `project.godot` or parser/rule version changes.
+- **Transactional Outbox / Idempotent Inbox:** Durable jobs and Forgejo permission reconciliation (`FR-27.2`) commit in the same PostgreSQL transaction as business state, preventing dual-write loss and deduplicating redelivered messages.
+- **Zero-Trust Real-Time Authorization:** Active SignalR connections (`/hubs/workspace`) are revoked immediately across tabs and API instances via Redis control channel (`godforge:realtime:control`), per-delivery permission/JWT revalidation, and periodic expiry reaping.
+- **Conditional Merge & Evidence-Backed Acceptance:** Pull request merges bind atomically to `ExpectedHeadCommitSha` on Forgejo 15, verify branch protection (`enable_push=false`, exclusive service merge whitelist), and enforce post-merge target-branch analysis before updating deterministic official progress.
 
 ---
 
-## Technology Stack
+## Performance Evaluation
 
-- **Backend:** .NET 10 LTS, ASP.NET Core Web API, SignalR, MediatR (CQRS), FluentValidation, Entity Framework Core 10.
-- **Frontend:** Vue 3 Composition API, TypeScript (strict mode), Vite, Pinia, Vue Router, Tailwind CSS (dark-first + light-theme Developer Workspace).
-- **Data & Infrastructure:** PostgreSQL 16 (relational data & outbox), Redis 7 (locks & abuse limits), RabbitMQ 3.13 (message broker), Forgejo 15 (hosted Git), MinIO / S3 SigV4 (Asset Vault), Mailpit (local SMTP capture), Docker & Docker Compose.
-- **Testing & QA:** xUnit, ASP.NET Core `WebApplicationFactory` (real PostgreSQL/Redis integration), Vitest & Vue Test Utils, Playwright (Chromium E2E), dependency vulnerability audits.
+Measured on Windows 11 (Intel Core 5 210H, 15.61 GB RAM, `.NET 10` Release, Docker Desktop) with explicit excluded warmup runs and `Gemini__Enabled=false`. Full tables and caveats are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
----
+### In-Process Godot Parser: Full vs. Incremental (5 Measured Runs)
 
-## Current Status
+| Corpus Tier | Files (Scenes / Scripts / Assets) | Full Parse Median | Script-Edit Incremental | Script Speedup | Scene-Edit Incremental | Scene Speedup | Equivalence |
+|---|---:|---:|---:|---:|---:|---:|---|
+| Small | 122 (40 / 41 / 40) | `41.37 ms` | `15.42 ms` | `62.73%` | `6.83 ms` | `83.50%` | 100% Exact |
+| Medium | 752 (250 / 251 / 250) | `367.17 ms` | `134.77 ms` | `63.29%` | `34.07 ms` | `90.72%` | 100% Exact |
+| Large | 2,402 (800 / 801 / 800) | `512.53 ms` | `218.21 ms` | `57.42%` | `96.54 ms` | `81.16%` | 100% Exact |
 
-| Area | Status | Verified Evidence |
-|---|---|---|
-| **Foundation & Runtime (M0)** | Verified | `.NET 10 LTS`, locked restores, Docker Compose, `npm.cmd run verify` (0 warnings/errors) |
-| **Identity, Tenancy, Projects & Settings (M1)** | Verified | 333 unit + 171 PostgreSQL/Redis integration tests, 22 controlled E2E, 10 live E2E + 41 smoke |
-| **Hosted & Linked Git (M2)** | Verified | `npm.cmd run test:m2:acceptance` (Real Forgejo 15, 169 HTTP/Git/SSH assertions, 3/3 Chromium M2) |
-| **Durable Worker & Jobs (M3)** | Verified | `JobOperationsTests`, `ReportExportWorkerHandlerTests`, `M4ToM9IntegrationTests`, live Worker |
-| **Godot Parser, Graph, Health & Diff (M4–M6)** | Verified | `GodotParserAndHealthEngineTests`, `IncrementalParserTests`, live `godforge-demo` (`mode=incremental, parsed=5, reused=11`), `test:demo:e2e` |
-| **AI Advisory (M7)** | Verified (Live & Degraded-Safe) | `GeminiAnalysisProviderTests`, `QueuedAiPolicyTests`, `test:workspace:live` (disabled), live `godforge-demo` + `test:demo:e2e` |
-| **Asset Vault (M8)** | Verified | `AssetVaultTests`, `M4ToM9IntegrationTests`, live MinIO persistence & `test:demo:e2e` PNG upload/preview/download |
-| **Collaboration, Dashboard & Reports (M9)** | Verified | `CollaborationAndReportsTests`, `ReportExportWorkerHandlerTests`, `M4ToM9IntegrationTests`, live `test:demo:e2e` PDF/JSON/CSV |
-| **Observability, Retention & Demo (M10)** | Verified (Local Release) | `GodForgeMetrics`, `RetentionMaintenanceService`, `DEMO_GUIDE.md`, `RELEASE_VERIFICATION.md`, `artifacts/visual-qa/` |
+*Note: Parser benchmarks measure in-process static parsing, symbol resolution, graph building, and health scoring. End-to-end repository analysis in live Worker jobs additionally includes Git fetch/checkout, RabbitMQ transport, and PostgreSQL persistence (`~314 ms–1,330 ms` on the `Emberfall RPG` fixture).*
 
-For the full detailed status matrix, see [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md), [docs/DEMO_GUIDE.md](docs/DEMO_GUIDE.md), and [docs/RELEASE_VERIFICATION.md](docs/RELEASE_VERIFICATION.md).
+### Live Containerized API Latency (25 Sequential Requests / Endpoint, 0% Error Rate)
+
+- Paginated CRUD reads (Projects, Work Items, Pull Requests, Findings, Progress): **`18.24 ms – 24.26 ms` p95** (SRS target `<= 500 ms`).
+- Project Dashboard (warm): **`32.40 ms` p95** (SRS target `<= 500 ms`).
+- Scenes, Assets, and Dependency Graph reads: **`21.58 ms – 32.82 ms` p95** (SRS target `<= 1,000 ms`).
 
 ---
 
-## Getting Started Locally
+## Getting Started
 
 ### Prerequisites
-- [.NET 10 SDK](GodForge-BE/global.json)
-- [Node.js 22 LTS](GodForge-FE/package.json) & npm
-- [Docker & Docker Compose](docker-compose.yml)
-- Git
+- [.NET 10 SDK](GodForge-BE/global.json) (`10.0.302` or later feature band)
+- [Node.js 22 LTS](GodForge-FE/package.json) & `npm`
+- Docker Engine & Docker Compose v2+
+- Git CLI
 
-### Mode A: Local Host Development (Fast Iteration)
-
-Run infrastructure dependencies in Docker while executing the .NET API, Worker, and Vue frontend directly on your development host:
-
-1. **Start Infrastructure Services:**
-   ```bash
-   cp .env.example .env
-   docker compose up -d postgres redis rabbitmq mailpit
-   ```
-
-2. **Run Backend API & Background Worker:**
-   In terminal 1 (API):
-   ```bash
-   cd GodForge-BE
-   dotnet restore
-   dotnet build
-   dotnet run --project src/GodForge.Api
-   ```
-   In terminal 2 (Worker):
-   ```bash
-   cd GodForge-BE
-   dotnet run --project src/GodForge.Worker
-   ```
-   - API Swagger UI: `http://localhost:5072/swagger`
-   - Local Mailbox (Mailpit): `http://localhost:8025`
-
-3. **Run Frontend Development Server:**
-   In terminal 3 (Frontend):
-   ```bash
-   cd GodForge-FE
-   npm ci
-   npm run dev
-   ```
-   - Web Application: `http://localhost:5173`
-
-### Mode B: Full Containerized Backend
-
-Run the complete backend stack (PostgreSQL, Redis, RabbitMQ, Mailpit, API, and Worker) in isolated Docker containers:
+### 1. Configure Environment & Start Full Stack (Single Command)
 
 ```bash
-# 1. Start backend stack
-docker compose -f docker-compose.backend.yml up -d --build --wait
-
-# 2. Run Frontend configured for Docker backend (targets published port 15072)
-cd GodForge-FE
-npm ci
-npm run dev:docker
-
-# Alternatively, configure .env.local for standard 'npm run dev':
-# Windows PowerShell: 'VITE_API_BASE_URL=http://localhost:15072/api/v1' | Set-Content .env.local
-# Linux / macOS:     echo "VITE_API_BASE_URL=http://localhost:15072/api/v1" > .env.local
-
-# 3. Stop backend stack when finished
-docker compose -f docker-compose.backend.yml down
+cp .env.example .env
+docker compose up -d --build
 ```
-- Containerized API Swagger: `http://localhost:15072/swagger`
-- Containerized Mailpit Mailbox: `http://localhost:18025`
 
-### Mode C: Frontend-Only Development
+All 11 services bootstrap automatically (PostgreSQL 16 migrations, Forgejo 15 admin/service tokens via `forgejo-bootstrap`, MinIO, Redis 7, RabbitMQ 3.13, Mailpit, API, Worker, and Nginx Vue 3):
 
-To work strictly on the frontend against an existing running API instance:
+| Service | Local URL |
+|---|---|
+| **GodForge Web UI** | `http://localhost:8080` |
+| **API Swagger / Health** | `http://localhost:15072/swagger` · `http://localhost:15072/health/ready` |
+| **Forgejo 15 (Hosted Git)** | `http://localhost:3000` (SSH `localhost:2222`) |
+| **Mailpit (Email OTP & Invites)** | `http://localhost:8025` |
+| **MinIO Console (Asset Vault)** | `http://localhost:9001` |
+| **RabbitMQ Management** | `http://localhost:15672` |
 
-```bash
-cd GodForge-FE
-npm ci
-npm run dev
-```
-The frontend connects to `http://localhost:5072/api/v1` by default (configurable via `VITE_API_BASE_URL` in `.env`).
-
-### Mode D: Automated Testing & Verification
-
-GodForge provides comprehensive automated test suites across all layers. Detailed command references, architecture breakdowns, and scenario catalogs are documented in the [Testing and Verification Guide](docs/TESTING.md).
-
-Quick verification commands from the repository root:
+To run with external Gemini AI explicitly disabled (offline-safe mode):
 
 ```powershell
-# Full automated local verification gate (docs, containers, BE unit/integration, FE lint/test/build, browser E2E)
-npm.cmd run verify
-
-# Backend unit and integration tests only (disposable Postgres 16 & Redis 7)
-npm.cmd run verify:backend
-
-# Live browser acceptance E2E (builds API/Worker images, tests against live services without mock HTTP)
-npm.cmd run test:workspace:live
-
-# Isolated Forgejo adapter and complete HTTP/Worker/Git/browser acceptance
-npm.cmd run test:m2:provider
-npm.cmd run test:m2:acceptance
-
-# Backend runtime smoke gate (41 HTTP assertions against docker-compose.backend.yml)
-docker compose -f docker-compose.backend.yml up -d --build --wait
-try { npm.cmd run test:backend:smoke } finally { docker compose -f docker-compose.backend.yml down }
-
-# Documentation Markdown links validation
-npm.cmd run docs:check
+# PowerShell
+$env:Gemini__Enabled='false'; docker compose up -d --build
 ```
 
-Detailed test catalogs, concurrency scenarios, and regression history are documented in the [Testing and Verification Guide](docs/TESTING.md).
+```bash
+# Bash
+Gemini__Enabled=false docker compose up -d --build
+```
+
+### 2. Offline Demonstration Commands
+
+```bash
+npm run graduation:prepare   # Pre-build & cache images once before presenting
+npm run graduation:start     # Start stack offline (--no-build --pull never, AI disabled)
+npm run graduation:check     # Verify all service health endpoints
+npm run graduation:stop      # Stop containers (preserves all persistent volumes)
+npm run graduation:reset     # Clear demo state marker safely without deleting volumes
+```
+
+### 3. Run Automated Verification Suites
+
+```bash
+# Backend locked restore, formatting, Release build, and 502 unit tests
+dotnet restore GodForge-BE/GodForge.sln --locked-mode
+dotnet format GodForge-BE/GodForge.sln --verify-no-changes --no-restore
+dotnet build GodForge-BE/GodForge.sln -c Release --no-restore
+dotnet test GodForge-BE/tests/GodForge.UnitTests/GodForge.UnitTests.csproj -c Release --no-build
+node scripts/check-dotnet-vulnerabilities.mjs
+
+# Frontend lint, strict TypeScript typecheck, 394 Vitest unit tests, production build, and audit
+npm --prefix GodForge-FE ci
+npm --prefix GodForge-FE run lint
+npm --prefix GodForge-FE run typecheck
+npm --prefix GodForge-FE run test:unit
+npm --prefix GodForge-FE run build
+npm --prefix GodForge-FE audit --audit-level=high
+
+# Controlled Playwright E2E (29 tests) and documentation link validation
+npm --prefix GodForge-E2E test
+npm run docs:check
+```
+
+### 4. Shutdown & Troubleshooting
+- **Stop cleanly (preserving database, Git repos, and Vault assets):** `docker compose stop` (or `docker compose down` — **do not** pass `-v` unless you intentionally want to wipe local volumes).
+- **OTP emails during registration:** Check Mailpit at `http://localhost:8025`. Note that `/api/v1/auth/send-otp` enforces Redis rate limiting (`3 requests / 5 min / IP`) and returns `429 RATE_LIMIT_EXCEEDED` with `Retry-After` if exceeded.
+- **Nginx `502` immediately after an API restart:** Wait up to 10 seconds for Nginx dynamic Docker DNS (`valid=10s`) to refresh the container IP.
 
 ---
 
-## Technical Documentation Index
+## Security Model
 
-Key architecture and specification documents:
-- [Product Vision](docs/PRODUCT_VISION.md) — Product requirements and differentiation.
-- [System Architecture](docs/SRS/02-architecture.md) — Service boundaries, data flow, and components.
-- [RBAC Matrix](docs/RBAC_MATRIX.md) — Permission model across platform, organization, and project scopes.
-- [Quality Gates](docs/QUALITY_GATES.md) — Code review, build, and merge verification criteria.
-- [Testing Guide](docs/TESTING.md) — Execution guide for unit, integration, and E2E suites.
-- [Implementation Status](docs/IMPLEMENTATION_STATUS.md) — Current state of feature verification.
-- [Implementation Plan](docs/IMPLEMENTATION_PLAN.md) — Ordered roadmap and milestone dependencies.
-- [All Technical Documentation](docs/README.md) — Complete documentation index.
+- **Authentication:** Email OTP verification, memory-only JWT access tokens (zero tokens in `localStorage`/`sessionStorage`), `HttpOnly; SameSite=Strict` refresh cookies with rotation & reuse detection, distributed Redis rate limiting, and fail-safe PostgreSQL session fallback.
+- **Authorization & Multi-Tenancy:** Server-evaluated RBAC (`OrganizationOwner/Admin/Member` + `ProjectOwner/Maintainer/Developer/Reviewer/Viewer` + granular work-item governance permissions), strict cross-tenant isolation, and real-time SignalR revocation across API instances.
+- **Git & Asset Safety:** SSRF/DNS-pinning checks, disabled Git hooks/symlinks/submodules, pre-checkout size limits, non-root read-only containers (`cap_drop: [ALL]`), magic-byte quarantine, SVG sanitization, and server-side Forgejo `pre-receive` push guards.
+- **Production Guard:** `ProductionSecurityGuard` fails closed on startup if placeholder secrets, default passwords, or non-HTTPS URLs are used in `Production` (`docker-compose.prod.yml`).
+
+Full details: [SECURITY.md](SECURITY.md), [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md), and [docs/RBAC_MATRIX.md](docs/RBAC_MATRIX.md).
+
+---
+
+## Documentation Index
+
+- [Technical Documentation Home](docs/README.md) · [SRS Overview](docs/SRS/00-overview.md) · [ADRs](docs/ADR/README.md)
+- [Performance Benchmarks](docs/BENCHMARKS.md) · [Known Limitations](docs/KNOWN_LIMITATIONS.md)
+- [Implementation Status](docs/IMPLEMENTATION_STATUS.md) · [Release Verification](docs/RELEASE_VERIFICATION.md) · [Release Checklist](docs/RELEASE_CHECKLIST.md)
+- [Testing Guide](docs/TESTING.md) · [Live Demo Guide](docs/DEMO_GUIDE.md) · [Backup & Restore Runbook](docs/BACKUP_RESTORE_RUNBOOK.md)
+- [Contributing Guidelines](CONTRIBUTING.md) · [Security Policy](SECURITY.md)

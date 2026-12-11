@@ -18,6 +18,8 @@ M2 repository contracts: [repository provisioning, identity, webhooks and browsi
 
 Code Intelligence contracts: [deterministic code intelligence over an analyzed revision](05-api-contracts/code-intelligence.md).
 
+Collaborative Delivery, Code Review & Work Management contracts: [collaborative delivery, PRs, inline discussions, plans, milestones and work items](05-api-contracts/collaborative-delivery.md).
+
 ## 5.2 Identity and sessions - M1
 
 ```http
@@ -157,9 +159,13 @@ PUT  /projects/{projectId}/assets/{assetId}/permissions
 POST /projects/{projectId}/assets/{assetId}/download
 GET/PUT /projects/{projectId}/asset-manifest
 POST /projects/{projectId}/asset-manifest/validate
+GET  /projects/{projectId}/repository/media/preview
+GET  /projects/{projectId}/repository/media/original
+GET  /projects/{projectId}/repository/media/metadata
+GET  /projects/{projectId}/repository/media/compare
 ```
 
-Upload may use multipart or a pre-signed upload session. Download authorizes at request time and returns a short-lived URL, not bucket credentials.
+Upload may use multipart or a pre-signed upload session. Download authorizes at request time and returns a short-lived URL, not bucket credentials. Revision-bound repository media preview endpoints enforce server-side project/vault RBAC before every Git read, Vault version lookup, or derived thumbnail cache hit, validate magic bytes and decompression-bomb limits, sanitize SVG, and emit `X-Content-Type-Options: nosniff` and `Cache-Control: private, no-store` without weakening `REPOSITORY_BINARY_FILE` rejection on the text blob endpoint.
 
 ## 5.9 Jobs, dashboard, search, notifications and reports
 
@@ -178,6 +184,17 @@ POST /projects/{projectId}/reports
 GET  /projects/{projectId}/reports
 GET  /projects/{projectId}/reports/{reportId}
 POST /projects/{projectId}/reports/{reportId}/download
+POST /projects/{projectId}/code-intelligence/graph/query
+GET  /projects/{projectId}/code-intelligence/summary
+GET  /projects/{projectId}/code-intelligence/matrix
+GET  /projects/{projectId}/code-intelligence/paths
+GET  /projects/{projectId}/code-intelligence/hotspots
+POST /projects/{projectId}/code-intelligence/context-exports/estimate
+POST /projects/{projectId}/code-intelligence/context-exports
+GET  /projects/{projectId}/code-intelligence/context-exports
+GET  /projects/{projectId}/code-intelligence/context-exports/{exportId}
+POST /projects/{projectId}/code-intelligence/context-exports/{exportId}/download
+GET  /projects/{projectId}/code-intelligence/context-exports/{exportId}/content
 ```
 
 ## 5.10 Webhooks and operations
