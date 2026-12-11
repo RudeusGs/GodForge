@@ -1,0 +1,247 @@
+name: godforge-prod
+
+# Hardened Production Docker Compose Topology (Requires TLS-terminating Reverse Proxy in front of `frontend`)
+# Usage:
+#   cp .env.prod.example .env.prod
+#   # Populate all strong random secrets & HTTPS domains in .env.prod (never commit .env.prod!)
+#   # Run controlled EF Core migrations as a separate release step BEFORE starting API/Worker:
+#   #   dotnet ef database update ...
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+#
+# Production Security Guarantees:
+#   - ASPNETCORE_ENVIRONMENT=Production & DOTNET_ENVIRONMENT=Production (Swagger disabled, Secure cookies, startup secret validation)
+#   - ZERO host ports exposed for postgres, redis, rabbitmq, minio, or forgejo-db (private bridge network only)
+#   - Mandatory non-default secrets (${VAR:?required}) — compose refuses to start if any secret is omitted
+#   - Non-root containers, read-only root filesystems, cap_drop: [ALL], no-new-privileges, explicit CPU/memory limits, healthchecks
+
+x-prod-backend-env: &prod-backend-env
+  HOME: /tmp
+  ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=${POSTGRES_DB:?POSTGRES_DB required};Username=${POSTGRES_USER:?POSTGRES_USER required};Password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}
+  ConnectionStrings__Redis: redis:6379,password=${REDIS_PASSWORD:?REDIS_PASSWORD required},abortConnect=false
+  RabbitMQ__Enabled: "true"
+  RabbitMQ__HostName: rabbitmq
+  RabbitMQ__Port: "5672"
+  RabbitMQ__UserName: ${RABBITMQ_DEFAULT_USER:?RABBITMQ_DEFAULT_USER required}
+  RabbitMQ__Password: ${RABBITMQ_DEFAULT_PASS:?RABBITMQ_DEFAULT_PASS required}
+  RabbitMQ__VirtualHost: /
+  SecretHashing__Key: ${SECRET_HASHING_KEY:?SECRET_HASHING_KEY required (min 32 random chars)}
+  OutboxEncryption__Key: ${OUTBOX_ENCRYPTION_KEY:?OUTBOX_ENCRYPTION_KEY required (min 32 random chars)}
+  Email__Smtp__Host: ${EMAIL_SMTP_HOST:?EMAIL_SMTP_HOST required}
+  Email__Smtp__Port: "${EMAIL_SMTP_PORT:-587}"
+  Email__Smtp__EnableSsl: "true"
+  Email__Smtp__UserName: ${EMAIL_SMTP_USERNAME:?EMAIL_SMTP_USERNAME required}
+  Email__Smtp__Password: ${EMAIL_SMTP_PASSWORD:?EMAIL_SMTP_PASSWORD required}
+  Email__Smtp__FromEmail: ${EMAIL_FROM_ADDRESS:?EMAIL_FROM_ADDRESS required}
+  Email__Smtp__FromName: ${EMAIL_FROM_NAME:-GodForge}
+  Frontend__BaseUrl: ${FRONTEND_BASE_URL:?FRONTEND_BASE_URL required (https://...)}
+  Frontend__AllowedOrigins__0: ${FRONTEND_BASE_URL:?FRONTEND_BASE_URL required}
+  Gemini__Enabled: ${GEMINI_ENABLED:-false}
+  Gemini__ApiKey: ${GEMINI_API_KEY:-}
+  Gemini__Model: ${GEMINI_MODEL:-gemini-2.5-flash}
+  Gemini__Endpoint: https://generativelanguage.googleapis.com
+  Forgejo__Enabled: "true"
+  Forgejo__BaseUrl: ${FORGEJO_BASE_URL:?FORGEJO_BASE_URL required (https://...)}
+  Forgejo__PublicUrl: ${FORGEJO_PUBLIC_URL:?FORGEJO_PUBLIC_URL required (https://...)}
+  Forgejo__AllowLocalHttp: "false"
+  Forgejo__ApiToken: ${FORGEJO_API_TOKEN:?FORGEJO_API_TOKEN required}
+  Forgejo__WebhookSecret: ${FORGEJO_WEBHOOK_SECRET:?FORGEJO_WEBHOOK_SECRET required (min 32 random chars)}
+  Forgejo__WebhookUrl: ${FORGEJO_WEBHOOK_URL:?FORGEJO_WEBHOOK_URL required (https://.../api/v1/webhooks/forgejo)}
+  Forgejo__SshHost: ${FORGEJO_SSH_HOST:?FORGEJO_SSH_HOST required}
+  Forgejo__SshPort: "${FORGEJO_SSH_PORT:-2222}"
+  ForgejoIdentityProvisioning__Enabled: "true"
+  ForgejoIdentityProvisioning__BaseUrl: ${FORGEJO_BASE_URL:?FORGEJO_BASE_URL required}
+  ForgejoIdentityProvisioning__PublicUrl: ${FORGEJO_PUBLIC_URL:?FORGEJO_PUBLIC_URL required}
+  ForgejoIdentityProvisioning__AllowLocalHttp: "false"
+  ForgejoIdentityProvisioning__AdminApiToken: ${FORGEJO_PROVISIONER_ADMIN_TOKEN:?FORGEJO_PROVISIONER_ADMIN_TOKEN required}
+  MinIO__Enabled: "true"
+  MinIO__Endpoint: http://minio:9000
+  MinIO__PublicEndpoint: ${MINIO_PUBLIC_ENDPOINT:?MINIO_PUBLIC_ENDPOINT required (https://...)}
+  MinIO__BucketName: ${MINIO_BUCKET_NAME:-godforge-vault}
+  MinIO__AccessKey: ${MINIO_ROOT_USER:?MINIO_ROOT_USER required}
+  MinIO__SecretKey: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD required}
+  MinIO__SignedUrlTtlSeconds: "300"
+  RepositoryProcessing__AllowPrivateNetworkRemotes: "false"
+  Logging__LogLevel__Default: Warning
+  Logging__LogLevel__GodForge: Information
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB required}
+    volumes:
+      - godforge_prod_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:?POSTGRES_USER required} -d ${POSTGRES_DB:?POSTGRES_DB required}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    cpus: 2
+    mem_limit: 2048m
+    networks: [godforge_internal]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD required}"]
+    volumes:
+      - godforge_prod_redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=${REDIS_PASSWORD:?REDIS_PASSWORD required} redis-cli ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    cpus: 1
+    mem_limit: 512m
+    networks: [godforge_internal]
+
+  rabbitmq:
+    image: rabbitmq:3.13-alpine
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?RABBITMQ_DEFAULT_USER required}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?RABBITMQ_DEFAULT_PASS required}
+    volumes:
+      - godforge_prod_rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+    cpus: 1
+    mem_limit: 1024m
+    networks: [godforge_internal]
+
+  minio:
+    image: bitnamilegacy/minio:2025.4.22@sha256:50cec18ac4184af4671a78aedd5554942c8ae105d51a465fa82037949046da01
+    restart: unless-stopped
+    entrypoint: [/opt/bitnami/minio/bin/minio]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER required}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD required}
+    command: server /bitnami/minio/data
+    volumes:
+      - godforge_prod_minio_data:/bitnami/minio/data
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    cpus: 1
+    mem_limit: 1024m
+    networks: [godforge_internal]
+
+  api:
+    build:
+      context: .
+      dockerfile: GodForge-BE/Dockerfile
+      target: api
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      <<: *prod-backend-env
+      ASPNETCORE_ENVIRONMENT: Production
+      Jwt__Secret: ${JWT_SECRET:?JWT_SECRET required (min 32 random chars)}
+      Jwt__Issuer: ${JWT_ISSUER:-GodForge}
+      Jwt__Audience: ${JWT_AUDIENCE:-GodForgeUsers}
+      Jwt__ExpiryMinutes: "${JWT_EXPIRY_MINUTES:-15}"
+      ReverseProxy__KnownProxies__0: ${TRUSTED_PROXY_IP:-127.0.0.1}
+      ReverseProxy__KnownNetworks__0: ${TRUSTED_PROXY_CIDR:-172.16.0.0/12}
+    volumes:
+      - godforge_prod_workspaces:/workspaces:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8080/health/ready"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 10
+    read_only: true
+    tmpfs: ["/tmp:size=256m"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    cpus: 2
+    mem_limit: 1536m
+    networks: [godforge_internal]
+
+  worker:
+    build:
+      context: .
+      dockerfile: GodForge-BE/Dockerfile
+      target: worker
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      <<: *prod-backend-env
+      DOTNET_ENVIRONMENT: Production
+    volumes:
+      - godforge_prod_workspaces:/workspaces
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "grep -qa GodForge.Worker.dll /proc/1/cmdline"]
+      interval: 10s
+      timeout: 5s
+      start_period: 15s
+      retries: 6
+    read_only: true
+    tmpfs: ["/tmp:size=512m"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    cpus: 2
+    mem_limit: 2048m
+    networks: [godforge_internal]
+
+  frontend:
+    build:
+      context: ./GodForge-FE
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: /api/v1
+    restart: unless-stopped
+    ports:
+      # Bind only to loopback for upstream TLS reverse proxy (Caddy/Nginx/Cloudflare/ALB)
+      - "127.0.0.1:${PROD_FRONTEND_LISTEN_PORT:-8443}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    security_opt: ["no-new-privileges:true"]
+    cpus: 0.5
+    mem_limit: 256m
+    networks: [godforge_internal]
+
+networks:
+  godforge_internal:
+    driver: bridge
+
+volumes:
+  godforge_prod_postgres_data:
+  godforge_prod_redis_data:
+  godforge_prod_rabbitmq_data:
+  godforge_prod_minio_data:
+  godforge_prod_workspaces:

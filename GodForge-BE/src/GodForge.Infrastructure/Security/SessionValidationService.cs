@@ -19,19 +19,22 @@ public sealed class SessionValidationService : ISessionValidationService
     private readonly JwtSettings _settings;
     private readonly ILogger<SessionValidationService> _logger;
     private readonly bool _enablePositiveCache;
+    private readonly IWorkspaceRealtimePublisher? _realtime;
 
     public SessionValidationService(
         IUserSessionRepository sessions,
         IDistributedCache cache,
         IOptions<JwtSettings> settings,
         ILogger<SessionValidationService> logger,
-        bool enablePositiveCache = true)
+        bool enablePositiveCache = true,
+        IWorkspaceRealtimePublisher? realtime = null)
     {
         _sessions = sessions;
         _cache = cache;
         _settings = settings.Value;
         _logger = logger;
         _enablePositiveCache = enablePositiveCache;
+        _realtime = realtime;
     }
 
     public async Task<bool> IsValidAsync(
@@ -136,37 +139,39 @@ public sealed class SessionValidationService : ISessionValidationService
 
     public async Task InvalidateSessionAsync(Guid sessionId, CancellationToken cancellationToken = default)
     {
-        if (!_enablePositiveCache)
-            return;
-
-        var bypassKey = GetCacheBypassKey(sessionId);
-        var bypassDuration = TimeSpan.FromMinutes(_settings.ExpiryMinutes)
-            + TimeSpan.FromSeconds(_settings.SessionValidationCacheSeconds)
-            + TimeSpan.FromMinutes(1);
-
-        try
+        if (_enablePositiveCache)
         {
-            // This marker is the security barrier. Revocation flows call this before SaveChanges so a
-            // cache outage cannot commit a revoked session while an old positive cache entry is trusted.
-            await _cache.SetStringAsync(
-                bypassKey,
-                "1",
-                new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = bypassDuration },
-                cancellationToken);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception exception)
-        {
-            _logger.LogError(exception, "Session revocation cache barrier could not be published for session {SessionId}.", sessionId);
-            throw new InvalidOperationException("Session revocation could not be safely published to the validation cache.", exception);
+            var bypassKey = GetCacheBypassKey(sessionId);
+            var bypassDuration = TimeSpan.FromMinutes(_settings.ExpiryMinutes)
+                + TimeSpan.FromSeconds(_settings.SessionValidationCacheSeconds)
+                + TimeSpan.FromMinutes(1);
+
+            try
+            {
+                // This marker is the security barrier. Revocation flows call this before SaveChanges so a
+                // cache outage cannot commit a revoked session while an old positive cache entry is trusted.
+                await _cache.SetStringAsync(
+                    bypassKey,
+                    "1",
+                    new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = bypassDuration },
+                    cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                _logger.LogError(exception, "Session revocation cache barrier could not be published for session {SessionId}.", sessionId);
+                throw new InvalidOperationException("Session revocation could not be safely published to the validation cache.", exception);
+            }
+
+            // Removing the positive entry is an optimization. The bypass marker above is authoritative for
+            // cache use and outlives every positive entry, so removal failure cannot re-authorize a session.
+            await TryRemovePositiveEntryAsync(GetCacheKey(sessionId), sessionId, cancellationToken);
         }
 
-        // Removing the positive entry is an optimization. The bypass marker above is authoritative for
-        // cache use and outlives every positive entry, so removal failure cannot re-authorize a session.
-        await TryRemovePositiveEntryAsync(GetCacheKey(sessionId), sessionId, cancellationToken);
+        await TryPublishSessionRevocationAsync(sessionId, cancellationToken);
     }
 
     public async Task InvalidateSessionsAsync(
@@ -208,6 +213,30 @@ public sealed class SessionValidationService : ISessionValidationService
                 exception,
                 "Session validation positive cache entry could not be removed for session {SessionId}; the bypass marker remains authoritative.",
                 sessionId);
+        }
+    }
+
+    private async Task TryPublishSessionRevocationAsync(Guid sessionId, CancellationToken cancellationToken)
+    {
+        if (_realtime is null)
+            return;
+
+        try
+        {
+            await _realtime.PublishControlEventAsync(
+                new WorkspaceRealtimeControlEvent(
+                    WorkspaceAccessRevocationScope.Session,
+                    SessionId: sessionId,
+                    Reason: "session-revoked"),
+                cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            _logger.LogWarning(exception, "Best-effort SignalR session revocation notification failed for session {SessionId}.", sessionId);
         }
     }
 

@@ -20,6 +20,7 @@ public sealed class SecurityHeadersMiddleware
         context.Response.Headers.Append("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
         context.Response.Headers.Append("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self';");
         context.Response.Headers.Append("Referrer-Policy", "strict-origin-when-cross-origin");
+        context.Response.Headers.Append("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
 
         await _next(context);
     }

@@ -16,7 +16,33 @@ public sealed record WorkspaceRealtimeEvent(
     string? ErrorCode = null,
     DateTimeOffset? Timestamp = null);
 
+public enum WorkspaceAccessRevocationScope
+{
+    ProjectMembership = 1,
+    OrganizationMembership = 2,
+    Session = 3,
+    User = 4,
+    ProjectDeleted = 5
+}
+
+/// <summary>
+/// Server-to-server authorization revocation control message broadcast across API instances
+/// so active SignalR connections lose unauthorized project subscriptions or are aborted immediately.
+/// </summary>
+public sealed record WorkspaceRealtimeControlEvent(
+    WorkspaceAccessRevocationScope Scope,
+    Guid? UserId = null,
+    Guid? ProjectId = null,
+    Guid? OrganizationId = null,
+    Guid? SessionId = null,
+    IReadOnlyCollection<Guid>? ProjectIds = null,
+    string? Reason = null,
+    DateTimeOffset? Timestamp = null);
+
 public interface IWorkspaceRealtimePublisher
 {
     Task PublishAsync(WorkspaceRealtimeEvent realtimeEvent, CancellationToken cancellationToken = default);
+
+    Task PublishControlEventAsync(WorkspaceRealtimeControlEvent controlEvent, CancellationToken cancellationToken = default)
+        => Task.CompletedTask;
 }
