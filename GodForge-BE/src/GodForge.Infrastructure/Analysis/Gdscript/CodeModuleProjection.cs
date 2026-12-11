@@ -3,48 +3,27 @@ using GodForge.Application.Common.Models.Analysis;
 namespace GodForge.Infrastructure.Analysis.Gdscript;
 
 /// <summary>
-/// Derives architecture modules from real project evidence.
-///
-/// <para>
-/// A module is a <em>derived grouping</em>, never a hardcoded classification.
-/// The grouping is derived from the directory structure of the Godot project
-/// root, the scene roots, the autoload declarations and the script attachments.
-/// The label is always a neutral directory or cluster name — GodForge never
-/// asserts a business domain that the code does not prove.
-/// </para>
-///
-/// <para>
-/// Module keys are relative to the Godot project root, so the same directory
-/// always produces the same key regardless of where the project lives inside
-/// the repository. Grouping is deterministic: the same revision always
-/// produces the same module keys, which keeps navigation stable across
-/// analyses.
-/// </para>
+/// Derives architecture modules and aggregated module edges from canonical project evidence.
+/// Uses O(1) HashSet/Dictionary lookups, precomputed file-to-module maps, structured tuple
+/// file-pair keys, and accurate Godot asset extension classification (never counting README/LICENSE/config as assets).
 /// </summary>
 public static class CodeModuleProjection
 {
-    /// <summary>
-    /// The deepest directory level that still forms a meaningful module.
-    /// Deeper files are attributed to their nearest module ancestor.
-    /// </summary>
     private const int MaxModuleDepth = 2;
 
-    /// <summary>
-    /// Directories that never form a module of their own; the files inside them
-    /// are attributed to their nearest module ancestor.
-    /// </summary>
     private static readonly HashSet<string> NonModuleDirectories = new(StringComparer.OrdinalIgnoreCase)
     {
         "addons", ".godot", ".import", "assets", "resources", "media", "third_party", "vendor"
     };
 
-    /// <summary>
-    /// Projects the modules of a revision.
-    /// </summary>
-    /// <param name="filePaths">Every repository-relative file path of the revision.</param>
-    /// <param name="symbols">The symbols of the revision.</param>
-    /// <param name="references">The references of the revision.</param>
-    /// <param name="projectRootPath">The Godot project root, relative to the repository root.</param>
+    private static readonly HashSet<string> KnownAssetExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".png", ".jpg", ".jpeg", ".webp", ".svg", ".bmp", ".tga", ".exr", ".hdr",
+        ".wav", ".ogg", ".mp3", ".flac",
+        ".glb", ".gltf", ".obj", ".fbx", ".dae", ".blend", ".escn",
+        ".ttf", ".otf", ".woff", ".woff2", ".fnt"
+    };
+
     public static IReadOnlyList<ParsedCodeModule> Project(
         IReadOnlyCollection<string> filePaths,
         IReadOnlyCollection<ParsedCodeSymbol> symbols,
@@ -55,18 +34,17 @@ public static class CodeModuleProjection
         ArgumentNullException.ThrowIfNull(symbols);
         ArgumentNullException.ThrowIfNull(references);
 
-        var moduleOfFile = new Dictionary<string, string>(StringComparer.Ordinal);
+        var moduleOfFile = new Dictionary<string, string>(filePaths.Count + 16, StringComparer.Ordinal);
         var keys = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var filePath in filePaths)
         {
+            if (moduleOfFile.ContainsKey(filePath)) continue;
             var key = ModuleKeyFor(filePath, projectRootPath);
             moduleOfFile[filePath] = key;
             keys.Add(key);
         }
 
-        // A file that holds symbols but was not part of the file inventory still
-        // needs a module, otherwise its symbols would be lost.
         foreach (var symbol in symbols)
         {
             if (moduleOfFile.ContainsKey(symbol.FilePath)) continue;
@@ -75,56 +53,53 @@ public static class CodeModuleProjection
             keys.Add(key);
         }
 
-        var fileCount = new Dictionary<string, int>(StringComparer.Ordinal);
-        var sceneCount = new Dictionary<string, int>(StringComparer.Ordinal);
-        var scriptCount = new Dictionary<string, int>(StringComparer.Ordinal);
-        var resourceCount = new Dictionary<string, int>(StringComparer.Ordinal);
-        var assetCount = new Dictionary<string, int>(StringComparer.Ordinal);
-        var symbolCount = new Dictionary<string, int>(StringComparer.Ordinal);
-        var referenceCount = new Dictionary<string, int>(StringComparer.Ordinal);
+        var fileCount = new Dictionary<string, int>(keys.Count, StringComparer.Ordinal);
+        var sceneCount = new Dictionary<string, int>(keys.Count, StringComparer.Ordinal);
+        var scriptCount = new Dictionary<string, int>(keys.Count, StringComparer.Ordinal);
+        var resourceCount = new Dictionary<string, int>(keys.Count, StringComparer.Ordinal);
+        var assetCount = new Dictionary<string, int>(keys.Count, StringComparer.Ordinal);
+        var symbolCount = new Dictionary<string, int>(keys.Count, StringComparer.Ordinal);
+        var referenceCount = new Dictionary<string, int>(keys.Count, StringComparer.Ordinal);
 
         foreach (var (filePath, moduleKey) in moduleOfFile)
         {
             fileCount[moduleKey] = fileCount.GetValueOrDefault(moduleKey) + 1;
 
-            // The content type is derived from the file extension, which is the
-            // only classification GodForge can prove from the repository alone.
-            switch (Path.GetExtension(filePath).ToLowerInvariant())
+            var ext = Path.GetExtension(filePath);
+            if (ext.Equals(".tscn", StringComparison.OrdinalIgnoreCase) || ext.Equals(".scn", StringComparison.OrdinalIgnoreCase))
             {
-                case ".tscn":
-                case ".scn":
-                    sceneCount[moduleKey] = sceneCount.GetValueOrDefault(moduleKey) + 1;
-                    break;
-                case ".gd":
-                case ".cs":
-                    scriptCount[moduleKey] = scriptCount.GetValueOrDefault(moduleKey) + 1;
-                    break;
-                case ".tres":
-                case ".res":
-                case ".gdshader":
-                case ".shader":
-                    resourceCount[moduleKey] = resourceCount.GetValueOrDefault(moduleKey) + 1;
-                    break;
-                default:
-                    if (!filePath.EndsWith("project.godot", StringComparison.OrdinalIgnoreCase))
-                        assetCount[moduleKey] = assetCount.GetValueOrDefault(moduleKey) + 1;
-                    break;
+                sceneCount[moduleKey] = sceneCount.GetValueOrDefault(moduleKey) + 1;
+            }
+            else if (ext.Equals(".gd", StringComparison.OrdinalIgnoreCase) || ext.Equals(".cs", StringComparison.OrdinalIgnoreCase))
+            {
+                scriptCount[moduleKey] = scriptCount.GetValueOrDefault(moduleKey) + 1;
+            }
+            else if (ext.Equals(".tres", StringComparison.OrdinalIgnoreCase) || ext.Equals(".res", StringComparison.OrdinalIgnoreCase) ||
+                     ext.Equals(".gdshader", StringComparison.OrdinalIgnoreCase) || ext.Equals(".shader", StringComparison.OrdinalIgnoreCase))
+            {
+                resourceCount[moduleKey] = resourceCount.GetValueOrDefault(moduleKey) + 1;
+            }
+            else if (KnownAssetExtensions.Contains(ext))
+            {
+                assetCount[moduleKey] = assetCount.GetValueOrDefault(moduleKey) + 1;
             }
         }
 
         foreach (var symbol in symbols)
         {
-            var key = moduleOfFile.GetValueOrDefault(symbol.FilePath, ModuleKeyFor(symbol.FilePath, projectRootPath));
+            if (!moduleOfFile.TryGetValue(symbol.FilePath, out var key))
+                key = ModuleKeyFor(symbol.FilePath, projectRootPath);
             symbolCount[key] = symbolCount.GetValueOrDefault(key) + 1;
         }
 
         foreach (var reference in references)
         {
-            var key = moduleOfFile.GetValueOrDefault(reference.SourceFilePath, ModuleKeyFor(reference.SourceFilePath, projectRootPath));
+            if (!moduleOfFile.TryGetValue(reference.SourceFilePath, out var key))
+                key = ModuleKeyFor(reference.SourceFilePath, projectRootPath);
             referenceCount[key] = referenceCount.GetValueOrDefault(key) + 1;
         }
 
-        var modules = new List<ParsedCodeModule>();
+        var modules = new List<ParsedCodeModule>(keys.Count);
         foreach (var key in keys.OrderBy(k => k, StringComparer.Ordinal))
         {
             modules.Add(new ParsedCodeModule(
@@ -143,15 +118,6 @@ public static class CodeModuleProjection
         return modules;
     }
 
-    /// <summary>
-    /// Projects the aggregated module relationships.
-    ///
-    /// <para>
-    /// Every module edge aggregates real underlying file relationships and
-    /// preserves the reference count, so a module edge can always be drilled
-    /// down to the file edges and then to the exact code reference.
-    /// </para>
-    /// </summary>
     public static IReadOnlyList<ParsedCodeModuleEdge> ProjectEdges(
         IReadOnlyCollection<ParsedCodeSymbol> symbols,
         IReadOnlyCollection<ParsedCodeReference> references,
@@ -162,13 +128,21 @@ public static class CodeModuleProjection
         ArgumentNullException.ThrowIfNull(references);
         ArgumentNullException.ThrowIfNull(modules);
 
+        // O(1) valid-module lookup set (replaces O(M) modules.Any(...) inside reference loop!)
+        var validModules = new HashSet<string>(modules.Count, StringComparer.Ordinal);
+        foreach (var m in modules) validModules.Add(m.ModuleKey);
+
         var fileToModule = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var symbol in symbols)
+        string GetModule(string path)
         {
-            fileToModule[symbol.FilePath] = ModuleKeyFor(symbol.FilePath, projectRootPath);
+            if (fileToModule.TryGetValue(path, out var cached)) return cached;
+            var computed = ModuleKeyFor(path, projectRootPath);
+            fileToModule[path] = computed;
+            return computed;
         }
 
-        // Aggregate the symbol-level relationships between modules.
+        foreach (var symbol in symbols) GetModule(symbol.FilePath);
+
         var edges = new Dictionary<(string Source, string Target, string Kind), ModuleEdgeAggregate>();
 
         foreach (var reference in references)
@@ -176,9 +150,9 @@ public static class CodeModuleProjection
             if (reference.TargetFilePath is null) continue;
             if (reference.ResolutionStatus != CodeResolutionStatuses.Resolved) continue;
 
-            var sourceModule = fileToModule.GetValueOrDefault(reference.SourceFilePath, ModuleKeyFor(reference.SourceFilePath, projectRootPath));
-            var targetModule = fileToModule.GetValueOrDefault(reference.TargetFilePath, ModuleKeyFor(reference.TargetFilePath, projectRootPath));
-            if (!modules.Any(m => m.ModuleKey == sourceModule) || !modules.Any(m => m.ModuleKey == targetModule)) continue;
+            var sourceModule = GetModule(reference.SourceFilePath);
+            var targetModule = GetModule(reference.TargetFilePath);
+            if (!validModules.Contains(sourceModule) || !validModules.Contains(targetModule)) continue;
             if (string.Equals(sourceModule, targetModule, StringComparison.Ordinal)) continue;
 
             var key = (sourceModule, targetModule, reference.ReferenceKind);
@@ -189,7 +163,7 @@ public static class CodeModuleProjection
             }
 
             aggregate.References++;
-            aggregate.Files.Add($"{reference.SourceFilePath}|{reference.TargetFilePath}");
+            aggregate.Files.Add((reference.SourceFilePath, reference.TargetFilePath));
         }
 
         return edges
@@ -205,60 +179,30 @@ public static class CodeModuleProjection
             .ToList();
     }
 
-    /// <summary>
-    /// The mutable accumulator of a module edge.
-    /// </summary>
     private sealed class ModuleEdgeAggregate
     {
         public int References { get; set; }
-
-        public HashSet<string> Files { get; } = new(StringComparer.Ordinal);
+        public HashSet<(string SourceFile, string TargetFile)> Files { get; } = [];
     }
 
-    /// <summary>
-    /// Computes the stable module key of a repository-relative file path.
-    /// </summary>
-    /// <param name="filePath">The repository-relative path of the file.</param>
-    /// <param name="projectRootPath">The Godot project root, relative to the repository root.</param>
     public static string ModuleKeyFor(string filePath, string? projectRootPath = null)
     {
-        var normalized = filePath.Replace('\\', '/').TrimStart('/');
-
-        // The module key is relative to the Godot project root, so the project
-        // root prefix never consumes a module level.
-        var prefix = string.IsNullOrEmpty(projectRootPath) ? string.Empty : projectRootPath.Trim('/') + "/";
-        if (!string.IsNullOrEmpty(prefix) &&
-            normalized.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-        {
-            normalized = normalized[prefix.Length..];
-        }
-
+        var normalized = GodotPathIdentity.ToProjectRelative(filePath, projectRootPath);
         var segments = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        if (segments.Length == 0) return "root";
+        if (segments.Length <= 1) return "root";
 
-        // The last segment is the file name, not a directory. The module key is
-        // built from the directories that contain it.
-        var directories = segments.Take(segments.Length - 1).ToList();
-
-        var parts = new List<string>();
-        foreach (var segment in directories)
+        var parts = new List<string>(MaxModuleDepth);
+        for (var i = 0; i < segments.Length - 1; i++)
         {
+            var segment = segments[i];
             if (NonModuleDirectories.Contains(segment)) continue;
             parts.Add(segment);
             if (parts.Count >= MaxModuleDepth) break;
         }
 
-        if (parts.Count == 0) return "root";
-        return string.Join('/', parts);
+        return parts.Count == 0 ? "root" : string.Join('/', parts);
     }
 
-    /// <summary>
-    /// Computes the human-readable label of a module key.
-    /// </summary>
-    /// <remarks>
-    /// The label is derived from the directory names only. It never asserts a
-    /// business domain that the code does not prove.
-    /// </remarks>
     public static string LabelFor(string moduleKey)
     {
         if (moduleKey == "root") return "Project Root";

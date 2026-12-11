@@ -272,6 +272,7 @@ export const CODE_REFERENCE_KINDS = [
     'instantiation',
     'signal_emit',
     'signal_connect',
+    'signal_disconnect',
     'callback_reference',
     'inheritance',
     'override',

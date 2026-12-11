@@ -30,12 +30,14 @@ public sealed record GodotProjectRootResult(
     string? MainScene,
     IReadOnlyList<string> AutoloadNames,
     IReadOnlyList<string> CandidateRoots,
-    bool IsAmbiguous)
+    bool IsAmbiguous,
+    string? ProjectIcon = null,
+    IReadOnlyList<GodotAutoloadEntry>? AutoloadEntries = null)
 {
     /// <summary>True when exactly one Godot project was found.</summary>
     public bool HasProject => ProjectRootPath is not null;
 
     /// <summary>The empty result used when the repository contains no Godot project.</summary>
     public static GodotProjectRootResult None { get; } = new(
-        null, null, null, null, null, [], [], false);
+        null, null, null, null, null, [], [], false, null, []);
 }

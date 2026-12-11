@@ -60,8 +60,13 @@ public sealed class DeterministicProjectAnalyzer : IDeterministicProjectAnalyzer
             allFiles = allFiles.Take(_settings.MaxFiles).ToList();
         }
 
-        var projectFile = Path.Combine(root, "project.godot");
-        if (!File.Exists(projectFile))
+        var discoveredRoot = GodotProjectRootDiscovery.Discover(
+            root,
+            maxManifestBytes: Math.Min(GodotManifestParser.DefaultMaxManifestBytes, _settings.MaxTextFileBytes),
+            cancellationToken: cancellationToken);
+        var hasProjectFile = discoveredRoot.HasProject;
+        var projectRootPath = discoveredRoot.ProjectRootPath;
+        if (!hasProjectFile)
         {
             AddFinding(findings, findingKeys, new(
                 "GODOT_PROJECT_FILE_MISSING",
@@ -140,9 +145,8 @@ public sealed class DeterministicProjectAnalyzer : IDeterministicProjectAnalyzer
             foreach (Match match in ExternalResourceRegex.Matches(content))
             {
                 var resourcePath = match.Groups["path"].Value;
-                var repositoryRelative = resourcePath["res://".Length..].Replace('/', Path.DirectorySeparatorChar);
-                var target = Path.GetFullPath(Path.Combine(root, repositoryRelative));
-                if (!IsSafeChildPath(root, target))
+                var resolvedRel = GodotPathIdentity.ResolveResPath(resourcePath, projectRootPath);
+                if (resolvedRel is null || !GodotPathIdentity.IsSafeWorkspaceRelativePath(root, resolvedRel))
                 {
                     AddFinding(findings, findingKeys, new(
                         "GODOT_RESOURCE_PATH_INVALID",
@@ -152,6 +156,7 @@ public sealed class DeterministicProjectAnalyzer : IDeterministicProjectAnalyzer
                     continue;
                 }
 
+                var target = Path.GetFullPath(Path.Combine(root, resolvedRel.Replace('/', Path.DirectorySeparatorChar)));
                 if (!File.Exists(target))
                 {
                     AddFinding(findings, findingKeys, new(
@@ -164,7 +169,7 @@ public sealed class DeterministicProjectAnalyzer : IDeterministicProjectAnalyzer
         }
 
         return new DeterministicProjectSummary(
-            File.Exists(projectFile),
+            hasProjectFile,
             allFiles.Count,
             sceneFiles.Count,
             resourceFiles.Count,
@@ -172,14 +177,6 @@ public sealed class DeterministicProjectAnalyzer : IDeterministicProjectAnalyzer
             textCount,
             totalBytes,
             findings);
-    }
-
-    private static bool IsSafeChildPath(string root, string path)
-    {
-        var normalizedRoot = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        var fullPath = Path.GetFullPath(path);
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        return fullPath.StartsWith(normalizedRoot, comparison);
     }
 
     private static bool IsIgnored(string root, string path)

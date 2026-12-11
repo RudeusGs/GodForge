@@ -305,6 +305,7 @@ export const intelligenceEn = {
             instantiation: 'Instantiation',
             signal_emit: 'Signal emission',
             signal_connect: 'Signal connection',
+            signal_disconnect: 'Signal disconnection',
             callback_reference: 'Callback reference',
             inheritance: 'Inheritance',
             override: 'Override',

@@ -221,7 +221,7 @@ function relationDisplayLabel(rel: string, layer: 'file' | 'symbol'): string {
     if (layer === 'symbol') {
         const known = [
             'method_call', 'function_call', 'property_read', 'property_write', 'property_read_write',
-            'class_reference', 'instantiation', 'signal_emit', 'signal_connect', 'callback_reference',
+            'class_reference', 'instantiation', 'signal_emit', 'signal_connect', 'signal_disconnect', 'callback_reference',
             'inheritance', 'override', 'scene_script_attachment', 'resource_load', 'constant_usage',
         ];
         if (known.includes(rel)) return t(`intelligence.codeIntelligence.referenceKinds.${rel}`);
