@@ -22,6 +22,10 @@ public sealed class ExceptionHandlingMiddleware
         {
             await _next(context);
         }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            // Client aborted the HTTP request (e.g., navigation or reload); not a server error.
+        }
         catch (Exception exception) when (!context.Response.HasStarted)
         {
             var mapping = Map(exception);

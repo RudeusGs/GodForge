@@ -7,10 +7,12 @@ import { commonEn } from './locales/en/common';
 import { publicEn } from './locales/en/public';
 import { workspaceEn } from './locales/en/workspace';
 import { intelligenceEn } from './locales/en/intelligence';
+import { deliveryEn } from './locales/en/delivery';
 import { commonVi } from './locales/vi/common';
 import { publicVi } from './locales/vi/public';
 import { workspaceVi } from './locales/vi/workspace';
 import { intelligenceVi } from './locales/vi/intelligence';
+import { deliveryVi } from './locales/vi/delivery';
 
 export type AppLocale = 'vi-VN' | 'en-US';
 
@@ -22,12 +24,14 @@ export const messages = {
         public: publicEn,
         workspace: workspaceEn,
         intelligence: intelligenceEn,
+        delivery: deliveryEn,
     },
     'vi-VN': {
         common: commonVi, ui: uiVi, feedback: feedbackVi,
         public: publicVi,
         workspace: workspaceVi,
         intelligence: intelligenceVi,
+        delivery: deliveryVi,
     },
 } as const;
 

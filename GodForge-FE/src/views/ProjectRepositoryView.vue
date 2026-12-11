@@ -21,6 +21,14 @@ import type {
 import { extractErrorCode, extractStatus } from '@/features/workspace/workspaceState';
 import ResourceState from '@/components/workspace/ResourceState.vue';
 import StudioCodeViewer from '@/components/studio/StudioCodeViewer.vue';
+import DiscussionThreadPanel from '@/components/delivery/DiscussionThreadPanel.vue';
+import { deliveryApi } from '@/api/delivery.api';
+import { getActivePinia } from 'pinia';
+import { useAuthStore } from '@/stores/auth.store';
+import AssetPreview from '@/components/media/AssetPreview.vue';
+import AssetThumbnail from '@/components/media/AssetThumbnail.vue';
+import type { MediaRevisionOption } from '@/components/media/AssetImageViewer.vue';
+import { isPreviewableImagePath, isPreviewableMediaPath } from '@/api/media.api';
 import MarkdownRenderer from '@/components/ui/MarkdownRenderer.vue';
 import GfBadge from '@/components/ui/GfBadge.vue';
 import GfErrorBanner from '@/components/ui/GfErrorBanner.vue';
@@ -34,7 +42,13 @@ import { notifyWorkspaceChanged } from '@/features/workspace/workspaceState';
 const route = useRoute();
 const router = useRouter();
 const { t, locale } = useI18n();
+const currentUserId = computed(() => (getActivePinia() ? useAuthStore().user?.id ?? null : null));
 const currentId = computed(() => String(route.params.projectId ?? ''));
+const showCreateBranchModal = ref(false);
+const newBranchName = ref('');
+const newBranchBase = ref('');
+const creatingBranch = ref(false);
+const showBranchDiscussions = ref(false);
 
 const repository = ref<RepositoryDto>();
 const repositoryLoading = ref(false);
@@ -58,6 +72,7 @@ const fileFilter = ref('');
 const path = ref('');
 const revision = ref('');
 const blob = ref<RepositoryBlob>();
+const activeMediaPath = ref<string | null>(null);
 const blobLoading = ref(false);
 const blobError = ref<string | null>(null);
 const codeFullscreen = ref(false);
@@ -65,6 +80,28 @@ const treeOpen = ref(true);
 const openTabs = ref<Array<{ id: string; path: string; label: string }>>([]);
 const activeTabId = ref<string | null>(null);
 const blobCache = new Map<string, RepositoryBlob>();
+
+const mediaRevisions = computed<MediaRevisionOption[]>(() => {
+    const map = new Map<string, MediaRevisionOption>();
+    if (revision.value) {
+        map.set(revision.value, {
+            commitSha: revision.value,
+            shortSha: revision.value.slice(0, 8),
+            branch: branch.value || null,
+        });
+    }
+    for (const c of commits.value) {
+        if (!map.has(c.sha)) {
+            map.set(c.sha, { commitSha: c.sha, shortSha: c.shortSha, branch: null });
+        }
+    }
+    for (const b of branches.value) {
+        if (b.commitSha && !map.has(b.commitSha)) {
+            map.set(b.commitSha, { commitSha: b.commitSha, shortSha: b.commitSha.slice(0, 8), branch: b.name });
+        }
+    }
+    return Array.from(map.values());
+});
 
 const tab = ref<'files' | 'commits' | 'assets' | 'settings'>('files');
 const name = ref('');
@@ -218,6 +255,28 @@ function defaultHostedName(project?: { slug?: string; name?: string }): string {
     return sanitizeRepoSlug(project?.slug || project?.name || 'godot-project');
 }
 
+async function submitCreateBranch() {
+    if (!currentId.value || !newBranchName.value.trim() || creatingBranch.value) return;
+    creatingBranch.value = true;
+    clearFeedback();
+    try {
+        const baseRef = newBranchBase.value.trim() || branch.value || repository.value?.defaultBranch || 'main';
+        const res = await deliveryApi.createBranch(currentId.value, {
+            name: newBranchName.value.trim(),
+            baseRevision: baseRef,
+        });
+        const createdName = res.data?.name ?? newBranchName.value.trim();
+        actionNotice.value = t('delivery.ownerDashboard.branchCreatedNotice', { name: createdName });
+        newBranchName.value = '';
+        showCreateBranchModal.value = false;
+        await loadBranches();
+    } catch (cause) {
+        setError(cause);
+    } finally {
+        creatingBranch.value = false;
+    }
+}
+
 function clearBrowseState() {
     branches.value = [];
     branchPage.value = 1;
@@ -229,6 +288,7 @@ function clearBrowseState() {
     path.value = '';
     revision.value = '';
     blob.value = undefined;
+    activeMediaPath.value = null;
     blobLoading.value = false;
     blobError.value = null;
     openTabs.value = [];
@@ -711,6 +771,7 @@ async function selectBranch(fromLink: boolean) {
     commits.value = [];
     entries.value = [];
     blob.value = undefined;
+    activeMediaPath.value = null;
     blobError.value = null;
     openTabs.value = [];
     activeTabId.value = null;
@@ -762,6 +823,7 @@ async function openDirectory(directory: string) {
     entries.value = [];
     dirReadme.value = null;
     blob.value = undefined;
+    activeMediaPath.value = null;
     blobError.value = null;
     clearFeedback();
     try {
@@ -799,6 +861,16 @@ async function openFileByPath(filePath: string) {
     }
     activeTabId.value = cacheKey;
 
+    if (isPreviewableMediaPath(filePath)) {
+        blob.value = undefined;
+        blobError.value = null;
+        blobLoading.value = false;
+        activeMediaPath.value = filePath;
+        clearFeedback();
+        return;
+    }
+
+    activeMediaPath.value = null;
     const cached = blobCache.get(cacheKey);
     if (cached) {
         blob.value = cached;
@@ -855,6 +927,7 @@ function closeCodeTab(tabId: string) {
             blobLoading.value = false;
             activeTabId.value = null;
             blob.value = undefined;
+            activeMediaPath.value = null;
             blobError.value = null;
         }
     }
@@ -1260,6 +1333,25 @@ function openInCanvas() {
                                     {{ item.name }}{{ item.isProtected ? ` (${t('common.status.protected')})` : '' }}
                                 </option>
                             </select>
+                            <button
+                                v-if="repository.mode === 'InternalHosted' && permissions.canCreateBranches.value"
+                                type="button"
+                                class="workspace-button min-h-8 px-2.5 text-xs"
+                                @click="newBranchBase = branch || repository.defaultBranch || 'main'; showCreateBranchModal = !showCreateBranchModal"
+                            >
+                                <i class="bi bi-git" aria-hidden="true" />
+                                {{ t('delivery.ownerDashboard.createBranchBtn') }}
+                            </button>
+                            <button
+                                v-if="branch"
+                                type="button"
+                                class="workspace-button min-h-8 px-2.5 text-xs"
+                                :aria-pressed="showBranchDiscussions"
+                                @click="showBranchDiscussions = !showBranchDiscussions"
+                            >
+                                <i class="bi bi-chat-left-text" aria-hidden="true" />
+                                {{ t('delivery.ownerDashboard.branchDiscussions') }}
+                            </button>
                         </div>
                         <a v-if="providerLink" :href="providerLink" target="_blank" rel="noopener noreferrer" class="workspace-button min-h-8 px-2.5 text-xs">
                             {{ t('workspace.repository.openInForgejo') }}
@@ -1271,6 +1363,34 @@ function openInCanvas() {
                             {{ t('common.actions.refresh') }}
                         </button>
                     </div>
+                </div>
+
+                <div v-if="showCreateBranchModal && repository.mode === 'InternalHosted'" class="mb-2 flex flex-wrap items-end gap-2 rounded-lg border border-[var(--gf-brand)]/40 bg-[var(--gf-surface)] p-3 text-xs">
+                    <div class="flex-1 min-w-[160px]">
+                        <label class="block text-[11px] font-medium text-[var(--gf-text-secondary)]">{{ t('delivery.ownerDashboard.createBranchTitle') }}</label>
+                        <input v-model="newBranchName" type="text" :placeholder="t('delivery.ownerDashboard.newBranchNamePlaceholder')" class="workspace-input mt-1 h-8 py-1 font-mono text-xs" />
+                    </div>
+                    <div class="w-44">
+                        <label class="block text-[11px] font-medium text-[var(--gf-text-secondary)]">{{ t('delivery.ownerDashboard.baseRefLabel') }}</label>
+                        <input v-model="newBranchBase" type="text" class="workspace-input mt-1 h-8 py-1 font-mono text-xs" />
+                    </div>
+                    <button type="button" class="gf-btn-primary h-8 px-3 text-xs" :disabled="creatingBranch || !newBranchName.trim()" @click="submitCreateBranch">
+                        {{ creatingBranch ? t('common.actions.saving') : t('common.actions.create') }}
+                    </button>
+                    <button type="button" class="workspace-button h-8 px-2.5 text-xs" @click="showCreateBranchModal = false">{{ t('common.actions.cancel') }}</button>
+                </div>
+
+                <div v-if="showBranchDiscussions && branch && currentId" class="mb-2 rounded-lg border border-[var(--gf-border)] bg-[var(--gf-surface)] p-3">
+                    <DiscussionThreadPanel
+                        :project-id="currentId"
+                        context-type="branch"
+                        :target-id="branch"
+                        :branch-name="branch"
+                        :commit-sha="revision || null"
+                        :can-comment="permissions.canCreateDiscussions.value"
+                        :can-moderate="permissions.canModerateDiscussions.value"
+                        :current-user-id="currentUserId"
+                    />
                 </div>
 
                 <details class="repo-details" :open="repository.status !== 'Ready' || !!repositoryError || accessPending">
@@ -1396,11 +1516,24 @@ function openInCanvas() {
                                             <button
                                                 type="button"
                                                 class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition hover:bg-[var(--gf-surface)] focus-visible:outline"
-                                                :class="blob?.path === entry.path ? 'bg-[var(--gf-brand-soft)] font-semibold text-[var(--gf-brand)]' : ''"
+                                                :class="blob?.path === entry.path || activeMediaPath === entry.path ? 'bg-[var(--gf-brand-soft)] font-semibold text-[var(--gf-brand)]' : ''"
                                                 @click="openFile(entry)"
                                             >
                                                 <span class="flex min-w-0 items-center gap-2 font-mono">
-                                                    <i class="bi shrink-0" :class="fileIcon(entry)" aria-hidden="true" />
+                                                    <span
+                                                        v-if="entry.type === 'blob' && isPreviewableImagePath(entry.path)"
+                                                        class="h-6 w-6 shrink-0 overflow-hidden rounded"
+                                                    >
+                                                        <AssetThumbnail
+                                                            :project-id="currentId"
+                                                            :commit-sha="revision"
+                                                            :path="entry.path"
+                                                            :size="64"
+                                                            :alt="entry.name"
+                                                            rounded-class="rounded"
+                                                        />
+                                                    </span>
+                                                    <i v-else class="bi shrink-0" :class="fileIcon(entry)" aria-hidden="true" />
                                                     <span class="truncate" :class="entry.type === 'tree' ? 'font-semibold text-[var(--gf-text)]' : 'text-[var(--gf-text-secondary)]'">{{ entry.name }}</span>
                                                 </span>
                                                 <span class="shrink-0 font-mono text-[10px] text-[var(--gf-text-muted)]">
@@ -1413,7 +1546,7 @@ function openInCanvas() {
                             </template>
 
                             <div class="flex-1 min-h-0">
-                                <div v-if="!blob && !blobLoading && !blobError && dirReadme" class="pane-scroll h-full overflow-y-auto rounded-lg border border-[var(--gf-border)] bg-[var(--gf-surface)] p-5">
+                                <div v-if="!blob && !activeMediaPath && !blobLoading && !blobError && dirReadme" class="pane-scroll h-full overflow-y-auto rounded-lg border border-[var(--gf-border)] bg-[var(--gf-surface)] p-5">
                                     <div class="mb-3 flex items-center justify-between gap-2 border-b border-[var(--gf-border)] pb-2.5">
                                         <span class="flex items-center gap-1.5 font-mono text-xs font-semibold text-[var(--gf-text)]">
                                             <i class="bi bi-file-earmark-richtext text-[var(--gf-brand)]" aria-hidden="true" />
@@ -1423,9 +1556,36 @@ function openInCanvas() {
                                     </div>
                                     <MarkdownRenderer :content="dirReadme.content" />
                                 </div>
-                                <div v-else-if="!blob && !blobLoading && !blobError" class="flex h-full flex-col items-center justify-center rounded-lg border border-dashed border-[var(--gf-border-strong)] bg-[var(--gf-canvas)] p-8 text-center">
+                                <div v-else-if="!blob && !activeMediaPath && !blobLoading && !blobError" class="flex h-full flex-col items-center justify-center rounded-lg border border-dashed border-[var(--gf-border-strong)] bg-[var(--gf-canvas)] p-8 text-center">
                                     <i class="bi bi-file-earmark-code text-2xl text-[var(--gf-brand)]" aria-hidden="true" />
                                     <p class="mt-3 max-w-sm text-xs text-[var(--gf-text-secondary)]">{{ t('workspace.repository.emptyFilePrompt') }}</p>
+                                </div>
+                                <div v-else-if="activeMediaPath" class="flex h-full flex-col overflow-hidden rounded-lg border border-[var(--gf-border)] bg-[var(--gf-surface)]">
+                                    <div v-if="openTabs.length" class="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-[var(--gf-border)] bg-[var(--gf-canvas)] px-2 py-1">
+                                        <div
+                                            v-for="tabItem in openTabs"
+                                            :key="tabItem.id"
+                                            class="flex items-center gap-1.5 rounded px-2.5 py-1 text-xs"
+                                            :class="activeTabId === tabItem.id ? 'bg-[var(--gf-surface)] font-semibold text-[var(--gf-brand)] shadow-[var(--gf-shadow-xs)]' : 'text-[var(--gf-text-secondary)] hover:bg-[var(--gf-surface)]/70'"
+                                        >
+                                            <button type="button" class="truncate max-w-[160px] font-mono" @click="selectCodeTab(tabItem.id)">{{ tabItem.label }}</button>
+                                            <button type="button" class="text-[var(--gf-text-muted)] hover:text-[var(--gf-text)]" :aria-label="t('common.actions.close')" @click="closeCodeTab(tabItem.id)">
+                                                <i class="bi bi-x" aria-hidden="true" />
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <div class="pane-scroll flex-1 overflow-y-auto p-3">
+                                        <div class="mb-2 flex items-center justify-between gap-2 text-xs">
+                                            <span class="truncate font-mono font-semibold text-[var(--gf-text)]">{{ activeMediaPath }}</span>
+                                            <span class="shrink-0 font-mono text-[11px] text-[var(--gf-text-muted)]">{{ revision.slice(0, 12) }}</span>
+                                        </div>
+                                        <AssetPreview
+                                            :project-id="currentId"
+                                            :commit-sha="revision"
+                                            :path="activeMediaPath"
+                                            :revisions="mediaRevisions"
+                                        />
+                                    </div>
                                 </div>
                                 <div v-else class="flex h-full flex-col overflow-hidden rounded-lg border border-[var(--gf-border)]">
                                     <div v-if="isBlobMarkdown && !blobLoading" class="flex shrink-0 items-center justify-between border-b border-[var(--gf-border)] bg-[var(--gf-canvas)] px-3 py-1.5 text-xs">
@@ -1463,6 +1623,12 @@ function openInCanvas() {
                                         :tabs="openTabs"
                                         :active-tab-id="activeTabId"
                                         :expanded="codeFullscreen"
+                                        :review-enabled="Boolean(currentId && blob?.path && (blob?.commitSha || revision))"
+                                        :review-project-id="currentId || null"
+                                        :branch-name="branch || null"
+                                        :can-review-comment="permissions.canCreateDiscussions.value"
+                                        :can-review-moderate="permissions.canModerateDiscussions.value"
+                                        :current-user-id="currentUserId"
                                         @select-tab="selectCodeTab"
                                         @close-tab="closeCodeTab"
                                         @toggle-expand="codeFullscreen = !codeFullscreen"

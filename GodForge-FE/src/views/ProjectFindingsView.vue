@@ -5,6 +5,9 @@ import { useI18n } from 'vue-i18n';
 import { useRoute } from 'vue-router';
 import { useProjectPermissions } from '@/features/workspace/useProjectPermissions';
 import { collaborationApi, type FindingDetail, type FindingWorkflowItem } from '@/api/collaboration.api';
+import { deliveryApi, type FindingBranchesSummary, type WorkItemSummary } from '@/api/delivery.api';
+import { getActivePinia } from 'pinia';
+import { useAuthStore } from '@/stores/auth.store';
 import { repositoryApi } from '@/api/repository/repository.api';
 import { projectsApi } from '@/api/workspace/projects.api';
 import type { ProjectMember } from '@/api/workspace/workspace.models';
@@ -23,7 +26,18 @@ const { t, locale } = useI18n();
 const { org, project, selectedCommit, loading, error, loadContext } = useProjectIntelligenceContext();
 
 const route = useRoute();
-const { canAssignFindings, canResolveFindings, canCommentFindings } = useProjectPermissions({ role: () => project.value?.currentUserRole, mutable: () => org.value?.status === 'active' && project.value?.status === 'active' });
+const currentUserId = computed(() => (getActivePinia() ? useAuthStore().user?.id ?? null : null));
+const {
+    canAssignFindings,
+    canResolveFindings,
+    canCommentFindings,
+    canCreateWorkItems,
+    canCreateDiscussions,
+    canModerateDiscussions,
+} = useProjectPermissions({ role: () => project.value?.currentUserRole, mutable: () => org.value?.status === 'active' && project.value?.status === 'active' });
+const findingBranches = ref<FindingBranchesSummary | null>(null);
+const workItemChoices = ref<WorkItemSummary[]>([]);
+const selectedWorkItemKeyToLink = ref('');
 const detailError = ref('');
 const listError = ref('');
 const findings = ref<FindingWorkflowItem[]>([]);
@@ -192,6 +206,15 @@ async function selectFinding(key: string) {
         draft.status = result.finding.status;
         draft.assigneeUserId = result.finding.assigneeUserId ?? '';
         draft.priority = result.finding.priority;
+        findingBranches.value = null;
+        void deliveryApi.getFindingBranches(project.value.id, key)
+            .then(r => { if (selection === gen) findingBranches.value = r.data ?? null; })
+            .catch(() => { /* branch remediation data is progressive */ });
+        if (canCreateWorkItems.value && workItemChoices.value.length === 0) {
+            void deliveryApi.listWorkItems(project.value.id, { page: 1, pageSize: 50 })
+                .then(r => { workItemChoices.value = r.data ?? []; })
+                .catch(() => { /* optional */ });
+        }
     } catch (cause) {
         if (gen === selection) { detail.value = null; detailError.value = workspaceError(cause); }
     }
@@ -244,6 +267,47 @@ async function updateStatus() {
         // The reason IS required for `ignored` and `false_positive`. The previous
         // implementation reported the same generic message for every failure, which
         // was actively misleading for network and authorization failures.
+        actionError.value = workspaceError(cause);
+    } finally {
+        busyAction.value = '';
+    }
+}
+
+async function convertToWorkItem() {
+    if (!project.value || !detail.value || busyAction.value || !canCreateWorkItems.value) return;
+    const key = detail.value.finding.stableFindingKey;
+    busyAction.value = `convert:${key}`;
+    feedback.value = '';
+    actionError.value = '';
+    try {
+        const res = await deliveryApi.convertFindingToWorkItem(project.value.id, key, {
+            assigneeUserId: detail.value.finding.assigneeUserId ?? null,
+            priority: detail.value.finding.priority,
+        });
+        const workKey = res.data?.workItem.key ?? '';
+        feedback.value = t('delivery.ownerDashboard.convertedToTask', { key: workKey });
+        const branchRes = await deliveryApi.getFindingBranches(project.value.id, key).catch(() => null);
+        if (branchRes?.data) findingBranches.value = branchRes.data;
+    } catch (cause) {
+        actionError.value = workspaceError(cause);
+    } finally {
+        busyAction.value = '';
+    }
+}
+
+async function linkToExistingWorkItem() {
+    if (!project.value || !detail.value || !selectedWorkItemKeyToLink.value || busyAction.value || !canCreateWorkItems.value) return;
+    const key = detail.value.finding.stableFindingKey;
+    busyAction.value = `link:${key}`;
+    feedback.value = '';
+    actionError.value = '';
+    try {
+        await deliveryApi.linkFindingToWorkItem(project.value.id, key, selectedWorkItemKeyToLink.value);
+        selectedWorkItemKeyToLink.value = '';
+        feedback.value = t('delivery.ownerDashboard.linkedWorkItemSuccess');
+        const branchRes = await deliveryApi.getFindingBranches(project.value.id, key).catch(() => null);
+        if (branchRes?.data) findingBranches.value = branchRes.data;
+    } catch (cause) {
         actionError.value = workspaceError(cause);
     } finally {
         busyAction.value = '';
@@ -402,7 +466,7 @@ onMounted(() => { void init(); });
                         <p v-if="detail.finding.filePath" class="mt-1.5 font-mono text-xs text-[var(--gf-text-secondary)]">{{ detail.finding.filePath }}</p>
                     </div>
 
-                    <!-- Inline Read-Only Source Context -->
+                    <!-- Inline Source Context with Optional Inline Review -->
                     <div v-if="showSource && detail.finding.filePath" class="finding-source" :class="{expanded:sourceExpanded}">
                         <StudioCodeViewer
                             :expanded="sourceExpanded" @toggle-expand="sourceExpanded = !sourceExpanded"
@@ -412,7 +476,81 @@ onMounted(() => { void init(); });
                             :size-bytes="sourceSize"
                             :loading="sourceLoading"
                             :error="sourceError"
+                            :review-enabled="true"
+                            :review-project-id="project.id"
+                            :can-review-comment="canCreateDiscussions"
+                            :can-review-moderate="canModerateDiscussions"
+                            :current-user-id="currentUserId"
                         />
+                    </div>
+
+                    <!-- Branch-Aware Remediation & Work Item Integration -->
+                    <div class="gf-card-elevated space-y-3 p-3.5 text-xs">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <h3 class="text-[11px] font-semibold uppercase tracking-wider text-[var(--gf-text-muted)]">
+                                {{ t('delivery.ownerDashboard.findingBranches') }}
+                            </h3>
+                            <div v-if="canCreateWorkItems" class="flex flex-wrap items-center gap-2">
+                                <button
+                                    type="button"
+                                    class="gf-btn-primary min-h-7 px-2.5 py-1 text-xs"
+                                    :disabled="busyAction !== ''"
+                                    @click="convertToWorkItem"
+                                >
+                                    <i class="bi bi-kanban" aria-hidden="true" />
+                                    {{ t('delivery.ownerDashboard.convertToTask') }}
+                                </button>
+                                <div v-if="workItemChoices.length" class="flex items-center gap-1.5">
+                                    <select v-model="selectedWorkItemKeyToLink" class="workspace-input mt-0 h-7 w-40 py-0.5 text-xs">
+                                        <option value="">{{ t('delivery.ownerDashboard.selectWorkItem') }}</option>
+                                        <option v-for="wi in workItemChoices" :key="wi.id" :value="wi.key">{{ wi.key }} · {{ wi.title }}</option>
+                                    </select>
+                                    <button
+                                        type="button"
+                                        class="workspace-button min-h-7 px-2 py-0.5 text-xs"
+                                        :disabled="!selectedWorkItemKeyToLink || busyAction !== ''"
+                                        @click="linkToExistingWorkItem"
+                                    >
+                                        {{ t('delivery.ownerDashboard.linkWorkItemBtn') }}
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div v-if="findingBranches?.linkedWorkItems?.length" class="flex flex-wrap items-center gap-1.5">
+                            <span class="text-[11px] text-[var(--gf-text-muted)]">{{ t('delivery.pr.linkedWorkItems') }}:</span>
+                            <router-link
+                                v-for="wi in findingBranches.linkedWorkItems"
+                                :key="wi.id"
+                                :to="{ name: 'projectWorkItems', params: { organizationId: org.id, projectId: project.id }, query: { workItem: wi.key } }"
+                                class="rounded border border-[var(--gf-brand)]/40 bg-[var(--gf-brand-soft)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--gf-brand)] hover:underline"
+                            >
+                                {{ wi.key }} · {{ wi.title }}
+                            </router-link>
+                        </div>
+
+                        <div v-if="findingBranches?.branches?.length" class="divide-y divide-[var(--gf-border)] rounded border border-[var(--gf-border)]">
+                            <div v-for="br in findingBranches.branches" :key="br.id" class="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                                <div class="flex items-center gap-2">
+                                    <span class="font-mono font-semibold text-[var(--gf-text)]">{{ br.branchName }}</span>
+                                    <GfBadge :tone="br.status === 'verified_fixed' ? 'success' : br.status === 'reopened' ? 'danger' : br.status === 'open' ? 'warning' : 'neutral'">
+                                        {{ br.status }}
+                                    </GfBadge>
+                                    <span v-if="br.reappearanceCount > 0" class="text-[10px] text-[var(--gf-danger)]">
+                                        ×{{ br.reappearanceCount }}
+                                    </span>
+                                </div>
+                                <span class="font-mono text-[11px] text-[var(--gf-text-muted)]">
+                                    <template v-if="br.verifiedFixedCommitSha">
+                                        {{ t('delivery.ownerDashboard.verifiedAt', { sha: br.verifiedFixedCommitSha.slice(0, 8) }) }}
+                                    </template>
+                                    <template v-else>
+                                        {{ br.lastEvaluatedCommitSha.slice(0, 8) }}
+                                    </template>
+                                </span>
+                            </div>
+                        </div>
+                        <p v-else class="text-[11px] text-[var(--gf-text-muted)]">{{ t('delivery.ownerDashboard.noBranchData') }}</p>
                     </div>
 
                     <p v-if="feedback" role="status" class="rounded-lg bg-[var(--gf-brand-soft)] px-3 py-2 text-xs text-[var(--gf-text)]">{{ feedback }}</p>

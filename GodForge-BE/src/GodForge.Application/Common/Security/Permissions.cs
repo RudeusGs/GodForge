@@ -38,6 +38,35 @@ public static class Permissions
     public const string ProjectAuditRead = "projectAudit.read";
     public const string OrganizationAuditRead = "organizationAudit.read";
 
+    // Collaborative delivery, code review & work management
+    public const string WorkItemsRead = "workItems.read";
+    public const string WorkItemsCreate = "workItems.create";
+    public const string WorkItemsUpdate = "workItems.update";
+    public const string WorkItemsAssign = "workItems.assign";
+    public const string WorkItemsSelectReviewer = "workItems.selectReviewer";
+    public const string WorkItemsSelectAcceptanceOwner = "workItems.selectAcceptanceOwner";
+    public const string WorkItemsManageEstimates = "workItems.manageEstimates";
+    public const string WorkItemsManagePlanScope = "workItems.managePlanScope";
+    public const string WorkItemsManageGovernance = "workItems.manageGovernance";
+    public const string WorkItemsCancel = "workItems.cancel";
+    public const string WorkItemsTransition = "workItems.transition";
+    public const string WorkItemsDelete = "workItems.delete";
+    public const string WorkItemsAccept = "workItems.accept";
+    public const string PlansRead = "plans.read";
+    public const string PlansManage = "plans.manage";
+    public const string MilestonesManage = "milestones.manage";
+    public const string ProgressRead = "progress.read";
+    public const string WorkloadRead = "workload.read";
+    public const string DiscussionsRead = "discussions.read";
+    public const string DiscussionsCreate = "discussions.create";
+    public const string DiscussionsModerate = "discussions.moderate";
+    public const string ReviewsCreate = "reviews.create";
+    public const string ReviewsApprove = "reviews.approve";
+    public const string PullRequestsRead = "pullRequests.read";
+    public const string PullRequestsCreate = "pullRequests.create";
+    public const string PullRequestsMerge = "pullRequests.merge";
+    public const string BranchesCreate = "branches.create";
+
     public const string OrganizationsRead = "organizations.read";
     public const string OrganizationsUpdate = "organizations.update";
     public const string OrganizationsDelete = "organizations.delete";

@@ -21,6 +21,7 @@ public sealed class NotificationConfiguration : IEntityTypeConfiguration<Notific
         builder.Property(n => n.Title).HasColumnName("title").HasMaxLength(255).IsRequired();
         builder.Property(n => n.Message).HasColumnName("message").HasColumnType("text").IsRequired();
         builder.Property(n => n.Link).HasColumnName("link").HasMaxLength(500);
+        builder.Property(n => n.DedupeKey).HasColumnName("dedupe_key").HasMaxLength(160);
         builder.Property(n => n.IsRead).HasColumnName("is_read").IsRequired();
 
         builder.Property(n => n.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz").IsRequired();
@@ -30,5 +31,9 @@ public sealed class NotificationConfiguration : IEntityTypeConfiguration<Notific
 
         builder.HasIndex(n => new { n.UserId, n.CreatedAt }).HasDatabaseName("ix_notifications_user_time").IsDescending(false, true);
         builder.HasIndex(n => new { n.UserId, n.IsRead }).HasDatabaseName("ix_notifications_user_read");
+        builder.HasIndex(n => new { n.UserId, n.DedupeKey })
+            .HasDatabaseName("ux_notifications_user_dedupe")
+            .IsUnique()
+            .HasFilter("dedupe_key IS NOT NULL");
     }
 }

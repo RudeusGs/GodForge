@@ -16,6 +16,7 @@ public sealed class ProjectLifecycleService : ProjectOperationServiceBase, IProj
     private readonly IOrganizationRepository _organizations;
     private readonly IIdempotencyRepository _idempotency;
     private readonly IM1QuotaPolicy _quotaPolicy;
+    private readonly IWorkspaceRealtimePublisher? _realtime;
 
     public ProjectLifecycleService(
         IProjectRepository projects,
@@ -26,12 +27,14 @@ public sealed class ProjectLifecycleService : ProjectOperationServiceBase, IProj
         IAuditWriter auditWriter,
         IM1QuotaPolicy quotaPolicy,
         IClock clock,
-        IUnitOfWork unitOfWork)
+        IUnitOfWork unitOfWork,
+        IWorkspaceRealtimePublisher? realtime = null)
         : base(projects, members, organizationMembers, auditWriter, clock, unitOfWork)
     {
         _organizations = organizations;
         _idempotency = idempotency;
         _quotaPolicy = quotaPolicy;
+        _realtime = realtime;
     }
 
     public async Task<Result<PagedResult<ProjectDto>>> ListAsync(Guid actorId, int page, int pageSize, Guid? organizationId, string? status, string? search, CancellationToken cancellationToken)
@@ -321,6 +324,22 @@ public sealed class ProjectLifecycleService : ProjectOperationServiceBase, IProj
             var save = await SaveAsync(cancellationToken);
             if (save is not null) return await RollbackAsync<ProjectDto>(save, cancellationToken);
             await _unitOfWork.CommitTransactionAsync(cancellationToken);
+            if (permission == Permissions.ProjectsDelete && _realtime is not null)
+            {
+                try
+                {
+                    await _realtime.PublishControlEventAsync(
+                        new WorkspaceRealtimeControlEvent(
+                            WorkspaceAccessRevocationScope.ProjectDeleted,
+                            ProjectId: project.Id,
+                            Reason: "project.deletion_requested"),
+                        cancellationToken);
+                }
+                catch
+                {
+                    // Best-effort push; delivery-time revalidation remains authoritative.
+                }
+            }
             return ProjectDto.From(project, access.ProjectMembership is not null
                 ? EnumText.ToCamelCase(access.ProjectMembership.Role) : EnumText.ToCamelCase(access.OrganizationMembership!.Role));
         }

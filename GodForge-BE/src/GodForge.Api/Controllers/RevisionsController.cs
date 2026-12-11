@@ -44,8 +44,15 @@ public sealed class RevisionsController(IMediator mediator, ICurrentUser current
         Guid projectId, string commitSha,
         [FromQuery] string? assetType = null, [FromQuery] string? search = null,
         [FromQuery] bool? onlyOrphans = null, [FromQuery] bool? onlyDuplicates = null,
-        [FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken ct = default)
-        => HandleResult(await mediator.Send(new ListRevisionAssetsQuery(projectId, commitSha, ActorId, assetType, search, onlyOrphans, onlyDuplicates, page, pageSize), ct));
+        [FromQuery] int page = 1, [FromQuery] int pageSize = 20,
+        [FromQuery] string? moduleKey = null, [FromQuery] string? folderPrefix = null,
+        [FromQuery] long? minSizeBytes = null, [FromQuery] long? maxSizeBytes = null,
+        [FromQuery] int? minWidth = null, [FromQuery] int? maxWidth = null,
+        [FromQuery] int? minHeight = null, [FromQuery] int? maxHeight = null,
+        [FromQuery] string? sortBy = null, CancellationToken ct = default)
+        => HandleResult(await mediator.Send(new ListRevisionAssetsQuery(
+            projectId, commitSha, ActorId, assetType, search, onlyOrphans, onlyDuplicates, page, pageSize,
+            moduleKey, folderPrefix, minSizeBytes, maxSizeBytes, minWidth, maxWidth, minHeight, maxHeight, sortBy), ct));
 
     [HttpGet("revisions/{commitSha}/graph")]
     public async Task<IActionResult> GetGraph(

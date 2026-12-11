@@ -61,7 +61,7 @@ watch(
 
 useRealtimeSubscription({
     projectId: () => data.value?.project.id,
-    eventTypes: ['analysis.completed', 'repository.updated', 'job.updated', 'finding.updated', 'asset.updated'],
+    eventTypes: ['analysis.completed', 'repository.updated', 'job.updated', 'finding.updated', 'asset.updated', 'work_item.updated', 'pull_request.updated'],
     debounceMs: 250,
     onEvent: () => {
         const proj = data.value?.project;
@@ -195,6 +195,108 @@ async function triggerAnalysis() {
                         :value="t('workspace.project.protectedCount', { count: dashboard.vaultAssetCount })"
                         :hint="dashboard.repositoryStatus ? t('workspace.dashboard.repoStatus', { status: formatStatusLabel(dashboard.repositoryStatus) }) : '—'"
                     />
+                </section>
+
+                <!-- Owner Delivery & Execution Summary (strictly separated from technical static-analysis health) -->
+                <section v-if="dashboard.deliverySummary" class="workspace-panel mt-5 space-y-3" :aria-label="t('delivery.ownerDashboard.sectionTitle')">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <h2 class="text-base font-semibold">{{ t('delivery.ownerDashboard.sectionTitle') }}</h2>
+                            <p class="text-xs text-[var(--gf-text-secondary)]">{{ t('delivery.ownerDashboard.separateNote') }}</p>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2 text-xs">
+                            <router-link class="workspace-button min-h-7 px-2.5 py-1 text-xs" :to="{ name: 'projectPlanning', params: { organizationId: data.org.id, projectId: data.project.id } }">
+                                {{ t('delivery.ownerDashboard.viewPlan') }}
+                            </router-link>
+                            <router-link class="workspace-button min-h-7 px-2.5 py-1 text-xs" :to="{ name: 'projectPullRequests', params: { organizationId: data.org.id, projectId: data.project.id } }">
+                                {{ t('delivery.ownerDashboard.viewPrs') }}
+                            </router-link>
+                            <router-link class="workspace-button min-h-7 px-2.5 py-1 text-xs" :to="{ name: 'projectWorkItems', params: { organizationId: data.org.id, projectId: data.project.id } }">
+                                {{ t('delivery.ownerDashboard.viewWork') }}
+                            </router-link>
+                            <router-link class="workspace-button min-h-7 px-2.5 py-1 text-xs" :to="{ name: 'projectWorkload', params: { organizationId: data.org.id, projectId: data.project.id } }">
+                                {{ t('delivery.ownerDashboard.viewWorkload') }}
+                            </router-link>
+                        </div>
+                    </div>
+                    <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                        <router-link class="gf-card-elevated block p-3 transition hover:border-[var(--gf-brand)]/50" :to="{ name: 'projectPlanning', params: { organizationId: data.org.id, projectId: data.project.id } }">
+                            <span class="text-[11px] font-medium text-[var(--gf-text-muted)]">{{ t('delivery.ownerDashboard.currentMilestone') }}</span>
+                            <p class="mt-1 truncate text-sm font-semibold text-[var(--gf-text)]">
+                                {{ dashboard.deliverySummary.currentMilestoneTitle || t('delivery.ownerDashboard.noActiveMilestone') }}
+                            </p>
+                            <p class="mt-0.5 font-mono text-[11px] text-[var(--gf-text-secondary)]">
+                                {{ dashboard.deliverySummary.currentMilestoneTargetDate || '—' }}
+                                <span v-if="dashboard.deliverySummary.upcomingDeadlineCount > 0" class="ml-1.5 text-[var(--gf-warning)]">
+                                    · {{ t('delivery.ownerDashboard.upcomingDeadlines', { count: dashboard.deliverySummary.upcomingDeadlineCount }) }}
+                                </span>
+                            </p>
+                        </router-link>
+                        <router-link class="gf-card-elevated block p-3 transition hover:border-[var(--gf-brand)]/50" :to="{ name: 'projectPlanning', params: { organizationId: data.org.id, projectId: data.project.id } }">
+                            <span class="text-[11px] font-medium text-[var(--gf-text-muted)]">{{ t('delivery.ownerDashboard.officialProgress') }}</span>
+                            <p class="mt-1 font-mono text-lg font-bold text-[var(--gf-text)]">
+                                {{ dashboard.deliverySummary.officialProgressPercent != null ? `${dashboard.deliverySummary.officialProgressPercent.toFixed(1)}%` : t('delivery.planning.notPlanned') }}
+                            </p>
+                            <p class="mt-0.5 font-mono text-[11px] text-[var(--gf-text-secondary)]">
+                                {{ t('delivery.planning.planned') }}:
+                                {{ dashboard.deliverySummary.plannedProgressPercent != null ? `${dashboard.deliverySummary.plannedProgressPercent.toFixed(1)}%` : '—' }}
+                                <span v-if="dashboard.deliverySummary.scheduleVariancePercent != null" :class="dashboard.deliverySummary.scheduleVariancePercent < 0 ? 'text-[var(--gf-danger)]' : 'text-[var(--gf-success)]'">
+                                    ({{ dashboard.deliverySummary.scheduleVariancePercent >= 0 ? '+' : '' }}{{ dashboard.deliverySummary.scheduleVariancePercent.toFixed(1) }}%)
+                                </span>
+                            </p>
+                            <p v-if="dashboard.deliverySummary.currentPlannedEffort != null" class="mt-0.5 font-mono text-[10px] text-[var(--gf-text-muted)]">
+                                {{ t('delivery.ownerDashboard.baselineVsCurrent', {
+                                    accepted: dashboard.deliverySummary.acceptedEffort ?? 0,
+                                    current: dashboard.deliverySummary.currentPlannedEffort ?? 0,
+                                    baseline: dashboard.deliverySummary.baselinePlannedEffort ?? 0,
+                                }) }}
+                            </p>
+                        </router-link>
+                        <router-link class="gf-card-elevated block p-3 transition hover:border-[var(--gf-brand)]/50" :to="{ name: 'projectPullRequests', params: { organizationId: data.org.id, projectId: data.project.id } }">
+                            <span class="text-[11px] font-medium text-[var(--gf-text-muted)]">{{ t('delivery.ownerDashboard.openPrs') }}</span>
+                            <p class="mt-1 font-mono text-lg font-bold text-[var(--gf-text)]">
+                                {{ dashboard.deliverySummary.openPullRequestCount }}
+                                <span v-if="(dashboard.deliverySummary.recentlyMergedPrCount ?? 0) > 0" class="ml-1 text-xs font-normal text-[var(--gf-success)]">
+                                    · {{ t('delivery.ownerDashboard.recentlyMergedPrs', { count: dashboard.deliverySummary.recentlyMergedPrCount }) }}
+                                </span>
+                            </p>
+                            <p class="mt-0.5 text-[11px] text-[var(--gf-text-secondary)]">
+                                {{ t('delivery.ownerDashboard.reviewAcceptance', { review: dashboard.deliverySummary.awaitingReviewCount, accept: dashboard.deliverySummary.awaitingAcceptanceCount }) }}
+                            </p>
+                        </router-link>
+                        <div class="gf-card-elevated p-3">
+                            <span class="text-[11px] font-medium text-[var(--gf-text-muted)]">{{ t('delivery.ownerDashboard.attentionNeeded') }}</span>
+                            <p class="mt-1 text-xs font-semibold text-[var(--gf-text)]">
+                                {{ t('delivery.ownerDashboard.overdueBlocked', { overdue: dashboard.deliverySummary.overdueWorkItemCount, blocked: dashboard.deliverySummary.blockedWorkItemCount }) }}
+                            </p>
+                            <div class="mt-1.5 flex flex-wrap gap-1.5">
+                                <router-link
+                                    v-if="dashboard.deliverySummary.blockedWorkItemCount > 0"
+                                    :to="{ name: 'projectWorkItems', params: { organizationId: data.org.id, projectId: data.project.id }, query: { blocked: 'true' } }"
+                                >
+                                    <GfBadge tone="danger">{{ t('delivery.work.blocked') }} ({{ dashboard.deliverySummary.blockedWorkItemCount }})</GfBadge>
+                                </router-link>
+                                <router-link
+                                    v-if="dashboard.deliverySummary.needsReassignmentCount > 0"
+                                    :to="{ name: 'projectWorkItems', params: { organizationId: data.org.id, projectId: data.project.id }, query: { needsReassignment: 'true' } }"
+                                >
+                                    <GfBadge tone="warning">{{ t('delivery.ownerDashboard.needsReassignmentCount', { count: dashboard.deliverySummary.needsReassignmentCount }) }}</GfBadge>
+                                </router-link>
+                                <router-link
+                                    v-if="(dashboard.deliverySummary.unapprovedBacklogCount ?? 0) > 0"
+                                    :to="{ name: 'projectWorkItems', params: { organizationId: data.org.id, projectId: data.project.id } }"
+                                >
+                                    <GfBadge tone="neutral">{{ t('delivery.ownerDashboard.unapprovedBacklog', { count: dashboard.deliverySummary.unapprovedBacklogCount }) }}</GfBadge>
+                                </router-link>
+                                <router-link
+                                    v-if="(dashboard.deliverySummary.branchUnresolvedFindingCount ?? 0) > 0"
+                                    :to="{ name: 'projectFindings', params: { organizationId: data.org.id, projectId: data.project.id } }"
+                                >
+                                    <GfBadge tone="warning">{{ t('delivery.ownerDashboard.branchFindings', { count: dashboard.deliverySummary.branchUnresolvedFindingCount }) }}</GfBadge>
+                                </router-link>
+                            </div>
+                        </div>
+                    </div>
                 </section>
 
 

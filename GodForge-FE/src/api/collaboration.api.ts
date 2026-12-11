@@ -2,6 +2,7 @@ import baseApi from './baseApi';
 import type { ApiResponse } from './api.models';
 import type { PageResponse } from './workspace/workspace.models';
 import type { ProjectJobItem } from './jobs.api';
+import type { OwnerDeliveryDashboardSummary } from './delivery.api';
 
 export interface FindingWorkflowItem {
     id: string;
@@ -102,6 +103,7 @@ export interface ProjectDashboardData {
     healthTrend: HealthTrendPoint[];
     recentJobs: ProjectJobItem[];
     recentActivity: { id: string; action: string; status: string; actorDisplayName?: string | null; createdAt: string }[];
+    deliverySummary?: OwnerDeliveryDashboardSummary | null;
 }
 
 export interface ReportExportItem {

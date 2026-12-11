@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using GodForge.Api.Hubs;
 using GodForge.Api.Routing;
 using GodForge.Api.Services;
 using GodForge.Application.Common.Interfaces;
@@ -20,6 +21,8 @@ public static class DependencyInjection
 {
     public static IServiceCollection AddApiServices(this IServiceCollection services, IConfiguration configuration, IHostEnvironment environment)
     {
+        GodForge.Infrastructure.Configuration.ProductionSecurityGuard.ValidateIfProduction(configuration, environment, requireJwt: true);
+
         services.AddControllers(options =>
             options.Conventions.Add(new RouteTokenTransformerConvention(new KebabCaseParameterTransformer())));
         services.Configure<Microsoft.AspNetCore.Mvc.ApiBehaviorOptions>(options =>
@@ -71,7 +74,9 @@ public static class DependencyInjection
             services.AddSingleton<IDistributedAuthRateLimiter, DevelopmentAuthRateLimiter>();
         }
 
-        services.AddHostedService<WorkspaceRealtimeRelayService>();
+        services.AddSingleton<WorkspaceConnectionRegistry>();
+        services.AddSingleton<WorkspaceRealtimeRelayService>();
+        services.AddHostedService(sp => sp.GetRequiredService<WorkspaceRealtimeRelayService>());
 
         services.Configure<ForwardedHeadersOptions>(options =>
         {

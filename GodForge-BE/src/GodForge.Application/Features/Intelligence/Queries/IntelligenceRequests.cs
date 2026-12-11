@@ -70,7 +70,25 @@ public sealed class ListScriptsQueryHandler(IProjectIntelligenceStore store, IAu
     }
 }
 
-public sealed record ListRevisionAssetsQuery(Guid ProjectId, string CommitSha, Guid ActorId, string? AssetType, string? Search, bool? OnlyOrphans, bool? OnlyDuplicates, int Page, int PageSize)
+public sealed record ListRevisionAssetsQuery(
+    Guid ProjectId,
+    string CommitSha,
+    Guid ActorId,
+    string? AssetType,
+    string? Search,
+    bool? OnlyOrphans,
+    bool? OnlyDuplicates,
+    int Page,
+    int PageSize,
+    string? ModuleKey = null,
+    string? FolderPrefix = null,
+    long? MinSizeBytes = null,
+    long? MaxSizeBytes = null,
+    int? MinWidth = null,
+    int? MaxWidth = null,
+    int? MinHeight = null,
+    int? MaxHeight = null,
+    string? SortBy = null)
     : IRequest<Result<PagedResult<ProjectAssetDto>>>;
 public sealed class ListRevisionAssetsQueryHandler(IProjectIntelligenceStore store, IAuthorizationService auth)
     : IRequestHandler<ListRevisionAssetsQuery, Result<PagedResult<ProjectAssetDto>>>
@@ -79,7 +97,19 @@ public sealed class ListRevisionAssetsQueryHandler(IProjectIntelligenceStore sto
     {
         if (!await auth.HasPermissionAsync(r.ActorId, r.ProjectId, Permissions.AnalysisRead, ct))
             return ApplicationError.NotFound("ANALYSIS_NOT_FOUND", "Assets were not found.");
-        return await store.GetAssetsAsync(r.ProjectId, r.CommitSha, r.AssetType, r.Search, r.OnlyOrphans, r.OnlyDuplicates, Math.Max(1, r.Page), Math.Clamp(r.PageSize, 1, 100), ct);
+        return await store.GetAssetsAsync(
+            r.ProjectId, r.CommitSha, r.AssetType, r.Search, r.OnlyOrphans, r.OnlyDuplicates,
+            Math.Max(1, r.Page), Math.Clamp(r.PageSize, 1, 100), ct,
+            actorId: r.ActorId,
+            moduleKey: r.ModuleKey,
+            folderPrefix: r.FolderPrefix,
+            minSizeBytes: r.MinSizeBytes,
+            maxSizeBytes: r.MaxSizeBytes,
+            minWidth: r.MinWidth,
+            maxWidth: r.MaxWidth,
+            minHeight: r.MinHeight,
+            maxHeight: r.MaxHeight,
+            sortBy: r.SortBy);
     }
 }
 

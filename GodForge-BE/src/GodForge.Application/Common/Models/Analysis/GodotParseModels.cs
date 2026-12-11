@@ -73,7 +73,8 @@ public sealed record ParsedAsset(
     long FileSizeBytes,
     string MimeType,
     string FileHash,
-    ParsedAssetImport? ImportMetadata);
+    ParsedAssetImport? ImportMetadata,
+    string? DimensionsJson = null);
 
 public sealed record ParsedDependency(
     string SourceType,
@@ -157,6 +158,22 @@ public sealed record EvaluatedHealthFinding(
     string? EvidenceJson,
     bool IsSuppressed);
 
+public static class RuleEvaluationStatus
+{
+    public const string Completed = "completed";
+    public const string Skipped = "skipped";
+    public const string Unsupported = "unsupported";
+    public const string Partial = "partial";
+    public const string Failed = "failed";
+}
+
+public sealed record RuleEvaluationRecord(
+    string RuleCode,
+    string Status,
+    int CoveredFileCount,
+    IReadOnlySet<string>? FailedFilePaths = null,
+    string? Detail = null);
+
 public sealed record EvaluatedHealthResult(
     string RuleSetVersion,
     int OverallScore,
@@ -164,4 +181,7 @@ public sealed record EvaluatedHealthResult(
     int CriticalCount,
     int WarningCount,
     int InfoCount,
-    IReadOnlyList<EvaluatedHealthFinding> Findings);
+    IReadOnlyList<EvaluatedHealthFinding> Findings,
+    IReadOnlySet<string>? EvaluatedRuleCodes = null,
+    IReadOnlyList<RuleEvaluationRecord>? RuleEvaluations = null,
+    IReadOnlySet<string>? CoveredFilePaths = null);

@@ -11,6 +11,7 @@ import {
 } from '../api/auth/authSession';
 import type { LoginPayload, RegisterPayload, UserDto } from '../api/auth/auth.models';
 import { authRefreshCoordinator, isDefinitiveAuthInvalidation } from '../api/auth/authRefreshCoordinator';
+import { clearMediaPreviewCache } from '@/features/media/useMediaPreview';
 
 export class RegistrationCompletedLoginFailedError extends Error {
     public readonly email: string;
@@ -41,6 +42,7 @@ export const useAuthStore = defineStore('auth', () => {
     const clearAuthData = () => {
         clearAccessToken();
         user.value = null;
+        clearMediaPreviewCache();
     };
 
     authRefreshCoordinator.subscribe(event => {

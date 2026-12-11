@@ -1,6 +1,7 @@
 using System.Text.Json;
 using GodForge.Application.Common.Models;
 using GodForge.Application.Features.Collaboration;
+using GodForge.Application.Features.Delivery;
 using GodForge.Application.Features.Jobs.DTOs;
 using GodForge.Domain.Entities.Collab;
 using GodForge.Domain.Entities.Storage;
@@ -9,7 +10,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace GodForge.Infrastructure.Persistence.Repositories;
 
-public sealed class CollaborationStore(GodForgeDbContext context) : ICollaborationStore
+public sealed class CollaborationStore(GodForgeDbContext context, IDeliveryPlatformService? delivery = null) : ICollaborationStore
 {
     private sealed record IssueMetadata(string Key, string Severity, string Category, string Message, string? Recommendation);
 
@@ -156,11 +157,27 @@ public sealed class CollaborationStore(GodForgeDbContext context) : ICollaborati
         if (project is null) return null;
 
         var repo = await context.GitRepositories.AsNoTracking().FirstOrDefaultAsync(r => r.ProjectId == projectId && r.DeletedAt == null, ct);
-        var recentReports = await context.HealthReports.AsNoTracking()
-            .Where(r => r.ProjectId == projectId)
-            .OrderByDescending(r => r.CreatedAt)
-            .Take(15)
-            .ToListAsync(ct);
+
+        // Prefer default-branch health reports so feature-branch analyses never silently replace default-branch project quality (Section 5).
+        List<Domain.Entities.Analysis.HealthReport> recentReports = [];
+        if (repo is not null && !string.IsNullOrWhiteSpace(repo.DefaultBranch))
+        {
+            recentReports = await (
+                from r in context.HealthReports.AsNoTracking()
+                join s in context.RepositorySnapshots.AsNoTracking() on r.SnapshotId equals s.Id
+                where r.ProjectId == projectId && (s.BranchName == repo.DefaultBranch || s.BranchName == null)
+                orderby r.CreatedAt descending
+                select r
+            ).Take(15).ToListAsync(ct);
+        }
+        if (recentReports.Count == 0)
+        {
+            recentReports = await context.HealthReports.AsNoTracking()
+                .Where(r => r.ProjectId == projectId)
+                .OrderByDescending(r => r.CreatedAt)
+                .Take(15)
+                .ToListAsync(ct);
+        }
 
         var latestReport = recentReports.FirstOrDefault();
         int structS = latestReport?.Score ?? 0, depS = latestReport?.Score ?? 0, assetS = latestReport?.Score ?? 0, secS = latestReport?.Score ?? 0, maintS = latestReport?.Score ?? 0;
@@ -203,6 +220,10 @@ public sealed class CollaborationStore(GodForgeDbContext context) : ICollaborati
             .Select(a => new DashboardActivityItemDto(a.Id, a.Action, a.TargetType, a.TargetId, a.Status.ToString(), a.CreatedAt))
             .ToListAsync(ct);
 
+        var deliverySummary = delivery is not null
+            ? await delivery.BuildOwnerDeliveryDashboardSummaryAsync(projectId, ct)
+            : null;
+
         return new ProjectDashboardDto(
             project.Id, project.Name, project.Slug, project.GodotVersion,
             repo?.Mode.ToString(), repo?.GitRepositoryStatus.ToString(), repo?.DefaultBranch, repo?.CurrentCommitHash, repo?.LastSyncedAt,
@@ -212,17 +233,28 @@ public sealed class CollaborationStore(GodForgeDbContext context) : ICollaborati
             findingStates.Count(s => s == FindingWorkflowStatus.Resolved),
             latestMeta?.SceneCount ?? 0, latestMeta?.ScriptCount ?? 0, latestMeta?.AssetCount ?? 0,
             latestMeta?.DependencyCount ?? latestGraph?.EdgeCount ?? 0, latestGraph?.CycleCount ?? 0,
-            vaultCount, trend, recentJobs, recentActs, now);
+            vaultCount, trend, recentJobs, recentActs, now, deliverySummary);
     }
 
     public async Task<PagedResult<ReportExportDto>> GetReportExportsAsync(Guid projectId, int page, int pageSize, CancellationToken ct = default)
     {
-        var query = context.ReportExports.AsNoTracking().Where(r => r.ProjectId == projectId);
+        var query = context.ReportExports.AsNoTracking()
+            .Where(r => r.ProjectId == projectId && r.Type != "ai_context_export");
         var total = await query.CountAsync(ct);
         var items = await query.OrderByDescending(r => r.CreatedAt).Skip((page - 1) * pageSize).Take(pageSize)
             .Select(r => new ReportExportDto(r.Id, r.ProjectId, r.Type, r.Format, r.Status.ToString(), r.BaseCommitSha, r.HeadCommitSha, r.ProvenanceJson, r.ExpiresAt, r.CreatedAt, r.JobId, null, r.OutputLocale, r.IncludeAiAdvisory))
             .ToListAsync(ct);
         return new PagedResult<ReportExportDto>(items, page, pageSize, total);
+    }
+
+    public async Task<PagedResult<ReportExport>> GetReportExportsByTypeAsync(Guid projectId, string type, int page, int pageSize, CancellationToken ct = default)
+    {
+        var query = context.ReportExports.AsNoTracking()
+            .Where(r => r.ProjectId == projectId && r.Type == type);
+        var total = await query.CountAsync(ct);
+        var items = await query.OrderByDescending(r => r.CreatedAt).Skip((page - 1) * pageSize).Take(pageSize)
+            .ToListAsync(ct);
+        return new PagedResult<ReportExport>(items, page, pageSize, total);
     }
 
     public Task<ReportExport?> GetReportExportByIdAsync(Guid projectId, Guid reportId, CancellationToken ct = default)

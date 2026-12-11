@@ -23,6 +23,25 @@ public static class ActivityActions
     // --- Collaboration / review -----------------------------------------
     public const string ReviewCommentCreated = "review.comment_created";
     public const string ReviewThreadCreated = "review.thread_created";
+    public const string ReviewThreadResolved = "review.thread_resolved";
+    public const string ReviewThreadReopened = "review.thread_reopened";
+
+    // --- Pull requests & branches ---------------------------------------
+    public const string BranchCreated = "branch.created";
+    public const string PullRequestCreated = "pull_request.created";
+    public const string PullRequestReviewed = "pull_request.reviewed";
+    public const string PullRequestMerged = "pull_request.merged";
+
+    // --- Work items, plans & milestones ---------------------------------
+    public const string WorkItemCreated = "work_item.created";
+    public const string WorkItemUpdated = "work_item.updated";
+    public const string WorkItemTransitioned = "work_item.transitioned";
+    public const string WorkItemAccepted = "work_item.accepted";
+    public const string WorkItemReopened = "work_item.reopened";
+    public const string PlanUpdated = "plan.updated";
+    public const string PlanBaselineApproved = "plan.baseline_approved";
+    public const string MilestoneCreated = "milestone.created";
+    public const string MilestoneAccepted = "milestone.accepted";
 
     // --- Assets ---------------------------------------------------------
     public const string VaultAssetUploaded = "vault.asset_uploaded";

@@ -116,7 +116,11 @@ public sealed record ProjectAssetDto(
     bool IsDuplicate,
     bool IsOrphan,
     Guid? VaultAssetId,
-    string? VaultVisibility);
+    string? VaultVisibility,
+    int? Width = null,
+    int? Height = null,
+    string? ModuleKey = null,
+    int FindingCount = 0);
 
 public sealed record GraphNodeItemDto(
     string NodeKey,

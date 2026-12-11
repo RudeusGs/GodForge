@@ -15,7 +15,12 @@ public static class RolePermissions
             Permissions.AnalysisRead,
             Permissions.JobsRead,
             Permissions.ActivityRead,
-            Permissions.AssetsReadPublic
+            Permissions.AssetsReadPublic,
+            Permissions.WorkItemsRead,
+            Permissions.PlansRead,
+            Permissions.ProgressRead,
+            Permissions.DiscussionsRead,
+            Permissions.PullRequestsRead
         };
 
         switch (role)
@@ -26,7 +31,9 @@ public static class RolePermissions
                 commonRead.UnionWith(new[]
                 {
                     Permissions.FindingsComment, Permissions.FindingsAssign, Permissions.FindingsResolve,
-                    Permissions.ReportsExport
+                    Permissions.ReportsExport,
+                    Permissions.DiscussionsCreate, Permissions.ReviewsCreate, Permissions.ReviewsApprove,
+                    Permissions.WorkItemsTransition
                 });
                 return commonRead;
             case ProjectRole.Developer:
@@ -34,7 +41,10 @@ public static class RolePermissions
                 {
                     Permissions.RepositoryPush, Permissions.RepositorySync, Permissions.AnalysisTrigger,
                     Permissions.JobsCancel, Permissions.FindingsComment, Permissions.FindingsAssign,
-                    Permissions.FindingsResolve, Permissions.AssetsUpload, Permissions.ReportsExport
+                    Permissions.FindingsResolve, Permissions.AssetsUpload, Permissions.ReportsExport,
+                    Permissions.WorkItemsCreate, Permissions.WorkItemsUpdate, Permissions.WorkItemsTransition,
+                    Permissions.DiscussionsCreate, Permissions.ReviewsCreate,
+                    Permissions.PullRequestsCreate, Permissions.BranchesCreate
                 });
                 return commonRead;
             case ProjectRole.Maintainer:
@@ -46,7 +56,14 @@ public static class RolePermissions
                     Permissions.AnalysisTrigger, Permissions.AnalysisManage, Permissions.JobsCancel,
                     Permissions.SettingsUpdate, Permissions.FindingsComment, Permissions.FindingsAssign,
                     Permissions.FindingsResolve, Permissions.FindingsSuppress, Permissions.AssetsUpload,
-                    Permissions.AssetsManagePolicy, Permissions.ReportsExport, Permissions.ProjectAuditRead
+                    Permissions.AssetsManagePolicy, Permissions.ReportsExport, Permissions.ProjectAuditRead,
+                    Permissions.WorkItemsCreate, Permissions.WorkItemsUpdate, Permissions.WorkItemsAssign,
+                    Permissions.WorkItemsSelectReviewer, Permissions.WorkItemsManageGovernance, Permissions.WorkItemsCancel,
+                    Permissions.WorkItemsTransition, Permissions.WorkItemsDelete,
+                    Permissions.MilestonesManage, Permissions.WorkloadRead,
+                    Permissions.DiscussionsCreate, Permissions.DiscussionsModerate,
+                    Permissions.ReviewsCreate, Permissions.ReviewsApprove,
+                    Permissions.PullRequestsCreate, Permissions.PullRequestsMerge, Permissions.BranchesCreate
                 });
                 return commonRead;
             case ProjectRole.ProjectOwner:
@@ -59,7 +76,16 @@ public static class RolePermissions
                     Permissions.JobsCancel, Permissions.SettingsUpdate, Permissions.FindingsComment,
                     Permissions.FindingsAssign, Permissions.FindingsResolve, Permissions.FindingsSuppress,
                     Permissions.AssetsUpload, Permissions.AssetsManagePolicy, Permissions.ReportsExport,
-                    Permissions.ProjectAuditRead
+                    Permissions.ProjectAuditRead,
+                    Permissions.WorkItemsCreate, Permissions.WorkItemsUpdate, Permissions.WorkItemsAssign,
+                    Permissions.WorkItemsSelectReviewer, Permissions.WorkItemsSelectAcceptanceOwner,
+                    Permissions.WorkItemsManageEstimates, Permissions.WorkItemsManagePlanScope,
+                    Permissions.WorkItemsManageGovernance, Permissions.WorkItemsCancel,
+                    Permissions.WorkItemsTransition, Permissions.WorkItemsDelete, Permissions.WorkItemsAccept,
+                    Permissions.PlansManage, Permissions.MilestonesManage, Permissions.WorkloadRead,
+                    Permissions.DiscussionsCreate, Permissions.DiscussionsModerate,
+                    Permissions.ReviewsCreate, Permissions.ReviewsApprove,
+                    Permissions.PullRequestsCreate, Permissions.PullRequestsMerge, Permissions.BranchesCreate
                 });
                 return commonRead;
             default:

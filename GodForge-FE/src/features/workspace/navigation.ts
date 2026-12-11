@@ -29,6 +29,7 @@ function item(name: string, label: string, icon: string, scope: Scope, group: st
 export const destinations = [
     // ── Workspace ─────────────────────────────────────────────────────────────
     item('dashboard', 'home', 'house', 'global', 'workspace', 'dashboard'),
+    item('myWork', 'myWork', 'check2-square', 'global', 'workspace', 'management'),
     item('myProjects', 'myProjects', 'folder2-open', 'global', 'workspace', 'management'),
     item('organizations', 'organizations', 'buildings', 'global', 'workspace', 'management'),
 
@@ -41,6 +42,12 @@ export const destinations = [
 
     // ── Project ───────────────────────────────────────────────────────────────
     item('projectDetail', 'overview', 'speedometer2', 'project', 'project', 'dashboard'),
+
+    // Delivery — plans, work items, code review & workload
+    item('projectWorkItems', 'workItems', 'kanban', 'project', 'delivery', 'management', 'projectRole'),
+    item('projectPullRequests', 'pullRequests', 'git', 'project', 'delivery', 'management', 'projectRole'),
+    item('projectPlanning', 'planningRoadmap', 'calendar3-range', 'project', 'delivery', 'management', 'projectRole'),
+    item('projectWorkload', 'workloadPolicy', 'sliders2', 'project', 'delivery', 'management', 'projectRole'),
 
     // Explore — code & resources
     item('projectRepository', 'repository', 'git', 'project', 'explore', 'editor', 'projectRole', true),

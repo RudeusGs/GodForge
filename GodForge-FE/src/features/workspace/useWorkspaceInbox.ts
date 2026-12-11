@@ -86,11 +86,48 @@ function createInbox() {
         try {
             // Never navigate to an arbitrary server-provided URL. Resolve the current authorized project first.
             const { data: project } = await projectsApi.get(item.projectId);
-            const prefix = `/projects/${item.projectId}/findings/`;
-            const key = item.link?.startsWith(prefix) ? decodeURIComponent(item.link.slice(prefix.length)) : '';
-            const finding = item.type === 'finding_assigned' || item.type === 'finding_commented';
+            const params = { organizationId: project.organizationId, projectId: project.id };
+            const findingPrefix = `/projects/${item.projectId}/findings/`;
+            const workItemPrefix = `/projects/${item.projectId}/work-items/`;
+            const prPrefix = `/projects/${item.projectId}/pull-requests/`;
+            const type = item.type ?? '';
+
+            let routeName = 'projectDetail';
+            let query: Record<string, string> = {};
+
+            if (type === 'finding_assigned' || type === 'finding_commented' || item.link?.startsWith(findingPrefix)) {
+                routeName = 'projectFindings';
+                const key = item.link?.startsWith(findingPrefix) ? decodeURIComponent(item.link.slice(findingPrefix.length)) : '';
+                if (key) query = { finding: key };
+            } else if (
+                type.startsWith('work_item_') ||
+                type.startsWith('acceptance_') ||
+                type === 'dependency_resolved' ||
+                type === 'deadline_upcoming' ||
+                type === 'member_reassignment_required' ||
+                item.link?.startsWith(workItemPrefix)
+            ) {
+                routeName = 'projectWorkItems';
+                const key = item.link?.startsWith(workItemPrefix) ? decodeURIComponent(item.link.slice(workItemPrefix.length)) : '';
+                if (key) query = { workItem: key };
+                else if (type === 'member_reassignment_required') query = { needsReassignment: 'true' };
+            } else if (
+                type.startsWith('pr_') ||
+                type.startsWith('review_') ||
+                type === 'changes_requested' ||
+                item.link?.startsWith(prPrefix)
+            ) {
+                routeName = 'projectPullRequests';
+                const prId = item.link?.startsWith(prPrefix) ? decodeURIComponent(item.link.slice(prPrefix.length)) : '';
+                if (prId) query = { pr: prId };
+            } else if (type.startsWith('milestone_')) {
+                routeName = 'projectPlanning';
+            } else if (type.startsWith('discussion_') || type === 'mention') {
+                routeName = 'projectRepository';
+            }
+
             if (!item.isRead) await collaborationApi.markNotificationRead(item.id);
-            await router.push({ name: finding ? 'projectFindings' : 'projectDetail', params: { organizationId: project.organizationId, projectId: project.id }, query: finding && key ? { finding: key } : {} });
+            await router.push({ name: routeName, params, query });
             await refresh();
             return true;
         } catch (cause) { error.value = workspaceError(cause); return false; }

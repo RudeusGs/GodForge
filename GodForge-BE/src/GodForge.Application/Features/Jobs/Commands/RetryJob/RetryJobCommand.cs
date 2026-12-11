@@ -48,7 +48,7 @@ public sealed class RetryJobCommandHandler(
             return ApplicationError.Conflict("PROJECT_NOT_ACTIVE", "Project must be active to retry jobs.");
 
         var now = clock.UtcNow;
-        var reportExport = job.Type == JobType.GenerateReport
+        var reportExport = job.Type is JobType.GenerateReport or JobType.BuildAiContext
             ? await collaborationStore.GetReportExportByJobIdAsync(job.Id, cancellationToken)
             : null;
         WorkerMessage? message = BuildMessage(job, project.OrganizationId, request.CorrelationId, now, reportExport?.Id);
@@ -197,6 +197,23 @@ public sealed class RetryJobCommandHandler(
                     CreatedAt = now
                 };
             }
+        }
+
+        if (job.Type == JobType.BuildAiContext && resolvedReportExportId.HasValue && resolvedReportExportId.Value != Guid.Empty)
+        {
+            return new AiContextExportJobMessage
+            {
+                JobId = job.Id,
+                OrganizationId = organizationId,
+                ProjectId = job.ProjectId,
+                RepositoryId = job.RepositoryId,
+                ExportId = resolvedReportExportId.Value,
+                RequestedByUserId = job.TriggeredBy ?? Guid.Empty,
+                RequestJson = job.Payload ?? "{}",
+                CorrelationId = correlationId,
+                InputHash = job.IdempotencyKey ?? $"ctx:{resolvedReportExportId.Value:N}",
+                CreatedAt = now
+            };
         }
 
         return null;

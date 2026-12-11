@@ -543,6 +543,9 @@ public sealed class OutboxDispatcherService : BackgroundService
             WorkerQueueNames.ReportExport =>
                 JsonSerializer.Deserialize<ReportExportJobMessage>(payloadJson, JsonOptions)
                 ?? throw new JsonException("Report export outbox payload is empty."),
+            WorkerQueueNames.RepositoryContext =>
+                JsonSerializer.Deserialize<AiContextExportJobMessage>(payloadJson, JsonOptions)
+                ?? throw new JsonException("AI context export outbox payload is empty."),
             WorkerQueueNames.ForgejoIdentityProvision =>
                 JsonSerializer.Deserialize<ForgejoIdentityProvisionJobMessage>(payloadJson, JsonOptions)
                 ?? throw new JsonException("Forgejo identity provision outbox payload is empty."),
