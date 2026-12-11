@@ -10,6 +10,24 @@ public sealed class DeterministicHealthEngine : IDeterministicHealthEngine
 {
     public const string CurrentRuleSetVersion = "1.0.0";
 
+    public static readonly IReadOnlySet<string> CanonicalRuleCodes = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "GODOT_PROJECT_FILE_MISSING",
+        "GODOT_PROJECT_FILE_INVALID",
+        "GODOT_SCENE_NOT_FOUND",
+        "GODOT_RESOURCE_MISSING",
+        "GODOT_RESOURCE_PATH_INVALID",
+        "GODOT_SYMLINK_ESCAPE",
+        "GODOT_SECRET_DETECTED",
+        "GODOT_DANGEROUS_FILE",
+        "GODOT_SCENE_OVERSIZED",
+        "GODOT_GENERATED_CACHE_COMMITTED",
+        "GODOT_CIRCULAR_DEPENDENCY",
+        "GODOT_ORPHAN_ASSET",
+        "GODOT_ASSET_OVERSIZED",
+        "GODOT_DUPLICATE_ASSET"
+    };
+
     public EvaluatedHealthResult Evaluate(
         GodotParseResult parseResult,
         int cycleCount,
@@ -168,6 +186,102 @@ public sealed class DeterministicHealthEngine : IDeterministicHealthEngine
             .ThenBy(f => f.FilePath ?? "", StringComparer.Ordinal)
             .ToList();
 
+        // Record actual per-rule execution outcomes and file coverage rather than assuming all canonical rules succeeded.
+        var coveredFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (parseResult.HasProjectGodot) coveredFiles.Add("project.godot");
+        foreach (var s in parseResult.Scenes) coveredFiles.Add(s.FilePath);
+        foreach (var sc in parseResult.Scripts) coveredFiles.Add(sc.FilePath);
+        foreach (var r in parseResult.Resources) coveredFiles.Add(r.FilePath);
+        foreach (var a in parseResult.Assets) coveredFiles.Add(a.FilePath);
+
+        var erroredFiles = parseResult.Diagnostics
+            .Where(d => (string.Equals(d.Severity, "error", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(d.Severity, "critical", StringComparison.OrdinalIgnoreCase)) &&
+                        !string.IsNullOrWhiteSpace(d.FilePath))
+            .Select(d => d.FilePath!)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var erroredSceneFiles = erroredFiles
+            .Where(p => p.EndsWith(".tscn", StringComparison.OrdinalIgnoreCase))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var isTruncatedOrLimited = parseResult.Diagnostics.Any(d =>
+            d.Code.Contains("TRUNCATED", StringComparison.OrdinalIgnoreCase) ||
+            d.Code.Contains("LIMIT", StringComparison.OrdinalIgnoreCase) ||
+            d.Code.Contains("INCOMPLETE", StringComparison.OrdinalIgnoreCase) ||
+            d.Code.Contains("QUOTA", StringComparison.OrdinalIgnoreCase));
+
+        var hasValidProject =
+            parseResult.HasProjectGodot &&
+            string.Equals(parseResult.ValidationStatus, "valid", StringComparison.OrdinalIgnoreCase);
+
+        var ruleEvaluations = new List<RuleEvaluationRecord>();
+        void RecordRule(string code, string status, int coveredCount, IReadOnlySet<string>? failedFiles = null, string? detail = null)
+            => ruleEvaluations.Add(new RuleEvaluationRecord(code, status, coveredCount, failedFiles, detail));
+
+        // Manifest & gateway rules
+        RecordRule("GODOT_PROJECT_FILE_MISSING", RuleEvaluationStatus.Completed, parseResult.HasProjectGodot ? 1 : 0, null, "Checked repository for project.godot.");
+        RecordRule("GODOT_PROJECT_FILE_INVALID",
+            parseResult.HasProjectGodot ? RuleEvaluationStatus.Completed : RuleEvaluationStatus.Skipped,
+            parseResult.HasProjectGodot ? 1 : 0,
+            null,
+            parseResult.HasProjectGodot ? "Validated project.godot." : "Skipped because project.godot is missing.");
+
+        // Workspace-wide file security/hygiene rules
+        var workspaceScanStatus = parseResult.TotalFileCount <= 0
+            ? RuleEvaluationStatus.Skipped
+            : isTruncatedOrLimited
+                ? RuleEvaluationStatus.Partial
+                : RuleEvaluationStatus.Completed;
+        foreach (var wsRule in new[] { "GODOT_SYMLINK_ESCAPE", "GODOT_SECRET_DETECTED", "GODOT_DANGEROUS_FILE", "GODOT_GENERATED_CACHE_COMMITTED" })
+        {
+            RecordRule(wsRule, workspaceScanStatus, parseResult.TotalFileCount, null,
+                workspaceScanStatus == RuleEvaluationStatus.Partial ? "Repository scan hit size/file limits." : null);
+        }
+
+        // Scene rules
+        var sceneRuleStatus = !hasValidProject
+            ? RuleEvaluationStatus.Skipped
+            : isTruncatedOrLimited || erroredSceneFiles.Count > 0
+                ? RuleEvaluationStatus.Partial
+                : RuleEvaluationStatus.Completed;
+        RecordRule("GODOT_SCENE_NOT_FOUND", sceneRuleStatus, parseResult.Scenes.Count, erroredSceneFiles.Count > 0 ? erroredSceneFiles : null);
+        RecordRule("GODOT_SCENE_OVERSIZED", sceneRuleStatus, parseResult.Scenes.Count, erroredSceneFiles.Count > 0 ? erroredSceneFiles : null);
+
+        // Resource & dependency / cycle rules
+        var dependencyRuleStatus = !hasValidProject
+            ? RuleEvaluationStatus.Skipped
+            : isTruncatedOrLimited || erroredFiles.Count > 0
+                ? RuleEvaluationStatus.Partial
+                : RuleEvaluationStatus.Completed;
+        RecordRule("GODOT_RESOURCE_MISSING", dependencyRuleStatus, parseResult.Scenes.Count + parseResult.Scripts.Count + parseResult.Resources.Count, erroredFiles.Count > 0 ? erroredFiles : null);
+        RecordRule("GODOT_RESOURCE_PATH_INVALID", dependencyRuleStatus, parseResult.Scenes.Count + parseResult.Scripts.Count + parseResult.Resources.Count, erroredFiles.Count > 0 ? erroredFiles : null);
+        RecordRule("GODOT_CIRCULAR_DEPENDENCY", dependencyRuleStatus, parseResult.Scenes.Count + parseResult.Scripts.Count + parseResult.Resources.Count, erroredFiles.Count > 0 ? erroredFiles : null);
+
+        // Asset rules
+        var assetRuleStatus = !hasValidProject
+            ? RuleEvaluationStatus.Skipped
+            : isTruncatedOrLimited
+                ? RuleEvaluationStatus.Partial
+                : RuleEvaluationStatus.Completed;
+        RecordRule("GODOT_ORPHAN_ASSET", assetRuleStatus, parseResult.Assets.Count);
+        RecordRule("GODOT_ASSET_OVERSIZED", assetRuleStatus, parseResult.Assets.Count);
+        RecordRule("GODOT_DUPLICATE_ASSET", assetRuleStatus, parseResult.Assets.Count);
+
+        // Any extra parser diagnostic code not covered above is recorded honestly as failed/unsupported, never completed.
+        var knownCodes = ruleEvaluations.Select(r => r.RuleCode).ToHashSet(StringComparer.Ordinal);
+        foreach (var extraCode in parseResult.Diagnostics.Select(d => d.Code).Where(c => !string.IsNullOrWhiteSpace(c) && !knownCodes.Contains(c)).Distinct(StringComparer.Ordinal))
+        {
+            var isUnsupported = extraCode.Contains("UNSUPPORTED", StringComparison.OrdinalIgnoreCase);
+            RecordRule(extraCode, isUnsupported ? RuleEvaluationStatus.Unsupported : RuleEvaluationStatus.Failed, 0, erroredFiles.Count > 0 ? erroredFiles : null, "Diagnostic emitted outside completed rule evaluation.");
+        }
+
+        // Only rules that actually completed cleanly belong in EvaluatedRuleCodes.
+        var evaluatedRules = ruleEvaluations
+            .Where(r => string.Equals(r.Status, RuleEvaluationStatus.Completed, StringComparison.Ordinal))
+            .Select(r => r.RuleCode)
+            .ToHashSet(StringComparer.Ordinal);
+
         return new EvaluatedHealthResult(
             CurrentRuleSetVersion,
             Math.Clamp(overall, 0, 100),
@@ -175,7 +289,10 @@ public sealed class DeterministicHealthEngine : IDeterministicHealthEngine
             active.Count(f => f.Severity == "critical"),
             active.Count(f => f.Severity == "warning"),
             active.Count(f => f.Severity == "info"),
-            orderedFindings);
+            orderedFindings,
+            evaluatedRules,
+            ruleEvaluations,
+            coveredFiles);
     }
 
     public static string ComputeStableKey(string ruleCode, string? filePath, string? nodePath, string message)

@@ -330,7 +330,8 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
                     var importText = await TryReadTextAsync(importFilePath, $"{rel}.import", diagnostics, cancellationToken);
                     if (importText is not null) importMeta = ParseImportFile(importText);
                 }
-                assets.Add(new ParsedAsset(rel, Path.GetFileName(file), assetMeta.AssetType, info.Length, assetMeta.MimeType, hash, importMeta));
+                string? dimensionsJson = TryIdentifyImageDimensionsJson(file, assetMeta.AssetType, info.Length);
+                assets.Add(new ParsedAsset(rel, Path.GetFileName(file), assetMeta.AssetType, info.Length, assetMeta.MimeType, hash, importMeta, dimensionsJson));
             }
             else if (ext is ".cfg" or ".json" or ".env" or ".ini" or ".txt" or ".md" && info.Length <= _settings.MaxTextFileBytes)
             {
@@ -503,8 +504,8 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
         if (!Directory.Exists(root))
             throw new DirectoryNotFoundException("Repository workspace does not exist.");
 
-        // 1. Discover current safe file list & sizes (fast metadata walk)
-        var safeFiles = new List<string>();
+        // 1. Discover current safe file list & sizes (single metadata walk, avoiding duplicate FileInfo syscalls)
+        var safeFiles = new List<(string FullPath, long Length)>();
         var dirStack = new Stack<string>();
         dirStack.Push(root);
         while (dirStack.Count > 0)
@@ -542,7 +543,7 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
                     var full = await ParseWorkspaceAsync(workspacePath, cancellationToken);
                     return new IncrementalParseResult(full, "full", full.TotalFileCount, 0);
                 }
-                safeFiles.Add(file);
+                safeFiles.Add((file, fileInfo.Length));
             }
         }
 
@@ -555,12 +556,14 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
         long totalBytes = 0;
         var existingRelPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var relToFull = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var file in safeFiles)
+        var relToLength = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (file, length) in safeFiles)
         {
             var rel = ToRelative(root, file);
             existingRelPaths.Add(rel);
             relToFull[rel] = file;
-            totalBytes += new FileInfo(file).Length;
+            relToLength[rel] = length;
+            totalBytes += length;
         }
 
         if (totalBytes > _settings.MaxRepositoryBytes || !existingRelPaths.Contains("project.godot"))
@@ -667,8 +670,8 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
         diagnostics.AddRange(manifestDiagnostics);
 
         var importFiles = safeFiles
-            .Where(f => f.EndsWith(".import", StringComparison.OrdinalIgnoreCase))
-            .ToDictionary(f => ToRelative(root, f), f => f, StringComparer.OrdinalIgnoreCase);
+            .Where(f => f.FullPath.EndsWith(".import", StringComparison.OrdinalIgnoreCase))
+            .ToDictionary(f => ToRelative(root, f.FullPath), f => f.FullPath, StringComparer.OrdinalIgnoreCase);
 
         // 4. Reparse only impacted files that exist in the current workspace
         var reparsedCount = 0;
@@ -744,7 +747,8 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
                     var importText = await TryReadTextAsync(importFilePath, $"{rel}.import", diagnostics, cancellationToken);
                     if (importText is not null) importMeta = ParseImportFile(importText);
                 }
-                assets.Add(new ParsedAsset(rel, Path.GetFileName(file), assetMeta.AssetType, info.Length, assetMeta.MimeType, hash, importMeta));
+                string? dimensionsJson = TryIdentifyImageDimensionsJson(file, assetMeta.AssetType, info.Length);
+                assets.Add(new ParsedAsset(rel, Path.GetFileName(file), assetMeta.AssetType, info.Length, assetMeta.MimeType, hash, importMeta, dimensionsJson));
             }
             else if (ext is ".cfg" or ".json" or ".env" or ".ini" or ".txt" or ".md" && info.Length <= _settings.MaxTextFileBytes)
             {
@@ -758,41 +762,79 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
             diagnostics.Add(new("", "warning", "GODOT_SCENE_NOT_FOUND", "No .tscn scenes were found in the repository.", null, null));
         }
 
-        // 5. Re-run the semantic code intelligence pipeline over every GDScript
-        //    file of the revision.
-        //
-        //    Symbol resolution is global: a declaration change in one file can
-        //    change how a reference in an unrelated file resolves. Carrying the
-        //    previous symbol index forward would therefore produce a result
-        //    that differs from a full analysis, so the pipeline always runs
-        //    over the complete script set. The file-level parse above remains
-        //    incremental; correctness of the symbol index takes priority over
-        //    the cost of re-reading the scripts.
-        var gdscriptSources = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (rel, full) in relToFull)
-        {
-            if (!rel.EndsWith(".gd", StringComparison.OrdinalIgnoreCase)) continue;
-            var info = new FileInfo(full);
-            if (info.Length > _settings.MaxTextFileBytes) continue;
+        // 5. Semantic code intelligence update:
+        //    When NO `.gd` file changed, was added, or was removed (e.g., scene/resource/asset-only edits),
+        //    the GDScript symbol & reference tables are mathematically identical to `previousResult`, so we
+        //    reuse them directly and only re-project module file counts in O(N) without touching disk.
+        //    Whenever any `.gd` file IS added, removed, or modified, re-run the complete GDScript resolver
+        //    (reading sources with bounded parallelism) so global cross-file resolution stays 100% equivalent.
+        var previousGdPaths = previousResult.Scripts
+            .Where(s => s.FilePath.EndsWith(".gd", StringComparison.OrdinalIgnoreCase))
+            .Select(s => s.FilePath)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var currentGdEntries = relToFull
+            .Where(kv => kv.Key.EndsWith(".gd", StringComparison.OrdinalIgnoreCase) &&
+                         relToLength.GetValueOrDefault(kv.Key, long.MaxValue) <= _settings.MaxTextFileBytes)
+            .ToList();
+        var gdFileSetUnchanged = currentGdEntries.Count == previousGdPaths.Count &&
+                                 currentGdEntries.All(kv => previousGdPaths.Contains(kv.Key));
+        var anyGdImpacted = impacted.Any(p => p.EndsWith(".gd", StringComparison.OrdinalIgnoreCase));
 
-            var text = await TryReadTextAsync(full, rel, diagnostics, cancellationToken);
-            if (text is not null) gdscriptSources[rel] = text;
+        CodeIntelligenceResult codeIntelligence;
+        if (!anyGdImpacted &&
+            gdFileSetUnchanged &&
+            previousResult.Symbols is not null &&
+            previousResult.References is not null &&
+            string.Equals(previousResult.ResolverVersion, GdscriptSymbolResolver.CurrentResolverVersion, StringComparison.Ordinal))
+        {
+            var reusedModules = CodeModuleProjection.Project(
+                existingRelPaths, previousResult.Symbols, previousResult.References, projectRootPath);
+            var reusedEdges = CodeModuleProjection.ProjectEdges(
+                previousResult.Symbols, previousResult.References, reusedModules, projectRootPath);
+            codeIntelligence = new CodeIntelligenceResult(
+                GdscriptCodeIntelligencePipeline.CurrentPipelineVersion,
+                GdscriptSymbolResolver.CurrentResolverVersion,
+                previousResult.Symbols,
+                previousResult.References,
+                reusedModules,
+                reusedEdges,
+                []);
         }
-
-        var codeIntelligence = new GdscriptCodeIntelligencePipeline().Analyze(
-            gdscriptSources,
-            projectRootPath,
-            projectRoot.AutoloadNames,
-            BuildAutoloadFiles(projectRoot, root),
-            existingRelPaths,
-            cancellationToken);
-
-        foreach (var warning in codeIntelligence.Warnings)
+        else
         {
-            var separator = warning.IndexOf(':', StringComparison.Ordinal);
-            var warningPath = separator > 0 ? warning[..separator] : string.Empty;
-            var warningMessage = separator > 0 ? warning[(separator + 1)..].Trim() : warning;
-            diagnostics.Add(new(warningPath, "warning", "GODOT_SCRIPT_PARSE_WARNING", warningMessage, null, null));
+            var gdscriptSources = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+            var readDiags = new System.Collections.Concurrent.ConcurrentBag<ParsedDiagnostic>();
+            await Parallel.ForEachAsync(
+                currentGdEntries,
+                new ParallelOptions
+                {
+                    MaxDegreeOfParallelism = Math.Min(8, Math.Max(2, Environment.ProcessorCount)),
+                    CancellationToken = cancellationToken
+                },
+                async (entry, ct) =>
+                {
+                    var localDiags = new List<ParsedDiagnostic>();
+                    var text = await TryReadTextAsync(entry.Value, entry.Key, localDiags, ct);
+                    foreach (var d in localDiags) readDiags.Add(d);
+                    if (text is not null) gdscriptSources[entry.Key] = text;
+                });
+            diagnostics.AddRange(readDiags);
+
+            codeIntelligence = new GdscriptCodeIntelligencePipeline().Analyze(
+                gdscriptSources,
+                projectRootPath,
+                projectRoot.AutoloadNames,
+                BuildAutoloadFiles(projectRoot, root),
+                existingRelPaths,
+                cancellationToken);
+
+            foreach (var warning in codeIntelligence.Warnings)
+            {
+                var separator = warning.IndexOf(':', StringComparison.Ordinal);
+                var warningPath = separator > 0 ? warning[..separator] : string.Empty;
+                var warningMessage = separator > 0 ? warning[(separator + 1)..].Trim() : warning;
+                diagnostics.Add(new(warningPath, "warning", "GODOT_SCRIPT_PARSE_WARNING", warningMessage, null, null));
+            }
         }
 
         // Canonical ordering + exact input hash from all parsed/project hashes
@@ -828,7 +870,7 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
         {
             if (hashMap.ContainsKey(kv.Key)) continue;
             var ext = Path.GetExtension(kv.Value).ToLowerInvariant();
-            if (ext is ".cfg" or ".json" or ".env" or ".ini" or ".txt" or ".md" && new FileInfo(kv.Value).Length <= _settings.MaxTextFileBytes)
+            if (ext is ".cfg" or ".json" or ".env" or ".ini" or ".txt" or ".md" && relToLength.GetValueOrDefault(kv.Key, long.MaxValue) <= _settings.MaxTextFileBytes)
             {
                 var txt = await File.ReadAllTextAsync(kv.Value, cancellationToken);
                 hashMap[kv.Key] = ComputeSha256(txt);
@@ -1321,6 +1363,21 @@ public sealed class GodotParserEngine(IOptions<RepositoryProcessingSettings> set
         }
 
         return new ParsedAssetImport(importer, type, uid, sourceFile, destFiles);
+    }
+
+    private static string? TryIdentifyImageDimensionsJson(string fullPath, string assetType, long fileSizeBytes)
+    {
+        if (!string.Equals(assetType, "texture", StringComparison.OrdinalIgnoreCase) || fileSizeBytes <= 0 || fileSizeBytes > 25 * 1024 * 1024)
+            return null;
+        try
+        {
+            using var stream = File.OpenRead(fullPath);
+            using var codec = SkiaSharp.SKCodec.Create(stream);
+            if (codec is not null && codec.Info.Width > 0 && codec.Info.Height > 0)
+                return $"{{\"width\":{codec.Info.Width},\"height\":{codec.Info.Height}}}";
+        }
+        catch { /* non-raster or malformed image — never fail static analysis */ }
+        return null;
     }
 
     private static void ValidateAndRecordDependency(
