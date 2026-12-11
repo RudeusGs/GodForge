@@ -135,6 +135,33 @@ public sealed class ProtectedAssetGuardScriptTests
         Assert.DoesNotContain("'assets' is a protected asset", result.Output, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void ScriptRejectsDuplicateBlobCopiedFromExcludedPathIntoProtectedPath()
+    {
+        if (!ShellAvailable()) return;
+        // Security regression D-011: when an identical blob already exists under an
+        // excluded path, Git deduplicates the object SHA so `git rev-list --objects`
+        // omits it. Checking added/modified/copied/renamed paths closes the bypass.
+        using var repository = TestRepository.Create();
+        const string sharedBytes = "identical binary texture payload";
+        repository.Write("assets/textures/public_icon.png", sharedBytes);
+        var baseWithExcluded = repository.Commit("seed excluded texture");
+        repository.SetBaseCommit(baseWithExcluded);
+
+        repository.Write("assets/protected/confidential_boss.png", sharedBytes);
+        var pushedTip = repository.Commit("copy identical blob into protected path");
+
+        var script = ProtectedAssetGuardScript.Build(
+            ["assets/protected/**"],
+            ["png"],
+            ["assets/textures/**"],
+            ".godforge/assets.json");
+        var result = repository.RunPreReceive(script, "refs/heads/feature/copy-bypass", null, pushedTip);
+
+        Assert.False(result.ExitCode == 0, "Copying an existing blob into a protected path must be rejected.");
+        Assert.Contains("assets/protected/confidential_boss.png", result.Output, StringComparison.Ordinal);
+    }
+
     private sealed record ProcessResult(int ExitCode, string Output);
 
     /// <summary>
@@ -240,6 +267,8 @@ public sealed class ProtectedAssetGuardScriptTests
         }
 
         public string HeadCommit() => Run("rev-parse", "HEAD").Output.Trim();
+
+        public void SetBaseCommit(string commit) => _baseCommit = commit;
 
         private (int ExitCode, string Output) Run(params string[] arguments)
         {

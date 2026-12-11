@@ -155,6 +155,209 @@ public sealed class HostedGitTests
         Assert.False(settings.HasSafeEndpoints);
     }
 
+    [Fact]
+    public async Task MergePullRequest_RequiresExpectedHeadSha_SendsHeadCommitId_AndMapsHeadMismatch()
+    {
+        var capturedBodies = new List<string>();
+        var statusToReturn = HttpStatusCode.OK;
+        var handler = new Stub(request =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/api/v1/repositories/7")
+                return Json(new { id = 7, name = "godot", full_name = "service/godot", default_branch = "main", owner = new { login = "service" } });
+            if (request.Method == HttpMethod.Post && request.RequestUri.AbsolutePath.EndsWith("/pulls/3/merge", StringComparison.Ordinal))
+            {
+                capturedBodies.Add(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+                // Forgejo 15 returns HTTP 200 with an empty body on successful merge.
+                return statusToReturn == HttpStatusCode.OK
+                    ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(string.Empty) }
+                    : new HttpResponseMessage(statusToReturn)
+                    {
+                        Content = new StringContent("{\"message\":\"head_commit_id mismatch\"}", Encoding.UTF8, "application/json")
+                    };
+            }
+            if (request.Method == HttpMethod.Get && request.RequestUri.AbsolutePath.EndsWith("/pulls/3", StringComparison.Ordinal))
+            {
+                return Json(new
+                {
+                    id = 30,
+                    number = 3,
+                    title = "Fix physics",
+                    body = "",
+                    state = "closed",
+                    draft = false,
+                    merged = true,
+                    mergeable = true,
+                    merged_commit_sha = new string('c', 40),
+                    html_url = "http://localhost:3000/service/godot/pulls/3",
+                    @base = new { @ref = "main", sha = new string('a', 40) },
+                    head = new { @ref = "feature/gf-001", sha = new string('b', 40) }
+                });
+            }
+            return Json(new { });
+        });
+
+        var provider = new ForgejoHostedGitService(new HttpClient(handler), Options.Create(Settings()));
+
+        // Missing/invalid expectedHeadCommitSha must fail closed before calling Forgejo.
+        var missingErr = await Assert.ThrowsAsync<HostedGitException>(() =>
+            provider.MergePullRequestAsync("7", 3, new ProviderMergePullRequestRequest("merge", null, null, false, ExpectedHeadCommitSha: null)));
+        Assert.Equal("PULL_REQUEST_HEAD_SHA_REQUIRED", missingErr.Code);
+
+        // Valid 40-char head SHA sends head_commit_id in JSON payload.
+        var headSha = new string('b', 40);
+        var merged = await provider.MergePullRequestAsync("7", 3, new ProviderMergePullRequestRequest("merge", null, null, false, ExpectedHeadCommitSha: headSha));
+        Assert.True(merged.Merged);
+        var mergeBody = Assert.Single(capturedBodies);
+        Assert.Contains($"\"head_commit_id\":\"{headSha}\"", mergeBody, StringComparison.Ordinal);
+
+        // 409 Conflict from Forgejo maps cleanly to PULL_REQUEST_HEAD_MISMATCH.
+        statusToReturn = HttpStatusCode.Conflict;
+        var raceErr = await Assert.ThrowsAsync<HostedGitException>(() =>
+            provider.MergePullRequestAsync("7", 3, new ProviderMergePullRequestRequest("merge", null, null, false, ExpectedHeadCommitSha: headSha)));
+        Assert.Equal("PULL_REQUEST_HEAD_MISMATCH", raceErr.Code);
+    }
+
+    [Fact]
+    public async Task BranchProtection_EnforcesDirectPushBlockingAndVerifiesReadBack()
+    {
+        var capturedPayloads = new List<string>();
+        var exists = false;
+        var readBackEnablePush = false;
+        var handler = new Stub(request =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/api/v1/repositories/7")
+                return Json(new { id = 7, name = "godot", full_name = "service/godot", default_branch = "main", owner = new { login = "service" } });
+            if (request.Method == HttpMethod.Post && request.RequestUri.AbsolutePath.EndsWith("/branch_protections", StringComparison.Ordinal))
+            {
+                exists = true;
+                capturedPayloads.Add(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+                return Json(new { branch_name = "main", enable_push = readBackEnablePush });
+            }
+            if (request.Method == HttpMethod.Get && request.RequestUri.AbsolutePath.EndsWith("/branch_protections/main", StringComparison.Ordinal))
+            {
+                if (!exists) return new HttpResponseMessage(HttpStatusCode.NotFound);
+                return Json(new { branch_name = "main", enable_push = readBackEnablePush, enable_force_push = false, dismiss_stale_approvals = true, block_on_rejected_reviews = true });
+            }
+            return Json(new { });
+        });
+
+        var provider = new ForgejoHostedGitService(new HttpClient(handler), Options.Create(Settings()));
+        var enabledResult = await provider.ProtectionAsync("7", "main", true, default);
+        Assert.True(enabledResult);
+
+        var body = Assert.Single(capturedPayloads);
+        Assert.Contains("\"enable_push\":false", body, StringComparison.Ordinal);
+        Assert.Contains("\"enable_force_push\":false", body, StringComparison.Ordinal);
+        Assert.Contains("\"block_on_rejected_reviews\":true", body, StringComparison.Ordinal);
+        Assert.Contains("\"dismiss_stale_approvals\":true", body, StringComparison.Ordinal);
+
+        // Read-back returns true when direct pushes are blocked, false if Forgejo rule allows direct pushes.
+        Assert.True(await provider.ProtectionAsync("7", "main", null, default));
+        readBackEnablePush = true;
+        Assert.False(await provider.ProtectionAsync("7", "main", null, default));
+    }
+
+    [Fact]
+    public async Task SyncBranchProtectionPolicy_SynchronizesApprovalsStaleDismissalAndMergeWhitelistAndVerifiesReadBack()
+    {
+        var capturedPayloads = new List<string>();
+        var readBackApprovals = 2;
+        var readBackMergeWhitelist = true;
+        var readBackWhitelistUsers = new[] { "godforge-service" };
+        var readBackWhitelistTeams = Array.Empty<string>();
+        var includeEnablePush = true;
+        string? serviceLogin = "godforge-service";
+
+        var handler = new Stub(request =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/api/v1/user")
+                return Json(serviceLogin is null ? new { id = 2, is_admin = false } : new { id = 2, login = serviceLogin, is_admin = false });
+            if (request.RequestUri.AbsolutePath == "/api/v1/repositories/7")
+                return Json(new { id = 7, name = "godot", full_name = "godforge-service/godot", default_branch = "main", owner = new { login = "godforge-service" } });
+            if (request.Method == HttpMethod.Post && request.RequestUri.AbsolutePath.EndsWith("/branch_protections", StringComparison.Ordinal))
+            {
+                capturedPayloads.Add(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+                return Json(new { branch_name = "main" });
+            }
+            if (request.Method == HttpMethod.Get && request.RequestUri.AbsolutePath.EndsWith("/branch_protections/main", StringComparison.Ordinal))
+            {
+                if (capturedPayloads.Count == 0) return new HttpResponseMessage(HttpStatusCode.NotFound);
+                var dict = new Dictionary<string, object?>
+                {
+                    ["branch_name"] = "main",
+                    ["enable_push_whitelist"] = false,
+                    ["push_whitelist_deploy_keys"] = false,
+                    ["required_approvals"] = readBackApprovals,
+                    ["dismiss_stale_approvals"] = true,
+                    ["block_on_rejected_reviews"] = true,
+                    ["enable_merge_whitelist"] = readBackMergeWhitelist,
+                    ["merge_whitelist_usernames"] = readBackWhitelistUsers,
+                    ["merge_whitelist_teams"] = readBackWhitelistTeams,
+                    ["apply_to_admins"] = false
+                };
+                if (includeEnablePush) dict["enable_push"] = false;
+                return Json(dict);
+            }
+            return Json(new { });
+        });
+
+        var provider = new ForgejoHostedGitService(new HttpClient(handler), Options.Create(Settings()));
+        var status = await provider.SyncBranchProtectionPolicyAsync("7", "main",
+            new ProviderBranchProtectionPolicy(RequiredApprovals: 2, DismissStaleApprovals: true, BlockOnRejectedReviews: true, BlockDirectPush: true, RestrictMergeToServiceAccount: true));
+
+        Assert.True(status.Verified);
+        Assert.True(status.DirectPushBlocked);
+        Assert.True(status.ForcePushBlocked);
+        Assert.True(status.MergeWhitelistEnforced);
+        Assert.Equal(2, status.RequiredApprovals);
+        Assert.False(status.ApplyToAdmins);
+        Assert.Contains("administrator exception", status.AdminExceptionNote!, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(["godforge-service"], status.MergeWhitelistUsernames);
+
+        var body = Assert.Single(capturedPayloads);
+        Assert.Contains("\"required_approvals\":2", body, StringComparison.Ordinal);
+        Assert.Contains("\"dismiss_stale_approvals\":true", body, StringComparison.Ordinal);
+        Assert.Contains("\"enable_merge_whitelist\":true", body, StringComparison.Ordinal);
+        Assert.Contains("godforge-service", body, StringComparison.Ordinal);
+
+        // Regression 1: Wrong merge_whitelist_usernames membership MUST fail verification even when enable_merge_whitelist=true!
+        readBackWhitelistUsers = ["godforge-service", "rogue-dev"];
+        var extraUser = await provider.SyncBranchProtectionPolicyAsync("7", "main",
+            new ProviderBranchProtectionPolicy(RequiredApprovals: 2, DismissStaleApprovals: true, BlockOnRejectedReviews: true, BlockDirectPush: true, RestrictMergeToServiceAccount: true));
+        Assert.False(extraUser.Verified);
+        Assert.False(extraUser.MergeWhitelistEnforced);
+        readBackWhitelistUsers = ["godforge-service"];
+
+        // Regression 2: Non-empty merge_whitelist_teams MUST fail verification!
+        readBackWhitelistTeams = ["devs"];
+        var teamBypass = await provider.SyncBranchProtectionPolicyAsync("7", "main",
+            new ProviderBranchProtectionPolicy(RequiredApprovals: 2, DismissStaleApprovals: true, BlockOnRejectedReviews: true, BlockDirectPush: true, RestrictMergeToServiceAccount: true));
+        Assert.False(teamBypass.Verified);
+        readBackWhitelistTeams = [];
+
+        // Regression 3: Missing `enable_push` field in Forgejo response MUST NOT be treated as confirmed protection!
+        includeEnablePush = false;
+        var missingField = await provider.SyncBranchProtectionPolicyAsync("7", "main",
+            new ProviderBranchProtectionPolicy(RequiredApprovals: 2, DismissStaleApprovals: true, BlockOnRejectedReviews: true, BlockDirectPush: true, RestrictMergeToServiceAccount: true));
+        Assert.False(missingField.Verified);
+        Assert.False(missingField.DirectPushBlocked);
+        includeEnablePush = true;
+
+        // Regression 4: Missing/unidentifiable service account login MUST fail closed!
+        serviceLogin = null;
+        var missingServiceLogin = await provider.SyncBranchProtectionPolicyAsync("7", "main",
+            new ProviderBranchProtectionPolicy(RequiredApprovals: 2, DismissStaleApprovals: true, BlockOnRejectedReviews: true, BlockDirectPush: true, RestrictMergeToServiceAccount: true));
+        Assert.False(missingServiceLogin.Verified);
+        Assert.Contains("failing closed", missingServiceLogin.Detail, StringComparison.OrdinalIgnoreCase);
+        serviceLogin = "godforge-service";
+
+        // Regression 5: Mismatched required_approvals MUST fail verification.
+        readBackApprovals = 0;
+        var mismatched = await provider.SyncBranchProtectionPolicyAsync("7", "main",
+            new ProviderBranchProtectionPolicy(RequiredApprovals: 2, DismissStaleApprovals: true, BlockOnRejectedReviews: true, BlockDirectPush: true, RestrictMergeToServiceAccount: true));
+        Assert.False(mismatched.Verified);
+    }
+
     private static HttpResponseMessage Json(object value) => new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json") };
     private sealed class Stub(Func<HttpRequestMessage, HttpResponseMessage> response) : HttpMessageHandler
     {

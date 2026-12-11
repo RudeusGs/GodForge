@@ -25,7 +25,7 @@ public sealed class DatabaseInitializerTests
             {
                 await using var resetCommand = resetContext.Database.GetDbConnection().CreateCommand();
                 resetCommand.CommandText = """
-                    DROP SCHEMA IF EXISTS admin, analysis, audit, collab, core, governance,
+                    DROP SCHEMA IF EXISTS admin, analysis, audit, collab, core, delivery, governance,
                         identity, metadata, ops, repo, search, storage CASCADE;
                     DROP TABLE IF EXISTS public."__EFMigrationsHistory";
                     """;

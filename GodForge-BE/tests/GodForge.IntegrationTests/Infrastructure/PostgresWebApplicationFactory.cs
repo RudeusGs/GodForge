@@ -11,10 +11,12 @@ namespace GodForge.IntegrationTests.Infrastructure;
 public sealed class PostgresWebApplicationFactory : WebApplicationFactory<Program>
 {
     private readonly string _connectionString;
+    private readonly Action<IServiceCollection>? _configureServices;
 
-    public PostgresWebApplicationFactory(string connectionString)
+    public PostgresWebApplicationFactory(string connectionString, Action<IServiceCollection>? configureServices = null)
     {
         _connectionString = connectionString;
+        _configureServices = configureServices;
     }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -55,6 +57,8 @@ public sealed class PostgresWebApplicationFactory : WebApplicationFactory<Progra
             {
                 services.Remove(descriptor);
             }
+
+            _configureServices?.Invoke(services);
         });
     }
 }
