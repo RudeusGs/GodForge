@@ -135,6 +135,10 @@ export interface ProjectAssetItem {
     isOrphan: boolean;
     vaultAssetId?: string | null;
     vaultVisibility?: string | null;
+    width?: number | null;
+    height?: number | null;
+    moduleKey?: string | null;
+    findingCount?: number;
 }
 
 export interface GraphNodeItem {
@@ -290,7 +294,27 @@ export const intelligenceApi = {
     listScripts(projectId: string, commitSha: string, params?: { search?: string }) {
         return baseApi.get<ApiResponse<ScriptSummary[]>>(`/projects/${projectId}/revisions/${encodeURIComponent(commitSha)}/scripts`, { params });
     },
-    listAssets(projectId: string, commitSha: string, params?: { assetType?: string; search?: string; onlyOrphans?: boolean; onlyDuplicates?: boolean; page?: number; pageSize?: number }) {
+    listAssets(
+        projectId: string,
+        commitSha: string,
+        params?: {
+            assetType?: string;
+            search?: string;
+            onlyOrphans?: boolean;
+            onlyDuplicates?: boolean;
+            moduleKey?: string;
+            folderPrefix?: string;
+            minSizeBytes?: number;
+            maxSizeBytes?: number;
+            minWidth?: number;
+            maxWidth?: number;
+            minHeight?: number;
+            maxHeight?: number;
+            sortBy?: string;
+            page?: number;
+            pageSize?: number;
+        },
+    ) {
         return baseApi.get<ApiResponse<ProjectAssetItem[]>>(`/projects/${projectId}/revisions/${encodeURIComponent(commitSha)}/assets`, { params });
     },
     getGraph(projectId: string, commitSha: string, params?: { nodeType?: string; search?: string; rootNodeKey?: string; depth?: number; impact?: boolean }) {

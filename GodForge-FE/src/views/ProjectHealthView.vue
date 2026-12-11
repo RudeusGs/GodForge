@@ -27,6 +27,10 @@ const health = ref<RevisionHealth | null>(null);
 const healthLoading = ref(false);
 const severityFilter = ref('all');
 const search = ref('');
+const page = ref(1);
+const pageSize = ref(10);
+const pageSizeOptions = [10, 20, 50] as const;
+const findingsPanelRef = ref<HTMLElement | null>(null);
 const suppressTarget = ref<HealthFindingItem | null>(null);
 const suppressReason = ref('');
 const suppressFeedback = ref('');
@@ -91,6 +95,46 @@ const filteredFindings = computed(() => {
         }
         return true;
     });
+});
+
+const totalFindings = computed(() => filteredFindings.value.length);
+const totalPages = computed(() => Math.max(1, Math.ceil(totalFindings.value / pageSize.value)));
+const pageRangeStart = computed(() => (totalFindings.value === 0 ? 0 : (page.value - 1) * pageSize.value + 1));
+const pageRangeEnd = computed(() => Math.min(page.value * pageSize.value, totalFindings.value));
+const paginatedFindings = computed(() => {
+    const start = (page.value - 1) * pageSize.value;
+    return filteredFindings.value.slice(start, start + pageSize.value);
+});
+
+const visiblePageTokens = computed<Array<number | 'ellipsis'>>(() => {
+    const total = totalPages.value;
+    const current = page.value;
+    if (total <= 7) {
+        return Array.from({ length: total }, (_, idx) => idx + 1);
+    }
+    const tokens: Array<number | 'ellipsis'> = [1];
+    const start = Math.max(2, current - 1);
+    const end = Math.min(total - 1, current + 1);
+    if (start > 2) tokens.push('ellipsis');
+    for (let p = start; p <= end; p++) tokens.push(p);
+    if (end < total - 1) tokens.push('ellipsis');
+    tokens.push(total);
+    return tokens;
+});
+
+function goToPage(nextPage: number) {
+    const clamped = Math.max(1, Math.min(totalPages.value, nextPage));
+    if (clamped === page.value) return;
+    page.value = clamped;
+    findingsPanelRef.value?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+}
+
+watch([severityFilter, search, pageSize, selectedCommit], () => {
+    page.value = 1;
+});
+
+watch(totalPages, nextTotal => {
+    if (page.value > nextTotal) page.value = nextTotal;
 });
 
 async function confirmSuppress() {
@@ -227,7 +271,7 @@ onMounted(() => { void init(); });
                 </section>
 
                 <!-- Findings Filter + Table -->
-                <section class="workspace-panel">
+                <section ref="findingsPanelRef" class="workspace-panel">
                     <div class="flex flex-wrap items-center justify-between gap-3">
                         <div class="flex flex-wrap items-center gap-1.5">
                             <button
@@ -260,7 +304,7 @@ onMounted(() => { void init(); });
                                 </tr>
                             </thead>
                             <tbody class="divide-y divide-[var(--gf-border)]">
-                                <tr v-for="f in filteredFindings" :key="f.id" :class="f.isSuppressed ? 'opacity-55' : ''">
+                                <tr v-for="f in paginatedFindings" :key="f.id" :class="f.isSuppressed ? 'opacity-55' : ''">
                                     <td :data-label="$t('ui.severity')" class="py-3 pr-3 align-top">
                                         <GfBadge :tone="f.severity === 'critical' ? 'danger' : f.severity === 'warning' ? 'warning' : 'neutral'">{{ formatSeverityLabel(f.severity) }}</GfBadge>
                                     </td>
@@ -315,6 +359,60 @@ onMounted(() => { void init(); });
                             </tbody>
                         </table>
                         <p v-if="filteredFindings.length === 0" class="py-8 text-center text-sm text-[var(--gf-text-muted)]">{{ $t('ui.noFindingsMatchTheCurrentFilter') }}</p>
+
+                        <nav
+                            v-else
+                            :aria-label="$t('ui.pagination')"
+                            class="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--gf-border)] pt-3.5 text-xs text-[var(--gf-text-secondary)]"
+                        >
+                            <div class="flex flex-wrap items-center gap-3">
+                                <span class="font-mono text-[11px] text-[var(--gf-text-muted)]">
+                                    {{ t('intelligence.health.showingRange', { start: pageRangeStart, end: pageRangeEnd, total: totalFindings }) }}
+                                </span>
+                                <label class="inline-flex items-center gap-1.5 text-[11px] text-[var(--gf-text-muted)]">
+                                    <span>{{ t('intelligence.health.perPage') }}</span>
+                                    <select
+                                        v-model.number="pageSize"
+                                        :aria-label="t('intelligence.health.perPage')"
+                                        class="workspace-input mt-0 h-7 w-16 px-2 py-0.5 font-mono text-xs"
+                                    >
+                                        <option v-for="size in pageSizeOptions" :key="size" :value="size">{{ size }}</option>
+                                    </select>
+                                </label>
+                            </div>
+
+                            <div v-if="totalPages > 1" class="flex flex-wrap items-center gap-1">
+                                <button
+                                    type="button"
+                                    class="workspace-button min-h-7 px-2.5 py-1 text-xs"
+                                    :disabled="page <= 1"
+                                    @click="goToPage(page - 1)"
+                                >
+                                    {{ $t('ui.previous') }}
+                                </button>
+                                <template v-for="(token, idx) in visiblePageTokens" :key="`${token}-${idx}`">
+                                    <span v-if="token === 'ellipsis'" class="px-1.5 font-mono text-[var(--gf-text-muted)]" aria-hidden="true">…</span>
+                                    <button
+                                        v-else
+                                        type="button"
+                                        class="workspace-button min-h-7 min-w-7 justify-center px-2 py-1 font-mono text-xs"
+                                        :class="token === page ? 'border-[var(--gf-brand)] bg-[var(--gf-brand)] text-[var(--gf-brand-contrast)]' : ''"
+                                        :aria-current="token === page ? 'page' : undefined"
+                                        @click="goToPage(token)"
+                                    >
+                                        {{ token }}
+                                    </button>
+                                </template>
+                                <button
+                                    type="button"
+                                    class="workspace-button min-h-7 px-2.5 py-1 text-xs"
+                                    :disabled="page >= totalPages"
+                                    @click="goToPage(page + 1)"
+                                >
+                                    {{ $t('ui.next') }}
+                                </button>
+                            </div>
+                        </nav>
                     </div>
                 </section>
 

@@ -14,28 +14,31 @@ import {
 import { i18n, setAppLocale } from '@/i18n';
 
 describe('graphModes — mode definitions', () => {
-    it('declares the four visualization modes in a stable order', () => {
-        expect([...GRAPH_MODES]).toEqual(['hierarchy', 'module', 'focus', 'health']);
-        expect(DEFAULT_GRAPH_MODE).toBe('hierarchy');
+    it('declares the five exploration modes in a stable order with architecture as default', () => {
+        expect([...GRAPH_MODES]).toEqual(['architecture', 'module', 'focus', 'scene', 'health']);
+        expect(DEFAULT_GRAPH_MODE).toBe('architecture');
     });
 
     it('maps each mode to its data requirements', () => {
         expect(modeRequiresRootedGraph('focus')).toBe(true);
-        expect(modeRequiresRootedGraph('hierarchy')).toBe(false);
+        expect(modeRequiresRootedGraph('architecture')).toBe(false);
         expect(modeRequiresRootedGraph('module')).toBe(false);
+        expect(modeRequiresRootedGraph('scene')).toBe(false);
         expect(modeRequiresRootedGraph('health')).toBe(false);
 
         expect(modeRequiresHealthData('health')).toBe(true);
-        expect(modeRequiresHealthData('hierarchy')).toBe(false);
+        expect(modeRequiresHealthData('architecture')).toBe(false);
 
+        expect(modeUsesModuleGrouping('architecture')).toBe(true);
         expect(modeUsesModuleGrouping('module')).toBe(true);
-        expect(modeUsesModuleGrouping('hierarchy')).toBe(false);
+        expect(modeUsesModuleGrouping('scene')).toBe(false);
     });
 
     it('only refetches for modes that change the backend payload', () => {
         expect(modeChangeRequiresRefetch('focus')).toBe(true);
-        expect(modeChangeRequiresRefetch('hierarchy')).toBe(false);
+        expect(modeChangeRequiresRefetch('architecture')).toBe(false);
         expect(modeChangeRequiresRefetch('module')).toBe(false);
+        expect(modeChangeRequiresRefetch('scene')).toBe(false);
         expect(modeChangeRequiresRefetch('health')).toBe(false);
     });
 
@@ -49,12 +52,14 @@ describe('graphModes — mode definitions', () => {
         expect(icons.size).toBe(GRAPH_MODES.length);
     });
 
-    it('normalizes arbitrary values to a known mode', () => {
+    it('normalizes arbitrary values and legacy hierarchy alias to a known mode', () => {
         expect(normalizeGraphMode('module')).toBe('module');
         expect(normalizeGraphMode('MODULE')).toBe('module');
-        expect(normalizeGraphMode('nonsense')).toBe('hierarchy');
-        expect(normalizeGraphMode(undefined)).toBe('hierarchy');
-        expect(normalizeGraphMode(null)).toBe('hierarchy');
+        expect(normalizeGraphMode('scene')).toBe('scene');
+        expect(normalizeGraphMode('hierarchy')).toBe('architecture');
+        expect(normalizeGraphMode('nonsense')).toBe('architecture');
+        expect(normalizeGraphMode(undefined)).toBe('architecture');
+        expect(normalizeGraphMode(null)).toBe('architecture');
     });
 
     it('exposes a non-empty localized label and description for every mode in both locales', () => {
@@ -77,11 +82,9 @@ describe('graphModes — mode definitions', () => {
 
         for (const value of en) expect(value).toBeTruthy();
         for (const value of vi) expect(value).toBeTruthy();
-        // The mode labels and descriptions must not be raw i18n keys.
         for (const value of [...en, ...vi]) {
             expect(value).not.toMatch(/^intelligence\./);
         }
-        // Descriptions are prose and must differ between the two locales.
         for (let i = 1; i < en.length; i += 2) {
             expect(en[i]).not.toBe(vi[i]);
         }

@@ -3,6 +3,7 @@ import { createMemoryHistory, createRouter } from 'vue-router';
 import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { intelligenceApi, type BoundedDependencyGraph } from '@/api/intelligence.api';
+import { codeIntelligenceApi } from '@/api/codeIntelligence.api';
 import { repositoryApi } from '@/api/repository/repository.api';
 import { projectsApi } from '@/api/workspace/projects.api';
 import { organizationsApi } from '@/api/workspace/organizations.api';
@@ -10,6 +11,7 @@ import { setAppLocale } from '@/i18n';
 import ProjectDependencyGraphView from './ProjectDependencyGraphView.vue';
 
 vi.mock('@/api/intelligence.api');
+vi.mock('@/api/codeIntelligence.api');
 vi.mock('@/api/repository/repository.api');
 vi.mock('@/api/workspace/projects.api');
 vi.mock('@/api/workspace/organizations.api');
@@ -60,7 +62,8 @@ async function mountCanvas() {
             stubs: {
                 VueFlow: { props: ['nodes', 'edges'], template: '<div class="vue-flow-stub"><slot /></div>' },
                 Background: true,
-                MiniMap: true,
+                MiniMap: { template: '<div class="minimap-stub" />' },
+                Teleport: true,
             },
         },
     });
@@ -68,27 +71,32 @@ async function mountCanvas() {
     return { wrapper, router };
 }
 
+function mockBaselineApis() {
+    vi.mocked(organizationsApi.get).mockResolvedValue({
+        data: { id: 'org-1', name: 'Pixel Studio', slug: 'pixel-studio', currentUserRole: 'organizationOwner', status: 'active', version: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
+    });
+    vi.mocked(projectsApi.get).mockResolvedValue({
+        data: { id: 'proj-1', organizationId: 'org-1', name: 'Starlight', slug: 'starlight', description: null, visibility: 'private', currentUserRole: 'projectOwner', status: 'active', version: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
+    });
+    vi.mocked(intelligenceApi.listRevisions).mockResolvedValue({
+        data: [
+            { snapshotId: 's1', commitSha: COMMIT_A, shortSha: '11111111', branch: 'main', status: 'Completed', validationStatus: 'valid', godotVersion: '4.3', overallHealthScore: 92, sceneCount: 1, scriptCount: 1, assetCount: 1, findingCount: 0, createdAt: '2026-01-01T00:00:00Z' },
+            { snapshotId: 's2', commitSha: COMMIT_B, shortSha: '22222222', branch: 'main', status: 'Completed', validationStatus: 'valid', godotVersion: '4.3', overallHealthScore: 88, sceneCount: 1, scriptCount: 1, assetCount: 1, findingCount: 1, createdAt: '2026-01-02T00:00:00Z' },
+        ],
+    });
+    vi.mocked(intelligenceApi.getGraph).mockResolvedValue({ data: { ...SAMPLE_GRAPH } });
+    vi.mocked(intelligenceApi.listScripts).mockResolvedValue({ data: [] });
+    vi.mocked(intelligenceApi.listScenes).mockResolvedValue({ data: [] });
+    vi.mocked(intelligenceApi.listAssets).mockResolvedValue({ data: [] });
+    vi.mocked(codeIntelligenceApi.searchSymbols).mockResolvedValue({ data: [] });
+}
+
 describe('ProjectDependencyGraphView interactive canvas & direct source inspection', () => {
     beforeEach(() => {
         vi.resetAllMocks();
         window.localStorage.clear();
         setAppLocale('en-US');
-
-        vi.mocked(organizationsApi.get).mockResolvedValue({
-            data: { id: 'org-1', name: 'Pixel Studio', slug: 'pixel-studio', currentUserRole: 'organizationOwner', status: 'active', version: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
-        });
-        vi.mocked(projectsApi.get).mockResolvedValue({
-            data: { id: 'proj-1', organizationId: 'org-1', name: 'Starlight', slug: 'starlight', description: null, visibility: 'private', currentUserRole: 'projectOwner', status: 'active', version: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
-        });
-        vi.mocked(intelligenceApi.listRevisions).mockResolvedValue({
-            data: [
-                { snapshotId: 's1', commitSha: COMMIT_A, shortSha: '11111111', branch: 'main', status: 'Completed', validationStatus: 'valid', godotVersion: '4.3', overallHealthScore: 92, sceneCount: 1, scriptCount: 1, assetCount: 1, findingCount: 0, createdAt: '2026-01-01T00:00:00Z' },
-                { snapshotId: 's2', commitSha: COMMIT_B, shortSha: '22222222', branch: 'main', status: 'Completed', validationStatus: 'valid', godotVersion: '4.3', overallHealthScore: 88, sceneCount: 1, scriptCount: 1, assetCount: 1, findingCount: 1, createdAt: '2026-01-02T00:00:00Z' },
-            ],
-        });
-        vi.mocked(intelligenceApi.getGraph).mockResolvedValue({ data: { ...SAMPLE_GRAPH } });
-        vi.mocked(intelligenceApi.listScripts).mockResolvedValue({ data: [] });
-        vi.mocked(intelligenceApi.listScenes).mockResolvedValue({ data: [] });
+        mockBaselineApis();
     });
 
     it('loads real revision-bound source code immediately when clicking a script node and escapes HTML safely', async () => {
@@ -97,9 +105,9 @@ describe('ProjectDependencyGraphView interactive canvas & direct source inspecti
         });
 
         const { wrapper } = await mountCanvas();
-        const playerBtn = wrapper.findAll('button').find(b => b.text().includes('player.gd'));
-        expect(playerBtn).toBeDefined();
-        await playerBtn!.trigger('click');
+        const playerBtn = wrapper.find('[data-nav-node="res://scripts/player.gd"]');
+        expect(playerBtn.exists()).toBe(true);
+        await playerBtn.trigger('click');
         await flushPromises();
 
         expect(repositoryApi.blob).toHaveBeenCalledWith('proj-1', COMMIT_A, 'scripts/player.gd');
@@ -119,14 +127,12 @@ describe('ProjectDependencyGraphView interactive canvas & direct source inspecti
     it('never calls repository blob endpoint for binary texture or missing resource nodes', async () => {
         const { wrapper } = await mountCanvas();
 
-        const heroBtn = wrapper.findAll('button').find(b => b.text().includes('hero.png'));
-        await heroBtn!.trigger('click');
+        await wrapper.find('[data-nav-node="res://assets/hero.png"]').trigger('click');
         await flushPromises();
         expect(repositoryApi.blob).not.toHaveBeenCalled();
-        expect(wrapper.text()).toContain('Binary asset file');
+        expect(wrapper.text()).toContain('Image');
 
-        const missingBtn = wrapper.findAll('button').find(b => b.text().includes('broken.tscn'));
-        await missingBtn!.trigger('click');
+        await wrapper.find('[data-nav-node="res://missing/broken.tscn"]').trigger('click');
         await flushPromises();
         expect(repositoryApi.blob).not.toHaveBeenCalled();
         expect(wrapper.text()).toContain('does not exist in commit');
@@ -140,13 +146,12 @@ describe('ProjectDependencyGraphView interactive canvas & direct source inspecti
             .mockResolvedValueOnce({ data: { commitSha: COMMIT_A, path: 'scenes/overworld.tscn', content: '[gd_scene format=3]', size: 19 } });
 
         const { wrapper } = await mountCanvas();
-        await wrapper.findAll('button').find(b => b.text().includes('player.gd'))!.trigger('click');
-        await wrapper.findAll('button').find(b => b.text().includes('overworld.tscn'))!.trigger('click');
+        await wrapper.find('[data-nav-node="res://scripts/player.gd"]').trigger('click');
+        await wrapper.find('[data-nav-node="res://scenes/overworld.tscn"]').trigger('click');
         await flushPromises();
 
         expect(wrapper.get('pre').text()).toContain('[gd_scene format=3]');
 
-        // Now resolve the stale first request and verify it does NOT overwrite the newer file!
         resolveSlow({ data: { commitSha: COMMIT_A, path: 'scripts/player.gd', content: 'STALE_PLAYER_CONTENT', size: 20 } });
         await flushPromises();
         expect(wrapper.get('pre').text()).not.toContain('STALE_PLAYER_CONTENT');
@@ -168,27 +173,12 @@ describe('ProjectDependencyGraphView interactive canvas & direct source inspecti
     });
 });
 
-describe('ProjectDependencyGraphView visual explorer modes', () => {
+describe('ProjectDependencyGraphView Studio UX reengineering & exploration modes', () => {
     beforeEach(() => {
         vi.resetAllMocks();
         window.localStorage.clear();
         setAppLocale('en-US');
-
-        vi.mocked(organizationsApi.get).mockResolvedValue({
-            data: { id: 'org-1', name: 'Pixel Studio', slug: 'pixel-studio', currentUserRole: 'organizationOwner', status: 'active', version: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
-        });
-        vi.mocked(projectsApi.get).mockResolvedValue({
-            data: { id: 'proj-1', organizationId: 'org-1', name: 'Starlight', slug: 'starlight', description: null, visibility: 'private', currentUserRole: 'projectOwner', status: 'active', version: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
-        });
-        vi.mocked(intelligenceApi.listRevisions).mockResolvedValue({
-            data: [
-                { snapshotId: 's1', commitSha: COMMIT_A, shortSha: '11111111', branch: 'main', status: 'Completed', validationStatus: 'valid', godotVersion: '4.3', overallHealthScore: 92, sceneCount: 1, scriptCount: 1, assetCount: 1, findingCount: 0, createdAt: '2026-01-01T00:00:00Z' },
-            ],
-        });
-        vi.mocked(intelligenceApi.getGraph).mockResolvedValue({ data: { ...SAMPLE_GRAPH } });
-        vi.mocked(intelligenceApi.listScripts).mockResolvedValue({ data: [] });
-        vi.mocked(intelligenceApi.listScenes).mockResolvedValue({ data: [] });
-        vi.mocked(intelligenceApi.listAssets).mockResolvedValue({ data: [] });
+        mockBaselineApis();
         vi.mocked(intelligenceApi.getHealth).mockResolvedValue({
             data: {
                 reportId: 'hr-1',
@@ -228,25 +218,56 @@ describe('ProjectDependencyGraphView visual explorer modes', () => {
         });
     });
 
-    it('renders the four visualization modes in the mode selector', async () => {
+    it('renders the five exploration modes with Architecture as default and hides inspector & minimap initially', async () => {
         const { wrapper } = await mountCanvas();
         const modes = wrapper.findAll('[data-graph-mode]');
-        expect(modes.map(m => m.attributes('data-graph-mode'))).toEqual(['hierarchy', 'module', 'focus', 'health']);
-        expect(wrapper.find('[data-graph-mode="hierarchy"]').attributes('aria-pressed')).toBe('true');
+        expect(modes.map(m => m.attributes('data-graph-mode'))).toEqual(['architecture', 'module', 'focus', 'scene', 'health']);
+        expect(wrapper.find('[data-graph-mode="architecture"]').attributes('aria-pressed')).toBe('true');
+
+        // Inspector is closed by default until a node or edge is selected
+        expect(wrapper.find('[role="tablist"]').exists()).toBe(false);
+        // Minimap is hidden by default
+        expect(wrapper.find('.minimap-stub').exists()).toBe(false);
+        // Single unobtrusive status bar exists
+        expect(wrapper.find('[data-testid="graph-status-bar"]').exists()).toBe(true);
         wrapper.unmount();
     });
 
-    it('switches to Module Mode without refetching the graph payload', async () => {
+    it('consolidates presets into a searchable dropdown instead of a multi-row preset pill wall', async () => {
+        const { wrapper } = await mountCanvas();
+        // Preset buttons are not dumped inline by default
+        expect(wrapper.findAll('[data-preset-id]')).toHaveLength(0);
+
+        await wrapper.get('[data-testid="preset-dropdown-trigger"]').trigger('click');
+        await flushPromises();
+        expect(wrapper.findAll('[data-preset-id]')).toHaveLength(11);
+
+        // Search inside preset dropdown narrows list cleanly
+        await wrapper.get('[data-testid="preset-search-input"]').setValue('Signal');
+        await flushPromises();
+        expect(wrapper.findAll('[data-preset-id]').map(el => el.attributes('data-preset-id'))).toEqual(['signal_flow']);
+        wrapper.unmount();
+    });
+
+    it('removes duplicate node-type and depth filters from the GraphNavigator', async () => {
+        const { wrapper } = await mountCanvas();
+        const nav = wrapper.get('[data-testid="graph-navigator"]');
+        expect(nav.findAll('select')).toHaveLength(0);
+        expect(nav.findAll('input[type="checkbox"]')).toHaveLength(0);
+        expect(nav.find('[data-testid="navigator-search-input"]').exists()).toBe(true);
+        wrapper.unmount();
+    });
+
+    it('focuses a module when clicking a module row in the navigator without refetching', async () => {
         const { wrapper } = await mountCanvas();
         const initialCalls = vi.mocked(intelligenceApi.getGraph).mock.calls.length;
 
-        await wrapper.find('[data-graph-mode="module"]').trigger('click');
+        const scenesModuleBtn = wrapper.get('[data-module-key="scenes"]');
+        await scenesModuleBtn.trigger('click');
         await flushPromises();
 
         expect(vi.mocked(intelligenceApi.getGraph).mock.calls.length).toBe(initialCalls);
         expect(wrapper.find('[data-graph-mode="module"]').attributes('aria-pressed')).toBe('true');
-        // Module tree is exposed in the navigator.
-        expect(wrapper.findAll('[data-module-key]').length).toBeGreaterThan(0);
         wrapper.unmount();
     });
 
@@ -264,8 +285,7 @@ describe('ProjectDependencyGraphView visual explorer modes', () => {
     it('switches to Focus Mode and refetches the graph rooted at the selected node', async () => {
         const { wrapper } = await mountCanvas();
 
-        // Select a node first so a focus root exists.
-        await wrapper.findAll('button').find(b => b.text().includes('player.gd'))!.trigger('click');
+        await wrapper.find('[data-nav-node="res://scripts/player.gd"]').trigger('click');
         await flushPromises();
 
         const callsBefore = vi.mocked(intelligenceApi.getGraph).mock.calls.length;
@@ -278,50 +298,38 @@ describe('ProjectDependencyGraphView visual explorer modes', () => {
         wrapper.unmount();
     });
 
-    it('collapses and expands a module in Module Mode', async () => {
+    it('opens the organized Advanced Filter Drawer with Apply, Reset and Clear actions', async () => {
         const { wrapper } = await mountCanvas();
-        await wrapper.find('[data-graph-mode="module"]').trigger('click');
+        expect(wrapper.find('[data-testid="advanced-filter-body"]').exists()).toBe(false);
+
+        await wrapper.get('[data-testid="toggle-advanced-filter-panel"]').trigger('click');
         await flushPromises();
 
-        const moduleButton = wrapper.findAll('[data-module-key]')[0];
-        expect(moduleButton).toBeDefined();
-        const moduleKey = moduleButton!.attributes('data-module-key');
-        expect(moduleButton!.attributes('aria-expanded')).toBe('true');
-
-        await moduleButton!.trigger('click');
-        await flushPromises();
-
-        const collapsed = wrapper.findAll(`[data-module-key="${moduleKey}"]`)[0];
-        expect(collapsed!.attributes('aria-expanded')).toBe('false');
+        expect(wrapper.find('[data-testid="advanced-filter-body"]').exists()).toBe(true);
+        expect(wrapper.find('[data-testid="filter-drawer-apply"]').exists()).toBe(true);
+        expect(wrapper.find('[data-testid="filter-drawer-reset"]').exists()).toBe(true);
+        expect(wrapper.find('[data-testid="filter-drawer-clear"]').exists()).toBe(true);
         wrapper.unmount();
     });
 
-    it('renders localized relation names in the table view', async () => {
+    it('keeps a single compact canvas toolbar, separate zoom cluster, and overflow menu with minimap toggle', async () => {
         const { wrapper } = await mountCanvas();
-        const tableBtn = wrapper.findAll('button').find(b => b.text().trim() === 'Table');
-        await tableBtn!.trigger('click');
+        expect(wrapper.findAll('.graph-toolbar')).toHaveLength(1);
+        expect(wrapper.findAll('[role="toolbar"]')).toHaveLength(1);
+        expect(wrapper.find('.graph-toolbar [data-testid="toggle-node-labels-btn"]').exists()).toBe(true);
+        expect(wrapper.find('.graph-toolbar [data-testid="toggle-edge-labels-btn"]').exists()).toBe(true);
+
+        const zoom = wrapper.get('.graph-zoom-cluster');
+        expect(zoom.findAll('button').length).toBeGreaterThanOrEqual(3);
+
+        // Minimap can be enabled from the overflow menu
+        await wrapper.get('[data-testid="canvas-overflow-menu-btn"]').trigger('click');
         await flushPromises();
-
-        const table = wrapper.get('table');
-        // Canonical parser relations render with their localized names.
-        expect(table.text()).toContain('Attaches');
-        expect(table.text()).toContain('References');
-        expect(table.text()).toContain('Instances');
-        expect(table.text()).not.toContain('>attaches<');
-        wrapper.unmount();
-    });
-
-    it('adds a severity column in Health Mode', async () => {
-        const { wrapper } = await mountCanvas();
-        await wrapper.find('[data-graph-mode="health"]').trigger('click');
+        const minimapBtn = wrapper.findAll('[role="menuitem"]').find(m => m.text().includes('Minimap'));
+        expect(minimapBtn).toBeDefined();
+        await minimapBtn!.trigger('click');
         await flushPromises();
-
-        const tableBtn = wrapper.findAll('button').find(b => b.text().trim() === 'Table');
-        await tableBtn!.trigger('click');
-        await flushPromises();
-
-        const headers = wrapper.findAll('th').map(h => h.text());
-        expect(headers).toContain('Severity');
+        expect(wrapper.find('.minimap-stub').exists()).toBe(true);
         wrapper.unmount();
     });
 
@@ -343,7 +351,7 @@ describe('ProjectDependencyGraphView visual explorer modes', () => {
         });
 
         const { wrapper } = await mountCanvas();
-        await wrapper.findAll('button').find(b => b.text().includes('player.gd'))!.trigger('click');
+        await wrapper.find('[data-nav-node="res://scripts/player.gd"]').trigger('click');
         await flushPromises();
 
         const listCalls = vi.mocked(intelligenceApi.listScripts).mock.calls.length;
@@ -353,59 +361,7 @@ describe('ProjectDependencyGraphView visual explorer modes', () => {
         await wrapper.vm.$nextTick();
         await flushPromises();
 
-        // Locale switch must not trigger a metadata refetch.
         expect(vi.mocked(intelligenceApi.listScripts).mock.calls.length).toBe(listCalls);
         wrapper.unmount();
     });
-
-    it('never requests a repository blob for missing nodes even after a mode switch', async () => {
-        const { wrapper } = await mountCanvas();
-        await wrapper.find('[data-graph-mode="module"]').trigger('click');
-        await flushPromises();
-
-        const missingBtn = wrapper.findAll('button').find(b => b.text().includes('broken.tscn'));
-        await missingBtn!.trigger('click');
-        await flushPromises();
-
-        expect(repositoryApi.blob).not.toHaveBeenCalled();
-        wrapper.unmount();
-    });
-
-    it('renders a single unified canvas toolbar instead of overlapping floating toolbars', async () => {
-        const { wrapper } = await mountCanvas();
-        // Exactly ONE toolbar element exists, and the mode selector lives inside it.
-        expect(wrapper.findAll('.graph-toolbar')).toHaveLength(1);
-        expect(wrapper.findAll('[role="toolbar"]')).toHaveLength(1);
-        expect(wrapper.find('.graph-toolbar [data-graph-mode]').exists()).toBe(true);
-        // The legacy independent floating bars must not come back.
-        expect(wrapper.find('.graph-toolbar-layer .graph-toolbar-layer').exists()).toBe(false);
-        wrapper.unmount();
-    });
-
-    it('places the zoom cluster in the canvas and keeps it separate from the toolbar', async () => {
-        const { wrapper } = await mountCanvas();
-        const zoom = wrapper.get('.graph-zoom-cluster');
-        // Zoom controls are a distinct cluster, not a second toolbar competing for space.
-        expect(zoom.find('.graph-toolbar').exists()).toBe(false);
-        expect(zoom.findAll('button').length).toBeGreaterThanOrEqual(2);
-        // Zoom lives in the graph view, not inside the toolbar layer.
-        expect(wrapper.find('.graph-toolbar .graph-zoom-cluster').exists()).toBe(false);
-        wrapper.unmount();
-    });
-
-    it('exposes every display action through the toolbar More menu on narrow canvases', async () => {
-        const { wrapper } = await mountCanvas();
-        // wrapper.get() throws when the element is missing, so reaching this line proves it exists.
-        const more = wrapper.get('.graph-tool-more');
-        await more.find('button').trigger('click');
-        await wrapper.vm.$nextTick();
-        const items = wrapper.findAll('.graph-more-item');
-        // Grid, snap and legend remain reachable even when the inline group is hidden.
-        const labels = items.map(i => i.text());
-        expect(labels.some(l => l.includes('Toggle grid'))).toBe(true);
-        expect(labels.some(l => l.includes('Snap to grid'))).toBe(true);
-        expect(labels.some(l => l.includes('Legend'))).toBe(true);
-        wrapper.unmount();
-    });
 });
-

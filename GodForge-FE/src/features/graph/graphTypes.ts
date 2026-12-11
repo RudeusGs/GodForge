@@ -7,6 +7,7 @@
  */
 
 import type { GraphNodeItem, HealthFindingItem } from '@/api/intelligence.api';
+import type { FilteredGraphEdge } from '@/api/codeIntelligence.api';
 
 /** Semantic classification of a graph node (mirrors `SemanticNodeKind` in graphLayout). */
 export type GraphNodeKind =
@@ -20,7 +21,10 @@ export type GraphNodeKind =
     | 'missing';
 
 /** Visual exploration modes offered by the Dependency Canvas. */
-export type GraphMode = 'hierarchy' | 'module' | 'focus' | 'health';
+export type GraphMode = 'architecture' | 'module' | 'focus' | 'scene' | 'health';
+
+/** Controls how visual game assets are rendered on canvas nodes. */
+export type AssetVisualMode = 'icons' | 'hover' | 'thumbnails';
 
 /** Zoom detail tiers used to switch node rendering density. */
 export type ZoomTier = 'low' | 'normal' | 'high';
@@ -89,6 +93,15 @@ export interface ModuleAssignment {
     segments: string[];
 }
 
+/** One relationship bucket inside an aggregated directional edge. */
+export interface AggregatedRelationEntry {
+    relation: string;
+    relationKind: GraphRelationKind;
+    layer: 'file' | 'symbol';
+    count: number;
+    resolutionStatus?: string;
+}
+
 /** Data payload carried by a rendered flow node. */
 export interface GraphFlowNodeData {
     node: GraphNodeItem;
@@ -97,10 +110,45 @@ export interface GraphFlowNodeData {
     impacted: boolean;
     /** Current zoom tier — replaces the previous per-node numeric zoom. */
     zoomTier: ZoomTier;
+    /** Whether node labels should be visible on the canvas. */
+    showLabel?: boolean;
+    /** Optional role indicator in Focus / Module modes. */
+    roleBadge?: 'center' | 'incoming' | 'outgoing' | 'external' | null;
     /** Optional module assignment (Module Mode). */
     module?: ModuleAssignment;
     /** Optional aggregated health state (Health Mode). */
     health?: GraphNodeHealth;
+    /** Optional media preview context for asset nodes. */
+    projectId?: string;
+    commitSha?: string;
+    assetVisualMode?: AssetVisualMode;
+}
+
+/** Data payload carried by a rendered module summary / collapsed module card. */
+export interface GraphModuleNodeData {
+    moduleKey: string;
+    moduleLabel: string;
+    nodeCount: number;
+    sceneCount: number;
+    scriptCount: number;
+    assetCount: number;
+    inModuleCount: number;
+    outModuleCount: number;
+    collapsed: boolean;
+    selected: boolean;
+    dimmed: boolean;
+    inCycle: boolean;
+    findingCount: number;
+    worstSeverity: HealthSeverity;
+    zoomTier: ZoomTier;
+    /** When true, represents an external module flanking the focused module. */
+    isExternal?: boolean;
+    /** Direction relative to the focused module when external. */
+    externalDirection?: 'incoming' | 'outgoing' | 'both' | null;
+    /** Number of relationships linking this external module to the active module. */
+    linkCount?: number;
+    /** Whether node labels are enabled. */
+    showLabel?: boolean;
 }
 
 /** Data payload carried by a rendered flow edge. */
@@ -111,10 +159,53 @@ export interface GraphFlowEdgeData {
     missing: boolean;
     /** True when both endpoints participate in a dependency cycle. */
     cycle: boolean;
-    /** True when the edge touches the currently selected node. */
+    /** True when the edge touches the currently selected node or is selected itself. */
     connected: boolean;
-    /** True when the edge is dimmed by the active focus/impact filter. */
+    /** True when the edge itself is selected. */
+    selected?: boolean;
+    /** True when the edge is dimmed by the active focus/selection/impact filter. */
     dimmed: boolean;
+    /** Exact total number of relationships aggregated in this directional edge. */
+    totalCount?: number;
+    /** Breakdown of distinct relationship types in this directional edge. */
+    relations?: AggregatedRelationEntry[];
+    /** True when a reverse directional edge (target -> source) also exists. */
+    isBidirectional?: boolean;
+    /** Perpendicular bezier offset (px) to separate bidirectional or parallel curves. */
+    curveOffset?: number;
+    /** Whether edge label is globally toggled on. */
+    showLabel?: boolean;
+    /** Current zoom tier for semantic label suppression at low zoom. */
+    zoomTier?: ZoomTier;
+    /** True when this edge connects two module nodes (or module <-> file). */
+    isModuleEdge?: boolean;
+    sourceModuleKey?: string;
+    targetModuleKey?: string;
+    sourceNodeKey?: string;
+    targetNodeKey?: string;
+    resolutionStatus?: string;
+    /** Optional rich server metadata from FilteredGraphEdge. */
+    filteredEdges?: FilteredGraphEdge[];
+}
+
+/** Selection payload when the user selects a canvas relationship edge. */
+export interface SelectedGraphRelationship {
+    edgeId: string;
+    sourceKey: string;
+    targetKey: string;
+    sourceLabel: string;
+    targetLabel: string;
+    sourceFilePath: string | null;
+    targetFilePath: string | null;
+    isModuleEdge: boolean;
+    sourceModuleKey?: string;
+    targetModuleKey?: string;
+    totalCount: number;
+    relations: AggregatedRelationEntry[];
+    resolutionStatus: string;
+    missing: boolean;
+    cycle: boolean;
+    filteredEdges: FilteredGraphEdge[];
 }
 
 /** Viewport rectangle in flow coordinates used for culling. */
