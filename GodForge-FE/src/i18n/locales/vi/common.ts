@@ -6,6 +6,7 @@ export const commonVi = {
         preparing: 'Đang chuẩn bị không gian làm việc',
     },
     actions: {
+        all: 'Tất cả',
         save: 'Lưu',
         saving: 'Đang lưu…',
         cancel: 'Hủy',
@@ -65,7 +66,7 @@ export const commonVi = {
     "createReport": "Tạo báo cáo"
 },
     nav: {
-        project: 'Dự án', explore: 'Khám phá', delivery: 'Giao hàng', quality: 'Chất lượng', manage: 'Quản lý', myProjects: 'Dự án của tôi', myWork: 'Việc của tôi', notifications: 'Thông báo',
+        project: 'Dự án', explore: 'Phân tích', delivery: 'Bàn giao', quality: 'Chất lượng', manage: 'Vận hành & Quản trị', myProjects: 'Dự án của tôi', myWork: 'Việc của tôi', notifications: 'Thông báo',
         workItems: 'Công việc',
         pullRequests: 'Pull Requests',
         planningRoadmap: 'Kế hoạch & Lộ trình',
@@ -95,7 +96,7 @@ export const commonVi = {
         assetsShort: 'Tài nguyên',
         health: 'Điểm chất lượng',
         findings: 'Vấn đề phát hiện',
-        aiAdvisory: 'Tư vấn AI',
+        aiAdvisory: 'Kiểm tra AI',
         assetVault: 'Kho tài nguyên bảo mật',
         vaultShort: 'Kho bảo mật',
         jobsActivity: 'Tác vụ & Hoạt động',
@@ -269,6 +270,7 @@ export const commonVi = {
         model: 'Mô hình',
         font: 'Phông chữ',
         finding: 'Vấn đề',
+        work_item: 'Công việc',
         project: 'Dự án',
         binary: 'Nhị phân',
         missing: 'Thiếu tệp',

@@ -15,7 +15,6 @@ import ResourceState from '@/components/workspace/ResourceState.vue';
 import GfBadge from '@/components/ui/GfBadge.vue';
 
 type LocalePreference = 'follow' | AppLocale;
-const props = defineProps<{ embedded?: boolean }>();
 
 const { t, locale } = useI18n();
 const router = useRouter();
@@ -33,7 +32,6 @@ const effectiveLanguageShort = computed(() =>
 );
 
 const response = ref<AiAdvisoryResponse | null>(null);
-const sentRequest = ref<{ sha: string; locale: AppLocale } | null>(null);
 const advisoryLoading = ref(false);
 // True when the revision simply has no advisory yet. The backend answers
 // ADVISORY_NOT_FOUND (404) for that case, which is a normal empty state and not a
@@ -167,7 +165,6 @@ async function triggerAdvisory(explicitLocale?: AppLocale) {
         }
         statusNotice.value = t('feedback.aiJobQueued', { jobId: jobId.slice(0, 8) });
         inFlightJobLocale.value = targetLocale;
-        sentRequest.value = { sha: jobCommit, locale: targetLocale };
         // Bind the reload to THIS job, commit and locale. A completion callback for a
         // different job is discarded.
         activeAdvisoryJob.value = { jobId, projectId, commitSha: jobCommit, locale: targetLocale };
@@ -217,7 +214,7 @@ function openEvidencePath(rawPath: string) {
     void router.push({
         name: 'projectRepository',
         params: { organizationId: org.value.id, projectId: project.value.id },
-        query: { path: normalized, commitSha: sha },
+        query: { path: normalized, commit: sha },
     });
 }
 
@@ -239,9 +236,9 @@ onMounted(() => { void init(); });
 
 <template>
     <ResourceState :loading="loading" :error="error" @retry="init">
-        <div v-if="project && org" :class="props.embedded ? 'advisory-chat' : ''">
+        <div v-if="project && org">
             <div class="flex flex-wrap items-start justify-between gap-4">
-                <div v-if="!props.embedded">
+                <div>
                     <h1 class="text-2xl font-bold tracking-tight text-[var(--gf-text)]">{{ project.name }} · {{ t('intelligence.ai.title') }}</h1>
                     <p class="mt-1 text-sm text-[var(--gf-text-secondary)]">{{ t('intelligence.ai.subtitle') }}</p>
                 </div>
@@ -252,7 +249,7 @@ onMounted(() => { void init(); });
                         :aria-label="$t('ui.revision')"
                         class="workspace-input mt-0 h-9 max-w-full w-auto font-mono text-xs"
                     >
-                        <option v-for="r in revisions" :key="r.commitSha" :value="r.commitSha">{{ r.shortSha }}{{ r.branch ? ` (${r.branch})` : '' }}</option>
+                        <option v-for="r in revisions" :key="r.commitSha" :value="r.commitSha">{{ r.shortSha }}{{ (r.branchName || r.branch) ? ` (${r.branchName || r.branch})` : '' }}</option>
                     </select>
                     <select
                         v-model="localePreference"
@@ -265,14 +262,13 @@ onMounted(() => { void init(); });
                     </select>
                     <button type="button" class="gf-btn-primary text-xs" v-if="canAnalyze && selectedCommit" :disabled="triggering || !!inFlightJobId" @click="triggerAdvisory()">
                         <i class="bi bi-stars" aria-hidden="true" />
-                        <span>{{ triggering ? t('intelligence.ai.requesting') : props.embedded ? t('common.notifications.assistantRequest') : t('intelligence.ai.generateInLocale', { language: effectiveLanguageShort }) }}</span>
+                        <span>{{ triggering ? t('intelligence.ai.requesting') : t('intelligence.ai.generateInLocale', { language: effectiveLanguageShort }) }}</span>
                     </button>
                 </div>
             </div>
 
-            <p v-if="props.embedded && sentRequest && sentRequest.sha === selectedCommit && sentRequest.locale === effectiveLocale" class="assistant-user-message">{{ t('common.notifications.assistantRequest') }} · {{ sentRequest.sha.slice(0, 8) }}</p>
-            <!-- Explicit Advisory Boundary Notice -->
-            <div v-if="!props.embedded" class="mt-4 mb-5 rounded-lg border border-[var(--gf-accent)]/40 bg-[var(--gf-accent-soft)] p-4 text-xs text-[var(--gf-text)]">
+            <!-- Explicit Advisory Boundary Notice (Always Visible) -->
+            <div class="mt-4 mb-5 rounded-lg border border-[var(--gf-accent)]/40 bg-[var(--gf-accent-soft)] p-4 text-xs text-[var(--gf-text)]">
                 <p class="font-semibold text-[var(--gf-accent)]">{{ t('intelligence.ai.boundaryTitle') }}</p>
                 <p class="mt-1 text-[var(--gf-text-secondary)]">{{ t('intelligence.ai.boundaryBody') }}</p>
             </div>
@@ -318,8 +314,7 @@ onMounted(() => { void init(); });
                 </div>
             </section>
 
-            <section v-if="!missingRequestedLocale || showAlternate" class="workspace-panel" :class="props.embedded ? 'assistant-reply' : ''">
-                <p v-if="props.embedded" class="mb-3 text-xs font-semibold text-[var(--gf-brand)]"><i class="bi bi-stars mr-1" aria-hidden="true" />{{ t('common.notifications.assistantTitle') }}</p>
+            <section v-if="!missingRequestedLocale || showAlternate" class="workspace-panel">
                 <p v-if="advisoryLoading && !response" class="text-sm text-[var(--gf-text-secondary)]">…</p>
                 <template v-else-if="displayedAdvisory">
                     <!-- Alternate-language or legacy provenance warning -->
@@ -436,11 +431,3 @@ onMounted(() => { void init(); });
         </div>
     </ResourceState>
 </template>
-
-<style scoped>
-.advisory-chat { min-width:0; overflow-wrap:anywhere; }
-.advisory-chat :deep(.workspace-panel) { padding:14px; }
-.advisory-chat .assistant-user-message { margin:16px 0 12px auto; width:fit-content; max-width:90%; padding:10px 14px; border-radius:14px 14px 3px 14px; background:var(--gf-brand); color:var(--gf-brand-contrast); font-size:13px; }
-.advisory-chat .assistant-reply { margin-top:14px; border-radius:3px 14px 14px 14px; }
-.advisory-chat :deep(.gf-card-elevated) { box-shadow:none; padding:10px; }
-</style>

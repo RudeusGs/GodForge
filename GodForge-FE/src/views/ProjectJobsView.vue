@@ -3,6 +3,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { jobsOpsApi, type JobTimeline, type ProjectJobItem } from '@/api/jobs.api';
 import { useProjectIntelligenceContext } from '@/features/intelligence/useProjectContext';
+import { managesProject } from '@/features/workspace/projectWorkspace';
 import { useRealtimeSubscription } from '@/features/realtime/workspaceRealtime';
 import { formatLocaleDate } from '@/i18n';
 import { resolveErrorCode } from '@/i18n/errors';
@@ -12,7 +13,7 @@ import GfBadge from '@/components/ui/GfBadge.vue';
 import GfEmptyState from '@/components/ui/GfEmptyState.vue';
 
 const { t } = useI18n();
-const { org, project, loading, error, loadContext } = useProjectIntelligenceContext(false);
+const { org, project, loading, error, loadContext, canAnalyze } = useProjectIntelligenceContext(false);
 const jobs = ref<ProjectJobItem[]>([]);
 const timeline = ref<JobTimeline | null>(null);
 const notice = ref('');
@@ -141,12 +142,12 @@ const statusTone = (s: string) =>
                         </div>
                         <div class="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
                             <span class="text-[var(--gf-text-secondary)]">
-                                {{ j.errorCode ? resolveErrorCode(j.errorCode).title : (j.currentStage ? formatStatusLabel(j.currentStage) : `${j.progress}%`) }}
+                                {{ j.errorCode ? resolveErrorCode(j.errorCode).title : `${j.progress}%` }}
                             </span>
                             <div class="flex gap-2">
                                 <button type="button" class="workspace-button text-xs" @click="inspectJob(j.id)">{{ t('workspace.jobs.timelineBtn') }}</button>
-                                <button v-if="j.status === 'Queued' || j.status === 'Running' || j.status === 'Retrying'" type="button" class="workspace-button text-xs" @click="cancelJob(j.id)">{{ t('workspace.jobs.cancelBtn') }}</button>
-                                <button v-if="j.status === 'Failed' || j.status === 'DeadLettered' || j.status === 'Cancelled' || j.status === 'Timeout' || j.status === 'TimedOut'" type="button" class="gf-btn-primary text-xs" @click="retryJob(j.id)">{{ t('workspace.jobs.retryBtn') }}</button>
+                                <button v-if="canAnalyze && (j.status === 'Queued' || j.status === 'Running' || j.status === 'Retrying')" type="button" class="workspace-button text-xs" @click="cancelJob(j.id)">{{ t('workspace.jobs.cancelBtn') }}</button>
+                                <button v-if="canAnalyze && (j.status === 'Failed' || j.status === 'DeadLettered' || j.status === 'Cancelled' || j.status === 'Timeout' || j.status === 'TimedOut')" type="button" class="gf-btn-primary text-xs" @click="retryJob(j.id)">{{ t('workspace.jobs.retryBtn') }}</button>
                             </div>
                         </div>
                     </article>
@@ -162,11 +163,20 @@ const statusTone = (s: string) =>
                         <h3 class="mt-4 text-[11px] font-semibold uppercase tracking-wider text-[var(--gf-text-muted)]">{{ t('workspace.jobs.eventsHeading', { count: timeline.events.length }) }}</h3>
                         <ol class="mt-2 space-y-2 border-l border-[var(--gf-border-strong)] pl-3 text-xs">
                             <li v-for="e in timeline.events" :key="e.id">
-                                <p class="font-semibold text-[var(--gf-text)]">{{ formatStatusLabel(e.stage || e.eventType) }}</p>
+                                <p class="font-semibold text-[var(--gf-text)]">{{ formatStatusLabel(e.eventType) }}</p>
                                 <p v-if="e.message" class="text-[var(--gf-text-secondary)]">{{ /^[A-Z0-9_]{3,}$/.test(e.message) ? resolveErrorCode(e.message).title : e.message }}</p>
                                 <p class="font-mono text-[10px] text-[var(--gf-text-muted)]">{{ formatLocaleDate(e.createdAt, true) }}</p>
                             </li>
                         </ol>
+                        <details v-if="managesProject(project.currentUserRole)" class="mt-4 rounded-lg border border-[var(--gf-border)] bg-[var(--gf-canvas)] p-2.5 text-[11px]">
+                            <summary class="cursor-pointer font-semibold text-[var(--gf-text-secondary)]">
+                                {{ t('common.nav.operations') }} ({{ timeline.attempts.length }})
+                            </summary>
+                            <dl class="mt-2 space-y-1 font-mono text-[10px] text-[var(--gf-text-muted)]">
+                                <div>Status: {{ timeline.job.status }} · Attempts: {{ timeline.job.attemptCount }}/{{ timeline.job.maxAttempts }}</div>
+                                <div v-if="timeline.job.errorCode">Error: {{ timeline.job.errorCode }}</div>
+                            </dl>
+                        </details>
                     </template>
                     <p v-else class="mt-4 text-xs text-[var(--gf-text-muted)]">{{ t('workspace.jobs.timelineEmpty') }}</p>
                 </aside>

@@ -4,8 +4,8 @@ import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useAuthStore } from '@/stores/auth.store';
 import type { Organization, Project } from '@/api/workspace/workspace.models';
-import { createWorkspaceContext, workspaceContextKey } from '@/features/workspace/context';
-import { destinations, permitted, railedDestinations } from '@/features/workspace/navigation';
+import { createWorkspaceContext, revisionQuery, branchQuery, workspaceContextKey } from '@/features/workspace/context';
+import { destinations, permitted, permittedDestinations, railedDestinations, type Destination } from '@/features/workspace/navigation';
 import { workspaceError, workspaceRevision } from '@/features/workspace/workspaceState';
 import {
     connectWorkspaceRealtime,
@@ -18,7 +18,6 @@ import MyProjectList from '@/components/workspace/MyProjectList.vue';
 import GfCommandPalette from '@/components/ui/GfCommandPalette.vue';
 import GfNotificationsMenu from '@/components/ui/GfNotificationsMenu.vue';
 import IncomingInvitations from '@/components/workspace/IncomingInvitations.vue';
-import ProjectAssistant from '@/components/workspace/ProjectAssistant.vue';
 import { provideWorkspaceInbox } from '@/features/workspace/useWorkspaceInbox';
 import StudioLanguageSwitcher from '@/components/studio/StudioLanguageSwitcher.vue';
 import GfThemeToggle from '@/components/ui/GfThemeToggle.vue';
@@ -43,14 +42,35 @@ const current = computed(() => destinations.find(item => item.name === route.nam
 // Hidden destinations (AI Advisory, Protected Assets) stay routable and appear in
 // the command palette, but they do not compete for rail space.
 const links = computed(() => railedDestinations.filter(item => item.scope === scope.value && permitted(item, org.value, project.value)));
+const commandLinks = computed(() => permittedDestinations(org.value, project.value).filter(item => item.scope === scope.value || item.scope === 'global'));
 const groups = computed(() => {
-    const order = ['workspace', 'project', 'delivery', 'explore', 'quality', 'manage', 'account'];
+    const order = ['workspace', 'project', 'explore', 'quality', 'delivery', 'manage', 'account'];
     const present = [...new Set(links.value.map(item => item.group))];
     return present.sort((a, b) => {
         const ai = order.indexOf(a); const bi = order.indexOf(b);
         return (ai === -1 ? order.length : ai) - (bi === -1 ? order.length : bi);
     });
 });
+watch(
+    () => [projectId.value, route.query.commit, route.query.commitSha, route.query.branch] as const,
+    ([pid]) => {
+        if (!pid) return;
+        const c = revisionQuery(route.query);
+        const b = branchQuery(route.query);
+        if (c || b) context.rememberRevision(pid, c, b);
+    },
+    { immediate: true },
+);
+function destinationTarget(item: Destination) {
+    if (!item.revision || !projectId.value) return { name: item.name };
+    const remembered = context.getRememberedRevision(projectId.value);
+    const commit = revisionQuery(route.query) || remembered?.commit || '';
+    const branch = branchQuery(route.query) || remembered?.branch || '';
+    const query: Record<string, string> = {};
+    if (commit) query.commit = commit;
+    if (branch) query.branch = branch;
+    return Object.keys(query).length ? { name: item.name, query } : { name: item.name };
+}
 // Groups are expanded by default; the user may collapse them and the preference is
 // remembered per actor. The group holding the active route is always expanded so the
 // current location can never become invisible.
@@ -197,7 +217,7 @@ function escape() {
             </div>
             <span v-if="current" class="view-crumb">{{ t(current.label) }}</span>
             <div class="global-tools">
-                <GfCommandPalette :links="links" /><GfNotificationsMenu />
+                <GfCommandPalette :links="commandLinks" /><GfNotificationsMenu />
                 <div class="wide-tools"><StudioLanguageSwitcher compact /><GfThemeToggle /></div>
                 <details ref="account" class="relative">
                     <summary class="account-trigger" :aria-label="t('common.nav.account')">{{ (auth.user?.displayName || 'A').slice(0,1) }}</summary>
@@ -230,7 +250,7 @@ function escape() {
                     </button>
                     <ul v-show="groupOpen(group)" :id="'rail-group-' + group" class="rail-group-list">
                         <li v-for="item in links.filter(link => link.group === group)" :key="item.name">
-                            <router-link :to="{ name: item.name }" :title="t(item.label)" :aria-label="t(item.label)" class="rail-link" exact-active-class="selected"><i class="bi" :class="item.icon" aria-hidden="true" /><span>{{ t(item.label) }}</span></router-link>
+                            <router-link :to="destinationTarget(item)" :title="t(item.label)" :aria-label="t(item.label)" class="rail-link" exact-active-class="selected"><i class="bi" :class="item.icon" aria-hidden="true" /><span>{{ t(item.label) }}</span></router-link>
                         </li>
                     </ul>
                 </section>
@@ -259,7 +279,6 @@ function escape() {
                 </div>
             </main>
         </div>
-        <ProjectAssistant v-if="scope === 'project' && project && org && !pending && !failure && !denied" v-show="route.name !== 'projectAiAdvisory' && !isCanvasLayout" :key="identity" />
     </div>
 </template>
 <style src="../styles/shell.css"></style>

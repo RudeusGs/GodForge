@@ -1,15 +1,15 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 
-export type ProfileTab = 'overview' | 'projects' | 'repositories' | 'activity' | 'stars' | 'followers' | 'following';
+export type ProfileTab = 'overview' | 'projects' | 'repositories' | 'activity' | 'stars';
 
-defineProps<{
+const props = defineProps<{
     activeTab: ProfileTab;
     projectsCount: number;
     repositoriesCount: number;
     starsCount: number;
-    followersCount: number;
-    followingCount: number;
+    showSaved?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -18,13 +18,18 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 
-const tabs: Array<{ id: ProfileTab; icon: string; labelKey: string; countProp?: 'projectsCount' | 'repositoriesCount' | 'starsCount' | 'followersCount' | 'followingCount' }> = [
-    { id: 'overview', icon: 'bi-book', labelKey: 'common.nav.overview' },
-    { id: 'projects', icon: 'bi-grid', labelKey: 'common.nav.projects', countProp: 'projectsCount' },
-    { id: 'repositories', icon: 'bi-git', labelKey: 'workspace.profile.tabs.repositories', countProp: 'repositoriesCount' },
-    { id: 'activity', icon: 'bi-activity', labelKey: 'workspace.profile.tabs.activity' },
-    { id: 'stars', icon: 'bi-star', labelKey: 'workspace.profile.tabs.stars', countProp: 'starsCount' },
-];
+const tabs = computed(() => {
+    const base: Array<{ id: ProfileTab; icon: string; labelKey: string; count?: number }> = [
+        { id: 'overview', icon: 'bi-book', labelKey: 'common.nav.overview' },
+        { id: 'projects', icon: 'bi-grid', labelKey: 'common.nav.projects', count: props.projectsCount },
+        { id: 'repositories', icon: 'bi-git', labelKey: 'workspace.profile.tabs.repositories', count: props.repositoriesCount },
+        { id: 'activity', icon: 'bi-activity', labelKey: 'workspace.profile.tabs.activity' },
+    ];
+    if (props.showSaved || props.starsCount > 0) {
+        base.push({ id: 'stars', icon: 'bi-bookmark', labelKey: 'workspace.profile.tabs.stars', count: props.starsCount });
+    }
+    return base;
+});
 </script>
 
 <template>
@@ -46,10 +51,10 @@ const tabs: Array<{ id: ProfileTab; icon: string; labelKey: string; countProp?: 
             <i class="bi" :class="tab.icon" aria-hidden="true" />
             <span>{{ t(tab.labelKey) }}</span>
             <span
-                v-if="tab.countProp"
+                v-if="tab.count !== undefined"
                 class="rounded-full bg-[var(--gf-surface-secondary)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--gf-text-muted)]"
             >
-                {{ $props[tab.countProp] }}
+                {{ tab.count }}
             </span>
         </button>
     </nav>

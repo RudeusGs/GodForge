@@ -396,12 +396,20 @@ public sealed class RepositoryAnalysisPipelineHandler
             var branch = deterministicResult.Sync.Branch ?? "main";
             var now = _clock.UtcNow;
 
+            var globalInAppDisabled = (await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.ToListAsync(
+                Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AsNoTracking(db.UserSettings)
+                    .Where(s => activeIds.Contains(s.UserId) && !s.NotificationInApp)
+                    .Select(s => s.UserId), ct))
+                .ToHashSet();
+
             var optedOut = (await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.ToListAsync(
                 Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AsNoTracking(db.NotificationPreferences)
                     .Where(p => activeIds.Contains(p.UserId) && !p.InApp)
                     .Select(p => new { p.UserId, p.EventType }), ct))
                 .Select(x => (x.UserId, x.EventType))
                 .ToHashSet();
+
+            bool IsOptedOut(Guid uid, string evt) => globalInAppDisabled.Contains(uid) || optedOut.Contains((uid, evt));
 
             var notifiedUsers = new HashSet<Guid>();
 
@@ -418,7 +426,7 @@ public sealed class RepositoryAnalysisPipelineHandler
 
             foreach (var uid in completedRecipients)
             {
-                if (optedOut.Contains((uid, "analysis_completed"))) continue;
+                if (IsOptedOut(uid, "analysis_completed")) continue;
                 var dedupe = $"analysis_completed:{job.Id:N}:{uid:N}";
                 if (await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AnyAsync(
                     Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AsNoTracking(db.Notifications),
@@ -446,7 +454,7 @@ public sealed class RepositoryAnalysisPipelineHandler
                 var findingLink = GodForge.Application.Features.Delivery.Services.CanonicalNotificationCatalog.BuildCanonicalLink(findingTarget);
                 foreach (var m in activeMembers.Where(x => x.Role is ProjectRole.ProjectOwner or ProjectRole.Maintainer))
                 {
-                    if (optedOut.Contains((m.UserId, "critical_finding_detected"))) continue;
+                    if (IsOptedOut(m.UserId, "critical_finding_detected")) continue;
                     var dedupe = $"critical_finding:{job.Id:N}:{m.UserId:N}";
                     if (await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AnyAsync(
                         Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AsNoTracking(db.Notifications),

@@ -26,11 +26,9 @@ import ContributionHeatmap from '@/components/profile/ContributionHeatmap.vue';
 import ContributionActivityOverview from '@/components/profile/ContributionActivityOverview.vue';
 import ContributionStatistics from '@/components/profile/ContributionStatistics.vue';
 import ContributionTimeline from '@/components/profile/ContributionTimeline.vue';
-import ProfileFollowers from '@/components/profile/ProfileFollowers.vue';
-import ProfileFollowing from '@/components/profile/ProfileFollowing.vue';
 import ProfileStars from '@/components/profile/ProfileStars.vue';
 
-const VALID_TABS: ProfileTab[] = ['overview', 'projects', 'repositories', 'activity', 'stars', 'followers', 'following'];
+const VALID_TABS: ProfileTab[] = ['overview', 'projects', 'repositories', 'activity', 'stars'];
 
 const route = useRoute();
 const router = useRouter();
@@ -53,7 +51,6 @@ const loading = ref(true);
 const pageError = ref<UserFacingError | null>(null);
 const actionError = ref<UserFacingError | null>(null);
 const notice = ref('');
-const followBusy = ref(false);
 const starBusy = ref<Record<string, boolean>>({});
 
 // Owner editors
@@ -259,26 +256,6 @@ function handlePinsSaved(updated: UserProfile) {
     notice.value = t('workspace.profile.pinsSaved');
 }
 
-async function toggleFollow() {
-    if (!profile.value?.username || !authStore.isAuthenticated) return;
-    followBusy.value = true;
-    actionError.value = null;
-    try {
-        const res = profile.value.isFollowedByViewer
-            ? (await profileApi.unfollowUser(profile.value.username)).data
-            : (await profileApi.followUser(profile.value.username)).data;
-        profile.value = {
-            ...profile.value,
-            isFollowedByViewer: res.following,
-            followersCount: res.followersCount,
-        };
-    } catch (cause) {
-        actionError.value = resolveUserFacingError(cause);
-    } finally {
-        followBusy.value = false;
-    }
-}
-
 async function togglePinStar(pin: ProfilePinItem) {
     if (!authStore.isAuthenticated) return;
     const key = pin.kind === 'project' ? `p:${pin.project?.id}` : `r:${pin.repository?.id}`;
@@ -338,12 +315,8 @@ function openProject(card: ProfileProjectCard) {
                 <!-- Left Profile Sidebar -->
                 <ProfileSidebar
                     :profile="profile"
-                    :can-follow="authStore.isAuthenticated"
-                    :follow-busy="followBusy"
                     @updated="handleProfileUpdated"
                     @username-changed="handleUsernameChanged"
-                    @toggle-follow="toggleFollow"
-                    @open-tab="tab => selectTab(tab)"
                 />
 
                 <!-- Right Main Content -->
@@ -353,8 +326,7 @@ function openProject(card: ProfileProjectCard) {
                         :projects-count="profile.projectsCount"
                         :repositories-count="profile.repositoriesCount"
                         :stars-count="profile.starredProjectsCount"
-                        :followers-count="profile.followersCount"
-                        :following-count="profile.followingCount"
+                        :show-saved="profile.isOwner"
                         @select="selectTab"
                     />
 
@@ -428,12 +400,12 @@ function openProject(card: ProfileProjectCard) {
                                                 v-if="authStore.isAuthenticated"
                                                 type="button"
                                                 class="inline-flex items-center gap-1 rounded px-2 py-0.5 transition hover:bg-[var(--gf-surface-secondary)]"
-                                                :class="pin.project.isStarredByViewer ? 'text-amber-500' : 'text-[var(--gf-text-muted)]'"
+                                                :class="pin.project.isStarredByViewer ? 'text-[var(--gf-brand)]' : 'text-[var(--gf-text-muted)]'"
                                                 :disabled="starBusy[`p:${pin.project.id}`]"
+                                                :aria-label="t('workspace.profile.tabs.stars')"
                                                 @click="togglePinStar(pin)"
                                             >
-                                                <i class="bi" :class="pin.project.isStarredByViewer ? 'bi-star-fill' : 'bi-star'" aria-hidden="true" />
-                                                <span>{{ pin.project.starsCount }}</span>
+                                                <i class="bi" :class="pin.project.isStarredByViewer ? 'bi-bookmark-fill' : 'bi-bookmark'" aria-hidden="true" />
                                             </button>
                                         </div>
                                     </template>
@@ -457,12 +429,12 @@ function openProject(card: ProfileProjectCard) {
                                                 v-if="authStore.isAuthenticated"
                                                 type="button"
                                                 class="inline-flex items-center gap-1 rounded px-2 py-0.5 transition hover:bg-[var(--gf-surface-secondary)]"
-                                                :class="pin.repository.isStarredByViewer ? 'text-amber-500' : 'text-[var(--gf-text-muted)]'"
+                                                :class="pin.repository.isStarredByViewer ? 'text-[var(--gf-brand)]' : 'text-[var(--gf-text-muted)]'"
                                                 :disabled="starBusy[`r:${pin.repository.id}`]"
+                                                :aria-label="t('workspace.profile.tabs.stars')"
                                                 @click="togglePinStar(pin)"
                                             >
-                                                <i class="bi" :class="pin.repository.isStarredByViewer ? 'bi-star-fill' : 'bi-star'" aria-hidden="true" />
-                                                <span>{{ pin.repository.starsCount }}</span>
+                                                <i class="bi" :class="pin.repository.isStarredByViewer ? 'bi-bookmark-fill' : 'bi-bookmark'" aria-hidden="true" />
                                             </button>
                                         </div>
                                     </template>
@@ -556,27 +528,11 @@ function openProject(card: ProfileProjectCard) {
                         />
                     </div>
 
-                    <!-- STARS TAB -->
+                    <!-- SAVED BOOKMARKS TAB -->
                     <ProfileStars
                         v-else-if="activeTab === 'stars'"
                         :username="profile.username"
                         :can-star="authStore.isAuthenticated"
-                    />
-
-                    <!-- FOLLOWERS TAB -->
-                    <ProfileFollowers
-                        v-else-if="activeTab === 'followers'"
-                        :username="profile.username"
-                        :can-follow="authStore.isAuthenticated"
-                        :current-user-id="authStore.user?.id ?? null"
-                    />
-
-                    <!-- FOLLOWING TAB -->
-                    <ProfileFollowing
-                        v-else-if="activeTab === 'following'"
-                        :username="profile.username"
-                        :can-follow="authStore.isAuthenticated"
-                        :current-user-id="authStore.user?.id ?? null"
                     />
                 </main>
             </div>

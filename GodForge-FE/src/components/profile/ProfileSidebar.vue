@@ -30,15 +30,11 @@ const COMMON_TIMEZONES = [
 
 const props = defineProps<{
     profile: UserProfile;
-    canFollow: boolean;
-    followBusy?: boolean;
 }>();
 
 const emit = defineEmits<{
     updated: [profile: UserProfile];
     usernameChanged: [username: string];
-    toggleFollow: [];
-    openTab: [tab: 'followers' | 'following' | 'stars'];
 }>();
 
 const { t } = useI18n();
@@ -337,40 +333,14 @@ async function removeAvatar() {
                 {{ profile.bio }}
             </p>
 
-            <!-- Primary Action: Edit Profile or Follow -->
-            <div class="flex flex-wrap gap-2">
+            <!-- Primary Action: Edit Profile (owner only) -->
+            <div v-if="profile.isOwner" class="flex flex-wrap gap-2">
                 <button
-                    v-if="profile.isOwner"
                     type="button"
                     class="workspace-button w-full justify-center text-xs"
                     @click="editingProfile = !editingProfile"
                 >
                     {{ editingProfile ? t('common.actions.cancel') : t('workspace.profile.editProfileBtn') }}
-                </button>
-                <button
-                    v-else-if="canFollow && profile.username"
-                    type="button"
-                    class="w-full justify-center text-xs"
-                    :class="profile.isFollowedByViewer ? 'workspace-button' : 'gf-btn-primary'"
-                    :disabled="followBusy"
-                    @click="emit('toggleFollow')"
-                >
-                    {{ profile.isFollowedByViewer ? t('workspace.profile.unfollowBtn') : t('workspace.profile.followBtn') }}
-                </button>
-            </div>
-
-            <!-- Clickable Social Stats -->
-            <div class="flex flex-wrap items-center gap-2.5 border-t border-[var(--gf-border)] pt-3 text-xs text-[var(--gf-text-secondary)]">
-                <button type="button" class="hover:text-[var(--gf-brand)]" @click="emit('openTab', 'followers')">
-                    <strong class="text-[var(--gf-text)]">{{ profile.followersCount }}</strong> {{ t('workspace.profile.followers') }}
-                </button>
-                <span>·</span>
-                <button type="button" class="hover:text-[var(--gf-brand)]" @click="emit('openTab', 'following')">
-                    <strong class="text-[var(--gf-text)]">{{ profile.followingCount }}</strong> {{ t('workspace.profile.following') }}
-                </button>
-                <span>·</span>
-                <button type="button" class="hover:text-[var(--gf-brand)]" @click="emit('openTab', 'stars')">
-                    <strong class="text-[var(--gf-text)]">{{ profile.starredProjectsCount }}</strong> {{ t('workspace.profile.stars') }}
                 </button>
             </div>
 

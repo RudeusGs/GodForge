@@ -216,8 +216,19 @@ const visTone = (v: string) => v === 'owner' ? 'danger' : v === 'selected' ? 'wa
 <template>
     <ResourceState :loading="loading" :error="error" @retry="init">
         <template v-if="project && org">
-            <h1 v-if="!embedded" class="text-2xl font-bold tracking-tight text-[var(--gf-text)]">{{ project.name }} · {{ t('intelligence.vault.title') }}</h1>
-            <p v-if="!embedded" class="mt-1 text-sm text-[var(--gf-text-secondary)]">{{ t('intelligence.vault.subtitle') }}</p>
+            <div v-if="!embedded" class="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                    <h1 class="text-2xl font-bold tracking-tight text-[var(--gf-text)]">{{ project.name }} · {{ t('intelligence.vault.title') }}</h1>
+                    <p class="mt-1 text-sm text-[var(--gf-text-secondary)]">{{ t('intelligence.vault.subtitle') }}</p>
+                </div>
+                <router-link
+                    :to="{ name: 'projectAssets', params: { organizationId: org.id, projectId: project.id } }"
+                    class="workspace-button text-xs"
+                >
+                    <i class="bi bi-images" aria-hidden="true" />
+                    {{ t('common.nav.assetExplorer') }}
+                </router-link>
+            </div>
 
             <p v-if="notice" role="status" class="mb-4 rounded-lg border border-[var(--gf-brand)]/40 bg-[var(--gf-brand-soft)] px-4 py-2.5 text-sm text-[var(--gf-text)]">{{ notice }}</p>
 

@@ -553,6 +553,32 @@ onMounted(() => { void init(); });
                                 <div class="mt-1 font-mono text-base font-bold">{{ detail.analysis.newCycleCount }}</div>
                             </div>
                         </div>
+                        <div class="flex flex-wrap items-center gap-2 pt-1">
+                            <router-link
+                                v-if="detail.pullRequest.baseCommitSha && detail.pullRequest.headCommitSha"
+                                class="workspace-button text-xs"
+                                :to="{
+                                    name: 'projectRevisions',
+                                    params: { organizationId: orgId, projectId },
+                                    query: { base: detail.pullRequest.baseCommitSha, head: detail.pullRequest.headCommitSha },
+                                }"
+                            >
+                                <i class="bi bi-arrow-left-right" aria-hidden="true" />
+                                {{ t('workspace.revisions.compareHeading') }}
+                            </router-link>
+                            <router-link
+                                v-if="detail.pullRequest.headCommitSha"
+                                class="workspace-button text-xs"
+                                :to="{
+                                    name: 'projectFindings',
+                                    params: { organizationId: orgId, projectId },
+                                    query: { commit: detail.pullRequest.headCommitSha, branch: detail.pullRequest.sourceBranch },
+                                }"
+                            >
+                                <i class="bi bi-bug" aria-hidden="true" />
+                                {{ t('common.nav.findings') }}
+                            </router-link>
+                        </div>
                     </div>
 
                     <!-- DISCUSSIONS TAB -->

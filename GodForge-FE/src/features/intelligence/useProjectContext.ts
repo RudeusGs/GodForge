@@ -17,8 +17,17 @@ export function useProjectIntelligenceContext(withRevisions = true) {
     const revisions = ref<RevisionSummary[]>([]);
     const realtimeVersion = ref(0);
     const selectedCommit = computed({
-        get: () => project.value ? revisionQuery(route.query) || revisions.value[0]?.commitSha || '' : '',
-        set: (commit: string) => { void router.push({ path: route.path, query: { ...route.query, commit, commitSha: undefined } }); },
+        get: () => {
+            if (!project.value) return '';
+            return revisionQuery(route.query)
+                || context.getRememberedRevision(project.value.id)?.commit
+                || revisions.value[0]?.commitSha
+                || '';
+        },
+        set: (commit: string) => {
+            if (project.value) context.rememberRevision(project.value.id, commit);
+            void router.push({ path: route.path, query: { ...route.query, commit, commitSha: undefined } });
+        },
     });
     const loading = ref(true);
     const error = ref('');

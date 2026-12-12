@@ -346,7 +346,7 @@ export const workspaceEn = {
             navAria: 'Profile sections',
             repositories: 'Repositories',
             activity: 'Activity',
-            stars: 'Stars',
+            stars: 'Saved',
             followers: 'Followers',
             following: 'Following',
         },

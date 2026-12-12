@@ -290,7 +290,15 @@ public sealed partial class DeliveryPlatformService(
         var canonicalEventType = ResolvePreferenceLookupKey(eventType);
         var def = CanonicalNotificationCatalog.Resolve(canonicalEventType);
 
-        // Respect notification preferences (check both canonical and legacy event key).
+        // Respect account-level master in-app notification toggle first.
+        var userSettings = await db.UserSettings.AsNoTracking()
+            .Where(s => s.UserId == recipientUserId)
+            .Select(s => new { s.NotificationInApp })
+            .FirstOrDefaultAsync(ct);
+        if (userSettings is not null && !userSettings.NotificationInApp)
+            return false;
+
+        // Respect per-event notification preferences (check both canonical and legacy event key).
         var pref = await db.NotificationPreferences.AsNoTracking()
             .FirstOrDefaultAsync(
                 p => p.UserId == recipientUserId && (p.EventType == canonicalEventType || p.EventType == eventType),

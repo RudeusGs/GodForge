@@ -349,6 +349,17 @@ onMounted(() => { void init(); });
                                             >
                                                 {{ t('intelligence.health.openSource') }}
                                             </button>
+                                            <router-link
+                                                v-if="org && project"
+                                                :to="{
+                                                    name: 'projectFindings',
+                                                    params: { organizationId: org.id, projectId: project.id },
+                                                    query: { finding: f.stableFindingKey, commit: selectedCommit || undefined },
+                                                }"
+                                                class="workspace-button min-h-7 px-2 py-1 text-[11px]"
+                                            >
+                                                {{ t('common.nav.findings') }}
+                                            </router-link>
                                             <button v-if="!f.isSuppressed && canSuppressFindings" type="button" class="workspace-button min-h-7 px-2 py-1 text-[11px]" @click="suppressTarget = f">
                                                 {{ t('intelligence.health.suppressBtn') }}
                                             </button>

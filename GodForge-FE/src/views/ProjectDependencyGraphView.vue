@@ -1238,7 +1238,11 @@ function navigateToNodeInRepo(node: GraphNodeItem) {
 
 function navigateToSceneExplorer() {
     if (!org.value || !project.value) return;
-    void router.push({ name: 'projectScenes', params: { organizationId: org.value.id, projectId: project.value.id } });
+    void router.push({
+        name: 'projectScenes',
+        params: { organizationId: org.value.id, projectId: project.value.id },
+        query: selectedCommit.value ? { commit: selectedCommit.value } : undefined,
+    });
 }
 
 function navigateToAssetExplorer() {

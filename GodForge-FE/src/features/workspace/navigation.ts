@@ -43,6 +43,20 @@ export const destinations = [
 
     // ── Project ───────────────────────────────────────────────────────────────
     item('projectDetail', 'overview', 'speedometer2', 'project', 'project', 'dashboard'),
+    item('projectRepository', 'repository', 'git', 'project', 'project', 'editor', 'projectRole', true),
+
+    // Intelligence — architecture canvas, semantic code, scenes & assets
+    item('projectDependencyGraph', 'dependencyCanvas', 'diagram-3', 'project', 'explore', 'canvas', 'projectRole', true),
+    item('projectCodeIntelligence', 'codeIntelligence', 'braces-asterisk', 'project', 'explore', 'editor', 'projectRole', true),
+    item('projectScenes', 'sceneExplorer', 'boxes', 'project', 'explore', 'editor', 'projectRole', true),
+    item('projectAssets', 'assetExplorer', 'images', 'project', 'explore', 'management', 'projectRole', true),
+    item('projectAssetVault', 'assetVault', 'shield-lock', 'project', 'explore', 'management', 'projectRole'),
+
+    // Quality — deterministic health, findings, revision impact & optional AI Inspector
+    item('projectHealth', 'health', 'heart-pulse', 'project', 'quality', 'management', 'projectRole', true),
+    item('projectFindings', 'findings', 'bug', 'project', 'quality', 'management', 'projectRole', true),
+    item('projectRevisions', 'revisions', 'clock-history', 'project', 'quality', 'management', 'projectRole', true),
+    item('projectAiAdvisory', 'aiAdvisory', 'stars', 'project', 'quality', 'management', 'projectRole', true),
 
     // Delivery — plans, work items, code review & workload
     item('projectWorkItems', 'workItems', 'kanban', 'project', 'delivery', 'management', 'projectRole'),
@@ -50,27 +64,11 @@ export const destinations = [
     item('projectPlanning', 'planningRoadmap', 'calendar3-range', 'project', 'delivery', 'management', 'projectRole'),
     item('projectWorkload', 'workloadPolicy', 'sliders2', 'project', 'delivery', 'management', 'projectRole'),
 
-    // Explore — code & resources
-    item('projectRepository', 'repository', 'git', 'project', 'explore', 'editor', 'projectRole', true),
-    item('projectDependencyGraph', 'dependencyCanvas', 'diagram-3', 'project', 'explore', 'canvas', 'projectRole', true, true),
-    item('projectScenes', 'sceneExplorer', 'boxes', 'project', 'explore', 'editor', 'projectRole', true),
-    item('projectCodeIntelligence', 'codeIntelligence', 'braces-asterisk', 'project', 'explore', 'editor', 'projectRole', true),
-    item('projectAssets', 'assetExplorer', 'images', 'project', 'explore', 'management', 'projectRole', true),
-
-    // Quality — what is wrong & what changed
-    item('projectHealth', 'health', 'heart-pulse', 'project', 'quality', 'management', 'projectRole', true),
-    item('projectFindings', 'findings', 'bug', 'project', 'quality', 'management', 'projectRole', true),
-    item('projectRevisions', 'revisions', 'clock-history', 'project', 'quality', 'management', 'projectRole', true),
-
-    // Manage — access, operations & reporting
-    item('projectMembers', 'members', 'people', 'project', 'manage', 'management', 'projectRole'),
+    // Operations & Administration
     item('projectJobs', 'jobsActivity', 'cpu', 'project', 'manage', 'management', 'projectRole'),
     item('projectReports', 'reports', 'file-earmark-bar-graph', 'project', 'manage', 'management', 'projectRole'),
+    item('projectMembers', 'members', 'people', 'project', 'manage', 'management', 'projectRole'),
     item('projectSettings', 'settings', 'gear', 'project', 'manage', 'settings', 'projectManager'),
-
-    // Reachable but not given a permanent rail slot.
-    item('projectAssetVault', 'assetVault', 'shield-lock', 'project', 'explore', 'management', 'projectRole', false, true),
-    item('projectAiAdvisory', 'aiAdvisory', 'stars', 'project', 'quality', 'management', 'projectRole', true, true),
 
     // ── Account ───────────────────────────────────────────────────────────────
     item('accountProfile', 'profile', 'person-circle', 'account', 'account', 'management'),

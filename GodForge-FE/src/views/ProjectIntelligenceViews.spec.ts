@@ -52,6 +52,8 @@ async function mountView(component: object, path: string) {
             { path: '/organizations/:organizationId/projects/:projectId/repository', name: 'projectRepository', component: { template: '<div />' } },
             { path: '/organizations/:organizationId/projects/:projectId/members', name: 'projectMembers', component: { template: '<div />' } },
             { path: '/organizations/:organizationId/projects/:projectId/settings', name: 'projectSettings', component: { template: '<div />' } },
+            { path: '/organizations/:organizationId/projects/:projectId/findings', name: 'projectFindings', component: { template: '<div />' } },
+            { path: '/organizations/:organizationId/projects/:projectId/assets', name: 'projectAssets', component: { template: '<div />' } },
             { path: '/organizations/:organizationId/projects/:projectId/health', name: 'projectHealth', component },
             { path: '/organizations/:organizationId/projects/:projectId/ai-advisory', name: 'projectAiAdvisory', component },
             { path: '/organizations/:organizationId/projects/:projectId/vault', name: 'projectAssetVault', component },

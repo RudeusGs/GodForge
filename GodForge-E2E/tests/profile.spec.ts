@@ -153,12 +153,13 @@ test.describe('User Profile System E2E (Public Routing, GFM Tables, Tabs, i18n, 
     await expect(page.locator('.gf-markdown table')).toBeVisible();
     await expect(page.locator('.gf-markdown td', { hasText: 'PostgreSQL, SQL Server' })).toBeVisible();
 
-    // Only the commits axis has provider data.
+    // Only the commits axis has provider data; no misleading radar polygon or social follow CTA.
     await expect(page.locator('svg[role="img"] polygon')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /^(Follow|Theo dõi)$/i })).toHaveCount(0);
 
-    // Switch tab to Followers and verify URL query persists across refresh
-    await page.getByRole('button', { name: /Followers|Người theo dõi/i }).first().click();
-    await expect(page).toHaveURL(/\/u\/rudeus\?tab=followers/);
+    // Switch tab to Activity and verify URL query persists
+    await page.getByRole('button', { name: /Activity|Hoạt động/i }).first().click();
+    await expect(page).toHaveURL(/\/u\/rudeus\?tab=activity/);
 
     // Switch language toggle EN <-> VI cleanly
     const langBtn = page.getByRole('button', { name: /EN|VI/i }).first();

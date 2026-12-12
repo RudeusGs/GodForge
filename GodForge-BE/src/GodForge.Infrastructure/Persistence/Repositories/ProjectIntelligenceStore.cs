@@ -1371,6 +1371,23 @@ public sealed partial class ProjectIntelligenceStore(
                      d.ScenePath == "*",
                 cancellationToken);
 
+        var baseRuleSet = baseHealth?.RuleSetVersion;
+        var headRuleSet = headHealth?.RuleSetVersion;
+        var baseParser = baseHealth?.ParserVersion;
+        var headParser = headHealth?.ParserVersion;
+        var hasBothHealth = baseHealth is not null && headHealth is not null;
+        var ruleSetCompatible = hasBothHealth &&
+            string.Equals(baseRuleSet, headRuleSet, StringComparison.OrdinalIgnoreCase);
+        string? compatibilityWarning = null;
+        if (!hasBothHealth)
+        {
+            compatibilityWarning = "One or both revisions have not completed deterministic health evaluation; Health Score delta is unavailable.";
+        }
+        else if (!ruleSetCompatible)
+        {
+            compatibilityWarning = $"Incompatible health rule-set versions ({baseRuleSet ?? "unknown"} vs {headRuleSet ?? "unknown"}); Health Score and finding deltas may reflect rule changes rather than code fixes.";
+        }
+
         var diffRecord = existingDiff ?? SceneDiff.Create(baseSnap.RepositoryId, baseSnap.CommitHash, headSnap.CommitHash, "*", now);
         var dto = new RevisionComparisonDto(
             diffRecord.Id,
@@ -1378,7 +1395,7 @@ public sealed partial class ProjectIntelligenceStore(
             headSnap.CommitHash,
             baseHealth?.OverallScore,
             headHealth?.OverallScore,
-            (headHealth?.OverallScore ?? 0) - (baseHealth?.OverallScore ?? 0),
+            hasBothHealth ? headHealth!.OverallScore - baseHealth!.OverallScore : 0,
             sceneDiffs,
             addedFiles,
             removedFiles,
@@ -1386,7 +1403,13 @@ public sealed partial class ProjectIntelligenceStore(
             removedDeps,
             newFindings,
             resolvedFindings,
-            now);
+            now,
+            baseRuleSet,
+            headRuleSet,
+            baseParser,
+            headParser,
+            ruleSetCompatible,
+            compatibilityWarning);
 
         var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(dto);
         if (objectStorage is not null)
@@ -1443,7 +1466,58 @@ public sealed partial class ProjectIntelligenceStore(
         if (allowedProjectIds.Count == 0)
             return new PagedResult<SearchResultItemDto>([], page, pageSize, 0);
 
+        var projectMeta = await context.Projects.AsNoTracking()
+            .Where(p => allowedProjectIds.Contains(p.Id))
+            .Select(p => new { p.Id, p.OrganizationId, p.Name })
+            .ToDictionaryAsync(p => p.Id, cancellationToken);
+
         var term = query.Trim().ToLowerInvariant();
+        var normalizedType = string.IsNullOrWhiteSpace(entityType) ? null : entityType.Trim().ToLowerInvariant();
+
+        static string BuildRouteHint(Guid orgId, Guid projId, string type, string? path, string title)
+        {
+            var prefix = $"/organizations/{orgId}/projects/{projId}";
+            return type switch
+            {
+                "work_item" => $"{prefix}/work?item={Uri.EscapeDataString(path ?? title)}",
+                "finding" => string.IsNullOrWhiteSpace(path)
+                    ? $"{prefix}/findings"
+                    : $"{prefix}/findings?search={Uri.EscapeDataString(path)}",
+                "scene" => string.IsNullOrWhiteSpace(path)
+                    ? $"{prefix}/scenes"
+                    : $"{prefix}/scenes?path={Uri.EscapeDataString(path)}",
+                "script" => string.IsNullOrWhiteSpace(path)
+                    ? $"{prefix}/repository"
+                    : $"{prefix}/repository?path={Uri.EscapeDataString(path)}",
+                "asset" => string.IsNullOrWhiteSpace(path)
+                    ? $"{prefix}/assets"
+                    : $"{prefix}/assets?path={Uri.EscapeDataString(path)}",
+                _ => prefix
+            };
+        }
+
+        if (string.Equals(normalizedType, "work_item", StringComparison.Ordinal))
+        {
+            var wiQuery = context.WorkItems.AsNoTracking()
+                .Where(w => allowedProjectIds.Contains(w.ProjectId) &&
+                    (w.Key.ToLower().Contains(term) || w.Title.ToLower().Contains(term)));
+            var wiTotal = await wiQuery.CountAsync(cancellationToken);
+            var wiRows = await wiQuery.OrderByDescending(w => w.UpdatedAt)
+                .Skip((page - 1) * pageSize).Take(pageSize)
+                .Select(w => new { w.Id, w.ProjectId, w.Key, w.Title, w.Status, w.UpdatedAt })
+                .ToListAsync(cancellationToken);
+            var wiItems = wiRows.Select(w =>
+            {
+                var pm = projectMeta.GetValueOrDefault(w.ProjectId);
+                return new SearchResultItemDto(
+                    w.Id, w.ProjectId, "work_item", w.Id,
+                    $"{w.Key} · {w.Title}", w.Status.ToString(), w.Key, w.UpdatedAt,
+                    pm?.OrganizationId, pm?.Name,
+                    pm is null ? null : BuildRouteHint(pm.OrganizationId, w.ProjectId, "work_item", w.Key, w.Key));
+            }).ToList();
+            return new PagedResult<SearchResultItemDto>(wiItems, page, pageSize, wiTotal);
+        }
+
         var docQuery = context.SearchDocuments.AsNoTracking()
             .Where(d => allowedProjectIds.Contains(d.ProjectId) &&
                 (d.Title.ToLower().Contains(term) ||
@@ -1451,14 +1525,46 @@ public sealed partial class ProjectIntelligenceStore(
                  (d.Subtitle != null && d.Subtitle.ToLower().Contains(term)) ||
                  (d.Content != null && d.Content.ToLower().Contains(term))));
 
-        if (!string.IsNullOrWhiteSpace(entityType))
-            docQuery = docQuery.Where(d => d.EntityType == entityType.Trim().ToLowerInvariant());
+        if (normalizedType is not null)
+            docQuery = docQuery.Where(d => d.EntityType == normalizedType);
 
         var total = await docQuery.CountAsync(cancellationToken);
-        var items = await docQuery.OrderByDescending(d => d.UpdatedAt)
+        var rawDocs = await docQuery.OrderByDescending(d => d.UpdatedAt)
             .Skip((page - 1) * pageSize).Take(pageSize)
-            .Select(d => new SearchResultItemDto(d.Id, d.ProjectId, d.EntityType, d.EntityId, d.Title, d.Subtitle, d.Path, d.UpdatedAt))
+            .Select(d => new { d.Id, d.ProjectId, d.EntityType, d.EntityId, d.Title, d.Subtitle, d.Path, d.UpdatedAt })
             .ToListAsync(cancellationToken);
+
+        var items = rawDocs.Select(d =>
+        {
+            var pm = projectMeta.GetValueOrDefault(d.ProjectId);
+            return new SearchResultItemDto(
+                d.Id, d.ProjectId, d.EntityType, d.EntityId, d.Title, d.Subtitle, d.Path, d.UpdatedAt,
+                pm?.OrganizationId, pm?.Name,
+                pm is null ? null : BuildRouteHint(pm.OrganizationId, d.ProjectId, d.EntityType, d.Path, d.Title));
+        }).ToList();
+
+        // Include matching Work Items on page 1 when no specific entityType filter is active.
+        if (normalizedType is null && page == 1 && items.Count < pageSize)
+        {
+            var remaining = Math.Min(5, pageSize - items.Count);
+            var wiMatches = await context.WorkItems.AsNoTracking()
+                .Where(w => allowedProjectIds.Contains(w.ProjectId) &&
+                    (w.Key.ToLower().Contains(term) || w.Title.ToLower().Contains(term)))
+                .OrderByDescending(w => w.UpdatedAt)
+                .Take(remaining)
+                .Select(w => new { w.Id, w.ProjectId, w.Key, w.Title, w.Status, w.UpdatedAt })
+                .ToListAsync(cancellationToken);
+            total += wiMatches.Count;
+            foreach (var w in wiMatches)
+            {
+                var pm = projectMeta.GetValueOrDefault(w.ProjectId);
+                items.Add(new SearchResultItemDto(
+                    w.Id, w.ProjectId, "work_item", w.Id,
+                    $"{w.Key} · {w.Title}", w.Status.ToString(), w.Key, w.UpdatedAt,
+                    pm?.OrganizationId, pm?.Name,
+                    pm is null ? null : BuildRouteHint(pm.OrganizationId, w.ProjectId, "work_item", w.Key, w.Key)));
+            }
+        }
 
         return new PagedResult<SearchResultItemDto>(items, page, pageSize, total);
     }

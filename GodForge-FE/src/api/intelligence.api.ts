@@ -6,10 +6,14 @@ export interface RevisionSummary {
     commitSha: string;
     shortSha: string;
     branch: string;
+    branchName?: string | null;
     status: string;
     validationStatus?: string | null;
     godotVersion?: string | null;
     overallHealthScore?: number | null;
+    healthScore?: number | null;
+    parserVersion?: string | null;
+    ruleSetVersion?: string | null;
     sceneCount: number;
     scriptCount: number;
     assetCount: number;
@@ -18,7 +22,7 @@ export interface RevisionSummary {
 }
 
 export interface ValidationDiagnostic {
-    id: string;
+    id?: string;
     filePath: string;
     severity: string;
     code: string;
@@ -35,7 +39,8 @@ export interface RevisionValidation {
     godotVersion?: string | null;
     mainScene?: string | null;
     parserVersion: string;
-    totalFileCount: number;
+    fileCount?: number;
+    totalFileCount?: number;
     totalBytes: number;
     diagnostics: ValidationDiagnostic[];
 }
@@ -266,21 +271,36 @@ export interface RevisionComparison {
     removedDependencies: string[];
     newFindings: HealthFindingItem[];
     resolvedFindings: HealthFindingItem[];
+    baseRuleSetVersion?: string | null;
+    headRuleSetVersion?: string | null;
+    baseParserVersion?: string | null;
+    headParserVersion?: string | null;
+    ruleSetCompatible?: boolean;
+    compatibilityWarning?: string | null;
 }
 
 export interface GlobalSearchResult {
     entityType: string;
     projectId: string;
-    organizationId: string;
-    projectName: string;
+    organizationId?: string | null;
+    projectName?: string | null;
     title: string;
     subtitle?: string | null;
-    routeHint: string;
+    path?: string | null;
+    routeHint?: string | null;
 }
 
 export const intelligenceApi = {
-    listRevisions(projectId: string, params?: { page?: number; pageSize?: number }) {
-        return baseApi.get<ApiResponse<RevisionSummary[]>>(`/projects/${projectId}/revisions`, { params });
+    async listRevisions(projectId: string, params?: { page?: number; pageSize?: number }) {
+        const res = await baseApi.get<ApiResponse<RevisionSummary[]>>(`/projects/${projectId}/revisions`, { params });
+        if (Array.isArray(res.data)) {
+            res.data = res.data.map(r => ({
+                ...r,
+                branch: r.branch || r.branchName || '',
+                overallHealthScore: r.overallHealthScore ?? r.healthScore ?? null,
+            }));
+        }
+        return res;
     },
     getValidation(projectId: string, commitSha: string) {
         return baseApi.get<ApiResponse<RevisionValidation>>(`/projects/${projectId}/revisions/${encodeURIComponent(commitSha)}/validation`);

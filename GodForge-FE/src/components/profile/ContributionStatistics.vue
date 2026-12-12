@@ -57,8 +57,9 @@ function weekdayName(dayOfWeek: number): string {
                     <div v-for="w in statistics.weekdayDistribution" :key="w.dayOfWeek" class="flex flex-col items-center gap-1">
                         <div class="flex h-12 w-full items-end justify-center rounded bg-[var(--gf-canvas)] p-0.5">
                             <div
+                                v-if="w.count > 0"
                                 class="w-full rounded-sm bg-emerald-500/75 transition-all"
-                                :style="{ height: `${w.count > 0 ? Math.max(12, Math.round((w.count / maxWeekday) * 100)) : 4}%` }"
+                                :style="{ height: `${Math.max(4, Math.round((w.count / maxWeekday) * 100))}%` }"
                                 :title="`${weekdayName(w.dayOfWeek)}: ${w.count}`"
                             />
                         </div>
@@ -78,8 +79,9 @@ function weekdayName(dayOfWeek: number): string {
                     >
                         <div class="flex h-10 w-full items-end rounded bg-[var(--gf-canvas)] p-0.5">
                             <div
+                                v-if="m.count > 0"
                                 class="w-full rounded-sm bg-[var(--gf-brand)]/75"
-                                :style="{ height: `${Math.max(12, Math.round((m.count / maxMonthly) * 100))}%` }"
+                                :style="{ height: `${Math.max(4, Math.round((m.count / maxMonthly) * 100))}%` }"
                                 :title="`${m.month}: ${m.count}`"
                             />
                         </div>

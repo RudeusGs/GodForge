@@ -1,6 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router';
 import { destinations } from '@/features/workspace/navigation';
-import { revisionQuery } from '@/features/workspace/context';
+import { revisionQuery, branchQuery } from '@/features/workspace/context';
 import { captureInvitationToken } from '../features/workspace/workspaceState';
 import { useAuthStore } from '../stores/auth.store';
 
@@ -99,10 +99,14 @@ for (const item of destinations) {
 router.beforeEach((to, from) => {
     if (!to.meta.revision) return;
     const explicit = revisionQuery(to.query);
-    const inherited = from.meta.revision && to.name !== from.name && to.params.projectId === from.params.projectId && to.params.organizationId === from.params.organizationId
-        ? revisionQuery(from.query) : '';
-    if (to.query.commitSha || (!explicit && inherited)) {
-        const query: typeof to.query = { ...to.query, commit: explicit || inherited };
+    const sameProject = from.meta.revision && to.name !== from.name && to.params.projectId === from.params.projectId && to.params.organizationId === from.params.organizationId;
+    const inherited = sameProject ? revisionQuery(from.query) : '';
+    const explicitBranch = branchQuery(to.query);
+    const inheritedBranch = sameProject ? branchQuery(from.query) : '';
+    if (to.query.commitSha || (!explicit && inherited) || (!explicitBranch && inheritedBranch)) {
+        const query: typeof to.query = { ...to.query };
+        if (explicit || inherited) query.commit = explicit || inherited;
+        if (explicitBranch || inheritedBranch) query.branch = explicitBranch || inheritedBranch;
         delete query.commitSha;
         return { path: to.path, query, hash: to.hash, replace: true };
     }

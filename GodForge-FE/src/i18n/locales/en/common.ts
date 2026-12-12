@@ -6,6 +6,7 @@ export const commonEn = {
         preparing: 'Preparing your workspace',
     },
     actions: {
+        all: 'All',
         save: 'Save',
         saving: 'Saving…',
         cancel: 'Cancel',
@@ -65,7 +66,7 @@ export const commonEn = {
     "createReport": "Create report"
 },
     nav: {
-        project: 'Project', explore: 'Explore', delivery: 'Delivery', quality: 'Quality', manage: 'Manage', myProjects: 'My projects', myWork: 'My Work', notifications: 'Notifications',
+        project: 'Project', explore: 'Intelligence', delivery: 'Delivery', quality: 'Quality', manage: 'Operations & Admin', myProjects: 'My projects', myWork: 'My Work', notifications: 'Notifications',
         workItems: 'Work Items',
         pullRequests: 'Pull Requests',
         planningRoadmap: 'Plan & Roadmap',
@@ -95,7 +96,7 @@ export const commonEn = {
         assetsShort: 'Assets',
         health: 'Health',
         findings: 'Findings',
-        aiAdvisory: 'AI Advisory',
+        aiAdvisory: 'AI Inspector',
         assetVault: 'Asset Vault',
         vaultShort: 'Vault',
         jobsActivity: 'Jobs & Activity',
@@ -269,6 +270,7 @@ export const commonEn = {
         model: 'Model',
         font: 'Font',
         finding: 'Finding',
+        work_item: 'Work item',
         project: 'Project',
         binary: 'Binary',
         missing: 'Missing',

@@ -346,7 +346,7 @@ export const workspaceVi = {
             navAria: 'Các mục trong hồ sơ',
             repositories: 'Kho mã nguồn',
             activity: 'Hoạt động',
-            stars: 'Đã gắn sao',
+            stars: 'Đã lưu',
             followers: 'Người theo dõi',
             following: 'Đang theo dõi',
         },

@@ -321,8 +321,8 @@ onMounted(() => { void init(); });
                             </div>
 
                             <div class="mt-4 flex flex-wrap gap-2 border-t border-[var(--gf-border)] pt-3">
-                                <router-link :to="{ name: 'projectDependencyGraph', params: { organizationId: org.id, projectId: project.id } }" class="workspace-button text-xs">{{ t('common.nav.dependencyCanvas') }}</router-link>
-                                <router-link :to="{ name: 'projectHealth', params: { organizationId: org.id, projectId: project.id } }" class="workspace-button text-xs">{{ t('common.nav.health') }}</router-link>
+                                <router-link :to="{ name: 'projectDependencyGraph', params: { organizationId: org.id, projectId: project.id }, query: selectedCommit ? { commit: selectedCommit } : undefined }" class="workspace-button text-xs">{{ t('common.nav.dependencyCanvas') }}</router-link>
+                                <router-link :to="{ name: 'projectHealth', params: { organizationId: org.id, projectId: project.id }, query: selectedCommit ? { commit: selectedCommit } : undefined }" class="workspace-button text-xs">{{ t('common.nav.health') }}</router-link>
                             </div>
                         </template>
                         <p v-else class="mt-3 text-xs text-[var(--gf-text-muted)]">{{ t('intelligence.scenes.selectScenePrompt') }}</p>

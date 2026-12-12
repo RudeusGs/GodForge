@@ -416,6 +416,26 @@ onMounted(() => { void init(); });
                                 <i class="bi bi-diagram-3" aria-hidden="true" />
                                 {{ t('intelligence.assets.openInGraph') }}
                             </button>
+                            <router-link
+                                v-if="selectedAsset.vaultAssetId && org && project"
+                                :to="{ name: 'projectAssetVault', params: { organizationId: org.id, projectId: project.id } }"
+                                class="workspace-button flex-1 justify-center text-xs"
+                            >
+                                <i class="bi bi-shield-lock" aria-hidden="true" />
+                                {{ t('common.nav.assetVault') }} ({{ selectedAsset.vaultVisibility || 'protected' }})
+                            </router-link>
+                            <router-link
+                                v-if="(selectedAsset.findingCount ?? 0) > 0 && org && project"
+                                :to="{
+                                    name: 'projectFindings',
+                                    params: { organizationId: org.id, projectId: project.id },
+                                    query: { search: selectedAsset.filePath, commit: selectedCommit || undefined },
+                                }"
+                                class="workspace-button flex-1 justify-center text-xs"
+                            >
+                                <i class="bi bi-bug" aria-hidden="true" />
+                                {{ selectedAsset.findingCount }} {{ t('common.nav.findings') }}
+                            </router-link>
                         </div>
 
                         <!-- Metadata Summary -->

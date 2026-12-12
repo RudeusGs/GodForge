@@ -154,7 +154,13 @@ public sealed class DeliveryReminderHostedService(
             return;
         }
 
-        // Batch-load notification preferences for all active members (zero N+1).
+        // Batch-load account master switches and per-event notification preferences (zero N+1).
+        var globalInAppDisabled = (await db.UserSettings.AsNoTracking()
+            .Where(s => activeMemberIds.Contains(s.UserId) && !s.NotificationInApp)
+            .Select(s => s.UserId)
+            .ToListAsync(ct))
+            .ToHashSet();
+
         var prefRows = await db.NotificationPreferences.AsNoTracking()
             .Where(p => activeMemberIds.Contains(p.UserId))
             .Select(p => new { p.UserId, p.EventType, p.InApp })
@@ -165,7 +171,7 @@ public sealed class DeliveryReminderHostedService(
             .ToHashSet();
 
         bool AllowsInApp(Guid userId, string eventType)
-            => !optedOut.Contains((userId, eventType));
+            => !globalInAppDisabled.Contains(userId) && !optedOut.Contains((userId, eventType));
 
         // Build candidate reminders first, then batch-query existing dedupe keys once!
         var candidates = new List<(Guid UserId, string EventType, string Title, string Message, string Link, string DedupeKey, string Category, string Severity, string PayloadJson)>();

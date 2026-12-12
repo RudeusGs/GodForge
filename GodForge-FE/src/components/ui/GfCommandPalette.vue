@@ -8,6 +8,7 @@ import { formatEntityTypeLabel } from '@/i18n/labels';
 import { applyTheme } from '@/features/theme';
 
 import type { Destination } from '@/features/workspace/navigation';
+import { revisionQuery, branchQuery } from '@/features/workspace/context';
 const props = defineProps<{ links: Destination[] }>();
 const router = useRouter();
 const route = useRoute();
@@ -15,12 +16,22 @@ const { t } = useI18n();
 
 const open = ref(false);
 const query = ref('');
+const entityFilter = ref<string>('');
 const results = ref<GlobalSearchResult[]>([]);
 const loading = ref(false);
 const activeIndex = ref(0);
 const inputRef = ref<HTMLInputElement>();
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let requestGen = 0;
+
+const entityFilters = [
+    { value: '', labelKey: 'common.actions.all' },
+    { value: 'work_item', labelKey: 'common.nav.workItems' },
+    { value: 'finding', labelKey: 'common.nav.findings' },
+    { value: 'script', labelKey: 'ui.scripts' },
+    { value: 'scene', labelKey: 'ui.scenes' },
+    { value: 'asset', labelKey: 'ui.assets' },
+];
 
 interface PaletteCommand {
     id: string;
@@ -60,7 +71,14 @@ const studioCommands = computed<PaletteCommand[]>(() => {
             const params: Record<string, string> = {};
             if (typeof route.params.organizationId === 'string') params.organizationId = route.params.organizationId;
             if (typeof route.params.projectId === 'string') params.projectId = route.params.projectId;
-            void router.push({ name: item.name, params });
+            const navQuery: Record<string, string> = {};
+            if (item.revision) {
+                const c = revisionQuery(route.query);
+                const b = branchQuery(route.query);
+                if (c) navQuery.commit = c;
+                if (b) navQuery.branch = b;
+            }
+            void router.push({ name: item.name, params, query: Object.keys(navQuery).length ? navQuery : undefined });
         },
     })));
     if (!q) return list;
@@ -79,6 +97,8 @@ function closePalette() {
     results.value = [];
 }
 
+const totalEntries = computed(() => studioCommands.value.length + results.value.length);
+
 function onKeydown(e: KeyboardEvent) {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -86,11 +106,31 @@ function onKeydown(e: KeyboardEvent) {
         else openPalette();
     } else if (e.key === 'Escape' && open.value) {
         closePalette();
+    } else if (open.value && totalEntries.value > 0) {
+        if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            activeIndex.value = (activeIndex.value + 1) % totalEntries.value;
+        } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            activeIndex.value = (activeIndex.value - 1 + totalEntries.value) % totalEntries.value;
+        } else if (e.key === 'Enter') {
+            const idx = activeIndex.value;
+            if (idx < studioCommands.value.length) {
+                e.preventDefault();
+                runCommand(studioCommands.value[idx]!);
+            } else {
+                const resIdx = idx - studioCommands.value.length;
+                if (results.value[resIdx]) {
+                    e.preventDefault();
+                    navigateResult(results.value[resIdx]!);
+                }
+            }
+        }
     }
 }
 
 watch(() => route.path, closePalette);
-watch(query, (val) => {
+watch([query, entityFilter], ([val, filterType]) => {
     const gen = ++requestGen;
     if (debounceTimer) clearTimeout(debounceTimer);
     const trimmed = val.trim();
@@ -104,7 +144,7 @@ watch(query, (val) => {
         loading.value = true;
         try {
             const projectId = typeof route.params.projectId === 'string' ? route.params.projectId : undefined;
-            const res = await intelligenceApi.searchGlobal(trimmed, projectId);
+            const res = await intelligenceApi.searchGlobal(trimmed, projectId, filterType || undefined);
             if (gen === requestGen) results.value = res.data ?? [];
         } catch {
             if (gen === requestGen) results.value = [];
@@ -122,12 +162,16 @@ function navigateResult(item: GlobalSearchResult) {
     }
     const orgId = item.organizationId || (typeof route.params.organizationId === 'string' ? route.params.organizationId : '');
     if (orgId) {
-        if (item.entityType === 'finding') {
+        if (item.entityType === 'work_item') {
+            void router.push({ path: `/organizations/${orgId}/projects/${item.projectId}/work`, query: item.path ? { item: item.path } : undefined });
+        } else if (item.entityType === 'finding') {
             void router.push(`/organizations/${orgId}/projects/${item.projectId}/findings`);
-        } else if (item.entityType === 'scene' || item.entityType === 'script') {
-            void router.push(`/organizations/${orgId}/projects/${item.projectId}/scenes`);
+        } else if (item.entityType === 'scene') {
+            void router.push({ path: `/organizations/${orgId}/projects/${item.projectId}/scenes`, query: item.path ? { path: item.path } : undefined });
+        } else if (item.entityType === 'script') {
+            void router.push({ path: `/organizations/${orgId}/projects/${item.projectId}/repository`, query: item.path ? { path: item.path } : undefined });
         } else if (item.entityType === 'asset') {
-            void router.push(`/organizations/${orgId}/projects/${item.projectId}/assets`);
+            void router.push({ path: `/organizations/${orgId}/projects/${item.projectId}/assets`, query: item.path ? { path: item.path } : undefined });
         } else {
             void router.push(`/organizations/${orgId}/projects/${item.projectId}`);
         }
@@ -148,7 +192,8 @@ onUnmounted(() => {
 });
 
 const iconFor = (type: string) =>
-    type === 'scene' ? 'bi-boxes'
+    type === 'work_item' ? 'bi-kanban'
+    : type === 'scene' ? 'bi-boxes'
     : type === 'script' ? 'bi-file-earmark-code'
     : type === 'asset' ? 'bi-image'
     : type === 'finding' ? 'bi-exclamation-triangle'
@@ -182,14 +227,29 @@ const iconFor = (type: string) =>
                     <button type="button" class="rounded border border-[var(--gf-border)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--gf-text-muted)]" @click="closePalette">ESC</button>
                 </div>
 
+                <div class="flex flex-wrap items-center gap-1 border-b border-[var(--gf-border)] px-3 py-1.5">
+                    <button
+                        v-for="f in entityFilters"
+                        :key="f.value || 'all'"
+                        type="button"
+                        class="rounded-md px-2 py-0.5 text-[11px] font-medium transition"
+                        :class="entityFilter === f.value ? 'bg-[var(--gf-brand-soft)] text-[var(--gf-brand)]' : 'text-[var(--gf-text-muted)] hover:bg-[var(--gf-surface-secondary)] hover:text-[var(--gf-text)]'"
+                        @click="entityFilter = f.value"
+                    >
+                        {{ t(f.labelKey) }}
+                    </button>
+                </div>
+
                 <div class="max-h-96 overflow-y-auto p-2">
                     <div v-if="studioCommands.length" class="mb-2">
                         <p class="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--gf-text-muted)]">{{ t('common.searchPalette.groupCommands') }}</p>
                         <ul>
-                            <li v-for="cmd in studioCommands" :key="cmd.id">
+                            <li v-for="(cmd, idx) in studioCommands" :key="cmd.id">
                                 <button
                                     type="button"
                                     class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--gf-text)] transition hover:bg-[var(--gf-surface-secondary)]"
+                                    :class="activeIndex === idx ? 'bg-[var(--gf-brand-soft)]/70' : ''"
+                                    @mouseenter="activeIndex = idx"
                                     @click="runCommand(cmd)"
                                 >
                                     <i class="bi text-sm text-[var(--gf-brand)]" :class="cmd.icon" aria-hidden="true" />
@@ -208,12 +268,17 @@ const iconFor = (type: string) =>
                                 <button
                                     type="button"
                                     class="flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left transition hover:bg-[var(--gf-surface-secondary)]"
+                                    :class="activeIndex === studioCommands.length + idx ? 'bg-[var(--gf-brand-soft)]/70' : ''"
+                                    @mouseenter="activeIndex = studioCommands.length + idx"
                                     @click="navigateResult(item)"
                                 >
                                     <i class="bi mt-0.5 text-sm text-[var(--gf-brand)]" :class="iconFor(item.entityType)" aria-hidden="true" />
                                     <div class="min-w-0 flex-1">
                                         <p class="truncate text-xs font-medium text-[var(--gf-text)]">{{ item.title }}</p>
-                                        <p v-if="item.subtitle" class="truncate font-mono text-[11px] text-[var(--gf-text-muted)]">{{ item.subtitle }}</p>
+                                        <p class="truncate font-mono text-[11px] text-[var(--gf-text-muted)]">
+                                            <span v-if="item.projectName">{{ item.projectName }}<span v-if="item.subtitle"> · </span></span>
+                                            <span v-if="item.subtitle">{{ item.subtitle }}</span>
+                                        </p>
                                     </div>
                                     <span class="gf-badge gf-badge--neutral shrink-0">{{ formatEntityTypeLabel(item.entityType) }}</span>
                                 </button>

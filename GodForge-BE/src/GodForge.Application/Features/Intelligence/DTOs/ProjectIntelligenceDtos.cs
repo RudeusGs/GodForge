@@ -216,7 +216,13 @@ public sealed record RevisionComparisonDto(
     IReadOnlyList<string> RemovedDependencies,
     IReadOnlyList<HealthFindingItemDto> NewFindings,
     IReadOnlyList<HealthFindingItemDto> ResolvedFindings,
-    DateTimeOffset GeneratedAt);
+    DateTimeOffset GeneratedAt,
+    string? BaseRuleSetVersion = null,
+    string? HeadRuleSetVersion = null,
+    string? BaseParserVersion = null,
+    string? HeadParserVersion = null,
+    bool RuleSetCompatible = true,
+    string? CompatibilityWarning = null);
 
 public sealed record SearchResultItemDto(
     Guid Id,
@@ -226,4 +232,7 @@ public sealed record SearchResultItemDto(
     string Title,
     string? Subtitle,
     string? Path,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    Guid? OrganizationId = null,
+    string? ProjectName = null,
+    string? RouteHint = null);
