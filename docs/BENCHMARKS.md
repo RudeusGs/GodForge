@@ -104,6 +104,18 @@ Measured sequentially (`1` excluded warmup + `20` measured runs/endpoint):
 Verified in `ExplorationAndAiExportPostgresTests`:
 - JSON: `598 ms` | XML: `513 ms` | Markdown: `180 ms` | Streaming ZIP Context Pack (SHA-256 manifest + JSONL): `250 ms` (`77 KB`).
 
+## 5. Collaborative Delivery & CPM Scalability Benchmark (1,000 & 5,000 Work Items on PostgreSQL 16)
+
+Measured on live PostgreSQL 16 via `IntelligentDeliveryIntegrationTests.PerformanceBenchmark_WorkItemsQueriesAndCpmScaleCleanly` (layered sparse blocking DAG with ~0.8x edges, paginated DB-side queries, O(V + E) Critical Path Method, and JSONB/indexed projections):
+
+| Corpus Size | `ListWorkItems` (Cold Host First Hit) | `MyWork` (Paged 50, Exact Counts) | `TeamWorkload` (Windowed Capacity) | `DependencyGraph + CPM` (`O(V + E)`) | Managed Heap Delta | Status |
+|---|---:|---:|---:|---:|---:|---|
+| **1,000 Work Items** (`800` blocking edges) | `2,078 ms` *(includes first-hit `WebApplicationFactory` boot)* | **`46 ms`** | **`64 ms`** | **`45 ms`** | `15.84 MB` | **PASS** |
+| **5,000 Work Items** (`4,000` blocking edges) | `2,079 ms` *(includes first-hit `WebApplicationFactory` boot)* | **`34 ms`** | **`114 ms`** | **`146 ms`** | `55.40 MB` | **PASS** |
+
+- `MyWork` stays sub-50ms at 5,000 work items (`2,500` assigned) because filtering, counting, and pagination execute strictly in PostgreSQL rather than materializing full tables in memory.
+- Full 5,000-node topological sort + forward/backward pass + DTO projection completes in **`146 ms`** over HTTP.
+
 ## Measurement Caveats
 
 Live API benchmarks reflect single-client sequential baseline load on local Docker Desktop. High-concurrency production load testing (`500+` concurrent users on dedicated cloud hardware) has not been executed and remains a pre-production prerequisite.

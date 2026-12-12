@@ -42,6 +42,14 @@ public sealed class WorkItemsController(IDeliveryPlatformService delivery, ICurr
         });
     }
 
+    [HttpGet("dependency-graph")]
+    public async Task<IActionResult> GetDependencyGraph(Guid projectId, CancellationToken ct)
+        => HandleResult(await delivery.GetWorkItemDependencyGraphAsync(projectId, ActorId, ct));
+
+    [HttpPost("bulk-assign")]
+    public async Task<IActionResult> BulkAssign(Guid projectId, [FromBody] BulkAssignWorkItemsRequestDto request, CancellationToken ct)
+        => HandleResult(await delivery.BulkAssignWorkItemsAsync(projectId, ActorId, request, CorrelationId, ct));
+
     [HttpGet("saved-filters")]
     public async Task<IActionResult> ListSavedFilters(Guid projectId, CancellationToken ct)
         => HandleResult(await delivery.ListSavedFiltersAsync(projectId, ActorId, ct));
@@ -101,6 +109,15 @@ public sealed class WorkItemsController(IDeliveryPlatformService delivery, ICurr
     public async Task<IActionResult> RemoveGitLink(Guid projectId, string key, Guid linkId, [FromQuery] string? reason = null, [FromQuery] int? expectedVersion = null, CancellationToken ct = default)
         => HandleResult(await delivery.RemoveWorkItemGitLinkAsync(projectId, ActorId, key, linkId, reason, expectedVersion, ct));
 
+    [HttpGet("{key}/recommendations")]
+    public async Task<IActionResult> GetRecommendations(
+        Guid projectId,
+        string key,
+        [FromQuery] string? windowMode = null,
+        [FromQuery] Guid? targetId = null,
+        CancellationToken ct = default)
+        => HandleResult(await delivery.GetWorkItemRecommendationsAsync(projectId, ActorId, key, windowMode, targetId, ct));
+
     [HttpGet("{key}/development")]
     public async Task<IActionResult> GetDevelopmentPanel(Guid projectId, string key, CancellationToken ct)
         => HandleResult(await delivery.GetWorkItemDevelopmentPanelAsync(projectId, ActorId, key, ct));
@@ -122,10 +139,25 @@ public sealed class WorkItemsController(IDeliveryPlatformService delivery, ICurr
         => HandleResult(await delivery.ReopenWorkItemAsync(projectId, ActorId, key, request, CorrelationId, ct));
 
     [HttpGet("/api/v1/my-work")]
-    public async Task<IActionResult> GetGlobalMyWork(CancellationToken ct)
-        => HandleResult(await delivery.GetMyWorkAsync(ActorId, null, ct));
+    public async Task<IActionResult> GetGlobalMyWork(
+        [FromQuery] string? status = null,
+        [FromQuery] string? priority = null,
+        [FromQuery] string? deadlineBucket = null,
+        [FromQuery] string? search = null,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 50,
+        CancellationToken ct = default)
+        => HandleResult(await delivery.GetMyWorkAsync(ActorId, null, status, priority, deadlineBucket, search, page, pageSize, ct));
 
     [HttpGet("/api/v1/projects/{projectId:guid}/my-work")]
-    public async Task<IActionResult> GetProjectMyWork(Guid projectId, CancellationToken ct)
-        => HandleResult(await delivery.GetMyWorkAsync(ActorId, projectId, ct));
+    public async Task<IActionResult> GetProjectMyWork(
+        Guid projectId,
+        [FromQuery] string? status = null,
+        [FromQuery] string? priority = null,
+        [FromQuery] string? deadlineBucket = null,
+        [FromQuery] string? search = null,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 50,
+        CancellationToken ct = default)
+        => HandleResult(await delivery.GetMyWorkAsync(ActorId, projectId, status, priority, deadlineBucket, search, page, pageSize, ct));
 }

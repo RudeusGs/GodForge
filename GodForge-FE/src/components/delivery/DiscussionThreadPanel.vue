@@ -26,6 +26,8 @@ const props = withDefaults(defineProps<{
     canModerate?: boolean;
     currentUserId?: string | null;
     compact?: boolean;
+    organizationId?: string | null;
+    highlightThreadId?: string | null;
 }>(), {
     branchName: null,
     commitSha: null,
@@ -38,6 +40,8 @@ const props = withDefaults(defineProps<{
     canModerate: false,
     currentUserId: null,
     compact: false,
+    organizationId: null,
+    highlightThreadId: null,
 });
 
 const emit = defineEmits<{
@@ -81,8 +85,10 @@ async function loadThreads() {
         });
         threads.value = res.data ?? [];
         emit('updated', threads.value);
-        // Auto-expand first open thread when compact or few threads.
-        if (threads.value.length > 0 && threads.value.length <= 3) {
+        // Auto-expand highlighted deep-link thread or first few threads.
+        if (props.highlightThreadId && threads.value.some(th => th.id === props.highlightThreadId)) {
+            void loadDetail(props.highlightThreadId);
+        } else if (threads.value.length > 0 && threads.value.length <= 3) {
             for (const th of threads.value) {
                 if (!expandedDetails.value[th.id]) {
                     void loadDetail(th.id);
@@ -203,7 +209,11 @@ async function toggleResolve(thread: ReviewThread) {
 
 async function copyPermalink(thread: ReviewThread) {
     try {
-        await navigator.clipboard?.writeText(window.location.origin + thread.permalink);
+        let permalink = thread.permalink;
+        if (props.organizationId && permalink.startsWith('/projects/')) {
+            permalink = `/organizations/${props.organizationId}${permalink}`;
+        }
+        await navigator.clipboard?.writeText(window.location.origin + permalink);
         copiedThreadId.value = thread.id;
         setTimeout(() => {
             if (copiedThreadId.value === thread.id) copiedThreadId.value = null;
@@ -294,7 +304,8 @@ watch(
             <article
                 v-for="th in threads"
                 :key="th.id"
-                class="rounded-lg border border-[var(--gf-border)] bg-[var(--gf-surface)] p-3"
+                class="rounded-lg border bg-[var(--gf-surface)] p-3"
+                :class="highlightThreadId === th.id ? 'border-[var(--gf-brand)] ring-1 ring-[var(--gf-brand)]/40' : 'border-[var(--gf-border)]'"
             >
                 <div class="flex flex-wrap items-start justify-between gap-2">
                     <div class="min-w-0 flex-1">

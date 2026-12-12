@@ -60,6 +60,11 @@ public interface IDeliveryPlatformService
     Task<Result<WorkItemDetailDto>> AcceptWorkItemAsync(Guid projectId, Guid actorId, string key, WorkItemAcceptanceRequestDto request, string correlationId, CancellationToken ct = default);
     Task<Result<WorkItemDetailDto>> RejectWorkItemAsync(Guid projectId, Guid actorId, string key, WorkItemAcceptanceRequestDto request, string correlationId, CancellationToken ct = default);
     Task<Result<WorkItemDetailDto>> ReopenWorkItemAsync(Guid projectId, Guid actorId, string key, WorkItemAcceptanceRequestDto request, string correlationId, CancellationToken ct = default);
+    Task<Result<AssignmentRecommendationEngine.WorkItemRecommendationsDto>> GetWorkItemRecommendationsAsync(Guid projectId, Guid actorId, string key, string? windowMode = null, Guid? targetId = null, CancellationToken ct = default);
+    Task<Result<BulkAssignWorkItemsResultDto>> BulkAssignWorkItemsAsync(Guid projectId, Guid actorId, BulkAssignWorkItemsRequestDto request, string correlationId, CancellationToken ct = default);
+    Task<Result<CriticalPathCalculator.TaskDependencyGraphDto>> GetWorkItemDependencyGraphAsync(Guid projectId, Guid actorId, CancellationToken ct = default);
+    Task<Result<CriticalPathCalculator.ScheduleImpactPreviewDto>> PreviewScheduleImpactAsync(Guid projectId, Guid actorId, ScheduleImpactPreviewRequestDto request, CancellationToken ct = default);
+    Task<Result<IReadOnlyList<ProjectRiskAnalyzer.ProjectRiskItemDto>>> GetProjectRisksAsync(Guid projectId, Guid actorId, CancellationToken ct = default);
     Task<Result<IReadOnlyList<WorkItemSavedFilterDto>>> ListSavedFiltersAsync(Guid projectId, Guid actorId, CancellationToken ct = default);
     Task<Result<WorkItemSavedFilterDto>> CreateSavedFilterAsync(Guid projectId, Guid actorId, CreateSavedFilterRequestDto request, CancellationToken ct = default);
     Task<Result> DeleteSavedFilterAsync(Guid projectId, Guid actorId, Guid filterId, CancellationToken ct = default);
@@ -86,9 +91,32 @@ public interface IDeliveryPlatformService
     Task<Result<IReadOnlyList<ProgressSnapshotPointDto>>> GetProgressHistoryAsync(Guid projectId, Guid actorId, int days, CancellationToken ct = default);
     Task<Result<ProgressSnapshotPointDto>> CaptureProgressSnapshotAsync(Guid projectId, Guid actorId, CancellationToken ct = default);
 
-    Task<Result<TeamWorkloadDto>> GetTeamWorkloadAsync(Guid projectId, Guid actorId, CancellationToken ct = default);
+    Task<Result<TeamWorkloadDto>> GetTeamWorkloadAsync(Guid projectId, Guid actorId, CancellationToken ct = default)
+        => GetTeamWorkloadAsync(projectId, actorId, null, null, null, null, ct);
+    Task<Result<TeamWorkloadDto>> GetTeamWorkloadAsync(
+        Guid projectId,
+        Guid actorId,
+        string? windowMode,
+        Guid? windowTargetId,
+        DateOnly? windowStartDate,
+        DateOnly? windowEndDate,
+        CancellationToken ct = default);
     Task<Result<MemberWorkloadDto>> SetMemberCapacityAsync(Guid projectId, Guid actorId, Guid targetUserId, SetMemberCapacityRequestDto request, CancellationToken ct = default);
-    Task<Result<MyWorkSummaryDto>> GetMyWorkAsync(Guid actorId, Guid? projectId = null, CancellationToken ct = default);
+    Task<Result<MyWorkSummaryDto>> GetMyWorkAsync(
+        Guid actorId,
+        Guid? projectId = null,
+        CancellationToken ct = default)
+        => GetMyWorkAsync(actorId, projectId, null, null, null, null, 1, 50, ct);
+    Task<Result<MyWorkSummaryDto>> GetMyWorkAsync(
+        Guid actorId,
+        Guid? projectId,
+        string? status,
+        string? priority,
+        string? deadlineBucket,
+        string? search,
+        int page,
+        int pageSize,
+        CancellationToken ct = default);
 
     Task<Result<ProjectDeliveryPolicyDto>> GetDeliveryPolicyAsync(Guid projectId, Guid actorId, CancellationToken ct = default);
     Task<Result<ProjectDeliveryPolicyDto>> UpdateDeliveryPolicyAsync(Guid projectId, Guid actorId, UpdateProjectDeliveryPolicyRequestDto request, string correlationId, CancellationToken ct = default);

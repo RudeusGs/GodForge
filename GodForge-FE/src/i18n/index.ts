@@ -8,11 +8,13 @@ import { publicEn } from './locales/en/public';
 import { workspaceEn } from './locales/en/workspace';
 import { intelligenceEn } from './locales/en/intelligence';
 import { deliveryEn } from './locales/en/delivery';
+import { notificationsEn, actionRequiredEn, myWorkReasonEn } from './locales/en/notifications';
 import { commonVi } from './locales/vi/common';
 import { publicVi } from './locales/vi/public';
 import { workspaceVi } from './locales/vi/workspace';
 import { intelligenceVi } from './locales/vi/intelligence';
 import { deliveryVi } from './locales/vi/delivery';
+import { notificationsVi, actionRequiredVi, myWorkReasonVi } from './locales/vi/notifications';
 
 export type AppLocale = 'vi-VN' | 'en-US';
 
@@ -25,6 +27,9 @@ export const messages = {
         workspace: workspaceEn,
         intelligence: intelligenceEn,
         delivery: deliveryEn,
+        notifications: notificationsEn,
+        actionRequired: actionRequiredEn,
+        myWork: myWorkReasonEn,
     },
     'vi-VN': {
         common: commonVi, ui: uiVi, feedback: feedbackVi,
@@ -32,6 +37,9 @@ export const messages = {
         workspace: workspaceVi,
         intelligence: intelligenceVi,
         delivery: deliveryVi,
+        notifications: notificationsVi,
+        actionRequired: actionRequiredVi,
+        myWork: myWorkReasonVi,
     },
 } as const;
 

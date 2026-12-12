@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { useWorkspaceContext } from '@/features/workspace/context';
 import { computed, ref, watch } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { collaborationApi, type ProjectDashboardData } from '@/api/collaboration.api';
+import type { ProjectRiskItem } from '@/api/delivery.api';
+import { resolveTargetRoute } from '@/features/workspace/deepLinks';
 import { jobsOpsApi } from '@/api/jobs.api';
 import { useJobMonitor } from '@/features/intelligence/useJobMonitor';
 import { useRealtimeSubscription } from '@/features/realtime/workspaceRealtime';
@@ -17,7 +19,18 @@ import GfStatCard from '@/components/ui/GfStatCard.vue';
 import GfBadge from '@/components/ui/GfBadge.vue';
 
 const route = useRoute();
-const { t } = useI18n();
+const router = useRouter();
+const { t, te } = useI18n();
+
+function openRisk(risk: ProjectRiskItem) {
+    if (!data.value) return;
+    const loc = resolveTargetRoute(risk.target, data.value.org.id, data.value.project.id);
+    if (loc) void router.push(loc);
+}
+
+function riskText(key: string, params: Record<string, string>) {
+    return te(key) ? t(key, params) : key;
+}
 const dashboard = ref<ProjectDashboardData | null>(null);
 const triggering = ref(false);
 const actionNotice = ref('');
@@ -296,6 +309,53 @@ async function triggerAnalysis() {
                                 </router-link>
                             </div>
                         </div>
+                    </div>
+
+                    <!-- Execution Progress Breakdown (strictly distinct from Official Progress & Technical Health) -->
+                    <div v-if="dashboard.deliverySummary.executionBreakdown" class="rounded-lg border border-[var(--gf-border)] bg-[var(--gf-canvas)] p-3 text-xs">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <span class="font-semibold text-[var(--gf-text)]">{{ t('delivery.ownerDashboard.executionBreakdownTitle') }}</span>
+                            <span v-if="dashboard.deliverySummary.activeSprintName" class="font-mono text-[11px] text-[var(--gf-text-muted)]">
+                                {{ dashboard.deliverySummary.activeSprintName }}
+                                <template v-if="dashboard.deliverySummary.activeSprintProgressPercent != null">({{ dashboard.deliverySummary.activeSprintProgressPercent }}%)</template>
+                            </span>
+                        </div>
+                        <div class="mt-2 grid gap-2 sm:grid-cols-3 lg:grid-cols-6 font-mono text-[11px]">
+                            <div><span class="text-[var(--gf-text-muted)]">{{ t('delivery.work.status.in_progress') }}:</span> {{ dashboard.deliverySummary.executionBreakdown.inProgressCount }} ({{ dashboard.deliverySummary.executionBreakdown.inProgressEffort }})</div>
+                            <div><span class="text-[var(--gf-text-muted)]">{{ t('delivery.work.status.in_review') }}:</span> {{ dashboard.deliverySummary.executionBreakdown.pendingReviewCount }} ({{ dashboard.deliverySummary.executionBreakdown.pendingReviewEffort }})</div>
+                            <div><span class="text-[var(--gf-text-muted)]">{{ t('delivery.work.status.awaiting_acceptance') }}:</span> {{ dashboard.deliverySummary.executionBreakdown.pendingAcceptanceCount }} ({{ dashboard.deliverySummary.executionBreakdown.pendingAcceptanceEffort }})</div>
+                            <div><span class="text-[var(--gf-text-muted)]">{{ t('delivery.work.status.done') }}:</span> {{ dashboard.deliverySummary.executionBreakdown.acceptedCount }} ({{ dashboard.deliverySummary.executionBreakdown.acceptedEffort }})</div>
+                            <div><span class="text-[var(--gf-text-muted)]">{{ t('delivery.planning.remaining') }}:</span> {{ dashboard.deliverySummary.remainingEffort ?? 0 }}</div>
+                            <div><span class="text-[var(--gf-text-muted)]">{{ t('delivery.planning.scopeGrowth') }}:</span> +{{ dashboard.deliverySummary.addedScopeEffort ?? 0 }} / -{{ dashboard.deliverySummary.removedScopeEffort ?? 0 }}</div>
+                        </div>
+                    </div>
+
+                    <!-- Prioritized Project Risks (Clickable to Exact Resource) -->
+                    <div v-if="(dashboard.deliverySummary.risks?.length ?? 0) > 0" class="space-y-2 pt-1">
+                        <h3 class="text-xs font-semibold uppercase tracking-wide text-[var(--gf-text-muted)]">
+                            {{ t('delivery.ownerDashboard.risksTitle') }} ({{ dashboard.deliverySummary.risks?.length }})
+                        </h3>
+                        <ul class="divide-y divide-[var(--gf-border)] rounded-lg border border-[var(--gf-border)] bg-[var(--gf-canvas)] text-xs">
+                            <li
+                                v-for="risk in (dashboard.deliverySummary.risks ?? []).slice(0, 8)"
+                                :key="risk.riskId"
+                                class="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                            >
+                                <div class="min-w-0 flex-1 space-y-0.5">
+                                    <div class="flex flex-wrap items-center gap-1.5">
+                                        <GfBadge :tone="risk.severity === 'critical' ? 'danger' : risk.severity === 'warning' ? 'warning' : 'neutral'">#{{ risk.priorityRank }}</GfBadge>
+                                        <span class="font-semibold text-[var(--gf-text)]">{{ riskText(risk.whatKey, risk.params) }}</span>
+                                        <span v-if="risk.ownerDisplayName" class="text-[11px] text-[var(--gf-text-muted)]">· {{ risk.ownerDisplayName }}</span>
+                                    </div>
+                                    <p class="text-[11px] text-[var(--gf-text-secondary)]">
+                                        {{ riskText(risk.whyKey, risk.params) }} — {{ riskText(risk.impactKey, risk.params) }}
+                                    </p>
+                                </div>
+                                <button type="button" class="workspace-button !px-2.5 !py-1 text-[11px]" @click="openRisk(risk)">
+                                    {{ riskText(risk.actionKey, risk.params) }}
+                                </button>
+                            </li>
+                        </ul>
                     </div>
                 </section>
 

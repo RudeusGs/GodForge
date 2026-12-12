@@ -25,6 +25,8 @@ import { formatLocaleDate } from '@/i18n';
 import ResourceState from '@/components/workspace/ResourceState.vue';
 import GfBadge from '@/components/ui/GfBadge.vue';
 import DiscussionThreadPanel from '@/components/delivery/DiscussionThreadPanel.vue';
+import TaskDependencyGraphPanel from '@/components/delivery/TaskDependencyGraphPanel.vue';
+import AssignmentRecommendationPanel from '@/components/delivery/AssignmentRecommendationPanel.vue';
 
 const route = useRoute();
 const { t } = useI18n();
@@ -45,7 +47,11 @@ const perms = useProjectPermissions({
     mutable: () => projectActive.value,
 });
 
-const viewMode = ref<'board' | 'table' | 'mywork'>('board');
+const viewMode = ref<'board' | 'table' | 'graph' | 'mywork'>('board');
+const tableGroupBy = ref<'none' | 'assignee' | 'milestone' | 'priority'>('none');
+const selectedBulkKeys = ref<string[]>([]);
+const bulkAssigneeId = ref('');
+const highlightThreadId = computed(() => (typeof route.query.thread === 'string' ? route.query.thread : null));
 const items = ref<WorkItemSummary[]>([]);
 const myWork = ref<MyWorkSummary | null>(null);
 const members = ref<ProjectMember[]>([]);
@@ -76,6 +82,8 @@ const createForm = ref({
     milestoneId: '',
     sprintId: '',
     estimatedEffort: '' as string | number,
+    estimatedDurationDays: '' as string | number,
+    requiredSkillsText: '',
     startDate: '',
     dueDate: '',
     acceptanceCriteriaText: '',
@@ -165,6 +173,9 @@ async function init() {
 
         if (typeof route.query.item === 'string' && route.query.item) {
             await openDetail(route.query.item);
+            if (typeof route.query.tab === 'string' && ['overview', 'development', 'discussions', 'acceptance'].includes(route.query.tab)) {
+                detailTab.value = route.query.tab as typeof detailTab.value;
+            }
         }
     } catch (cause) {
         error.value = workspaceError(cause);
@@ -172,6 +183,104 @@ async function init() {
         loading.value = false;
     }
 }
+
+// Same-route query watcher so clicking a notification for another work item updates detail panel immediately.
+watch(
+    () => [route.query.item, route.query.tab, route.query.blocked, route.query.needsReassignment],
+    ([nextItem, nextTab, nextBlocked, nextReassign]) => {
+        if (nextBlocked === 'true') blockedOnly.value = true;
+        if (nextReassign === 'true') needsReassignOnly.value = true;
+        if (typeof nextTab === 'string' && ['overview', 'development', 'discussions', 'acceptance'].includes(nextTab)) {
+            detailTab.value = nextTab as typeof detailTab.value;
+        }
+        if (typeof nextItem === 'string' && nextItem && nextItem !== selectedKey.value) {
+            void openDetail(nextItem);
+        }
+    },
+);
+
+async function assignRecommended(userId: string) {
+    if (!detail.value || busy.value) return;
+    busy.value = true;
+    actionError.value = '';
+    actionSuccess.value = '';
+    try {
+        const res = await deliveryApi.updateWorkItem(projectId.value, detail.value.workItem.key, {
+            expectedVersion: detail.value.workItem.version,
+            primaryAssigneeUserId: userId,
+            updateAssignee: true,
+        });
+        detail.value = res.data;
+        actionSuccess.value = t('delivery.recommend.assignedSuccess');
+        await loadWorkItems();
+    } catch (cause) {
+        actionError.value = workspaceError(cause);
+    } finally {
+        busy.value = false;
+    }
+}
+
+async function selectRecommendedReviewer(userId: string) {
+    if (!detail.value || busy.value) return;
+    busy.value = true;
+    actionError.value = '';
+    try {
+        const res = await deliveryApi.updateWorkItem(projectId.value, detail.value.workItem.key, {
+            expectedVersion: detail.value.workItem.version,
+            reviewerUserId: userId,
+            updateReviewer: true,
+        });
+        detail.value = res.data;
+        actionSuccess.value = t('delivery.recommend.reviewerSelected');
+        await loadWorkItems();
+    } catch (cause) {
+        actionError.value = workspaceError(cause);
+    } finally {
+        busy.value = false;
+    }
+}
+
+async function runBulkAssign() {
+    if (busy.value || selectedBulkKeys.value.length === 0) return;
+    busy.value = true;
+    actionError.value = '';
+    actionSuccess.value = '';
+    try {
+        const payloadItems = selectedBulkKeys.value
+            .map(k => items.value.find(i => i.key === k))
+            .filter((i): i is WorkItemSummary => Boolean(i))
+            .map(i => ({ key: i.key, expectedVersion: i.version }));
+        const res = await deliveryApi.bulkAssignWorkItems(projectId.value, {
+            items: payloadItems,
+            primaryAssigneeUserId: bulkAssigneeId.value || null,
+        });
+        selectedBulkKeys.value = [];
+        actionSuccess.value = t('delivery.work.bulkAssignResult', { succeeded: res.data.succeededCount, failed: res.data.failedCount });
+        await loadWorkItems();
+    } catch (cause) {
+        actionError.value = workspaceError(cause);
+    } finally {
+        busy.value = false;
+    }
+}
+
+const groupedTableItems = computed(() => {
+    if (tableGroupBy.value === 'none') {
+        return [{ label: '', rows: items.value }];
+    }
+    const groups = new Map<string, WorkItemSummary[]>();
+    for (const wi of items.value) {
+        const key = tableGroupBy.value === 'assignee'
+            ? (wi.primaryAssigneeDisplayName || t('delivery.work.unassigned'))
+            : tableGroupBy.value === 'milestone'
+                ? (wi.milestoneTitle || t('delivery.work.noMilestone'))
+                : wi.priority;
+        const arr = groups.get(key) ?? [];
+        arr.push(wi);
+        groups.set(key, arr);
+    }
+    return Array.from(groups.entries()).map(([label, rows]) => ({ label, rows }));
+});
 
 async function loadWorkItems() {
     if (!projectId.value) return;
@@ -239,6 +348,8 @@ async function submitCreate() {
         const canScope = perms.canManagePlanScope.value || perms.canManagePlans.value;
         const canGov = perms.canManageGovernance.value;
         const eff = canEff && createForm.value.estimatedEffort !== '' ? Number(createForm.value.estimatedEffort) : null;
+        const dur = canEff && createForm.value.estimatedDurationDays !== '' ? Number(createForm.value.estimatedDurationDays) : null;
+        const skills = createForm.value.requiredSkillsText.split(',').map(s => s.trim()).filter(Boolean);
         const res = await deliveryApi.createWorkItem(projectId.value, {
             title: createForm.value.title.trim(),
             description: createForm.value.description.trim(),
@@ -249,6 +360,8 @@ async function submitCreate() {
             milestoneId: canScope ? (createForm.value.milestoneId || null) : null,
             sprintId: canScope ? (createForm.value.sprintId || null) : null,
             estimatedEffort: eff && eff > 0 ? eff : null,
+            estimatedDurationDays: dur !== null && dur >= 0 ? dur : null,
+            requiredSkills: skills.length > 0 ? skills : undefined,
             startDate: canScope ? (createForm.value.startDate || null) : null,
             dueDate: canScope ? (createForm.value.dueDate || null) : null,
             acceptanceCriteria: canGov ? criteria : undefined,
@@ -256,7 +369,7 @@ async function submitCreate() {
         showCreate.value = false;
         createForm.value = {
             title: '', description: '', type: 'task', priority: 'medium', workflowMode: 'code_review',
-            primaryAssigneeUserId: '', milestoneId: '', sprintId: '', estimatedEffort: '', startDate: '', dueDate: '', acceptanceCriteriaText: '',
+            primaryAssigneeUserId: '', milestoneId: '', sprintId: '', estimatedEffort: '', estimatedDurationDays: '', requiredSkillsText: '', startDate: '', dueDate: '', acceptanceCriteriaText: '',
         };
         actionSuccess.value = t('delivery.work.createdSuccess', { key: res.data.workItem.key });
         await loadWorkItems();
@@ -524,6 +637,9 @@ onMounted(() => { void init(); });
                         <button type="button" class="rounded px-2.5 py-1" :class="viewMode === 'table' ? 'bg-[var(--gf-surface)] font-semibold text-[var(--gf-brand)]' : 'text-[var(--gf-text-secondary)]'" @click="viewMode = 'table'">
                             {{ t('delivery.work.tableTab') }}
                         </button>
+                        <button type="button" class="rounded px-2.5 py-1" :class="viewMode === 'graph' ? 'bg-[var(--gf-surface)] font-semibold text-[var(--gf-brand)]' : 'text-[var(--gf-text-secondary)]'" @click="viewMode = 'graph'">
+                            {{ t('delivery.cpm.tabLabel') }}
+                        </button>
                         <button type="button" class="rounded px-2.5 py-1" :class="viewMode === 'mywork' ? 'bg-[var(--gf-surface)] font-semibold text-[var(--gf-brand)]' : 'text-[var(--gf-text-secondary)]'" @click="viewMode = 'mywork'">
                             {{ t('delivery.work.myWorkTab') }}
                         </button>
@@ -575,6 +691,14 @@ onMounted(() => { void init(); });
                     <label v-if="perms.canManageEstimates.value || perms.canManagePlans.value" class="text-xs text-[var(--gf-text-secondary)]">
                         {{ t('delivery.work.fieldEffort') }}
                         <input v-model="createForm.estimatedEffort" type="number" min="0" step="0.5" class="workspace-input mt-1 text-xs" />
+                    </label>
+                    <label v-if="perms.canManageEstimates.value || perms.canManagePlans.value" class="text-xs text-[var(--gf-text-secondary)]">
+                        {{ t('delivery.work.fieldDurationDays') }}
+                        <input v-model="createForm.estimatedDurationDays" type="number" min="0" step="0.5" class="workspace-input mt-1 text-xs" placeholder="e.g. 3" />
+                    </label>
+                    <label class="text-xs text-[var(--gf-text-secondary)]">
+                        {{ t('delivery.work.fieldRequiredSkills') }}
+                        <input v-model="createForm.requiredSkillsText" type="text" class="workspace-input mt-1 text-xs" placeholder="gdscript, shaders, ui" />
                     </label>
                     <label v-if="perms.canAssignWorkItems.value" class="text-xs text-[var(--gf-text-secondary)]">
                         {{ t('delivery.work.fieldAssignee') }}
@@ -694,9 +818,14 @@ onMounted(() => { void init(); });
                                 <span>{{ wi.primaryAssigneeDisplayName || t('delivery.work.unassigned') }}</span>
                                 <span v-if="wi.estimatedEffort != null" class="font-mono">{{ wi.estimatedEffort }} {{ wi.estimationUnit }}</span>
                             </div>
-                            <div v-if="wi.milestoneTitle || wi.dueDate" class="mt-1 flex items-center justify-between text-[10px] text-[var(--gf-text-muted)]">
+                            <div v-if="wi.milestoneTitle || wi.dueDate || wi.checklistTotal > 0 || (wi.subtaskCount ?? 0) > 0 || wi.linkedPrStatus" class="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[10px] text-[var(--gf-text-muted)]">
                                 <span class="truncate">{{ wi.milestoneTitle }}</span>
-                                <span v-if="wi.dueDate" class="font-mono">{{ wi.dueDate }}</span>
+                                <div class="flex items-center gap-1.5 font-mono">
+                                    <span v-if="wi.checklistTotal > 0">✓{{ wi.checklistCompleted }}/{{ wi.checklistTotal }}</span>
+                                    <span v-if="(wi.subtaskCount ?? 0) > 0">↳{{ wi.subtaskCompletedCount ?? 0 }}/{{ wi.subtaskCount }}</span>
+                                    <GfBadge v-if="wi.linkedPrStatus" :tone="wi.linkedPrStatus === 'merged' ? 'success' : 'brand'">PR {{ wi.linkedPrStatus }}</GfBadge>
+                                    <span v-if="wi.dueDate" :class="wi.deadlineBucket === 'overdue' ? 'font-bold text-[var(--gf-danger)]' : ''">{{ wi.dueDate }}</span>
+                                </div>
                             </div>
                             <!-- Accessible keyboard alternative to drag-and-drop -->
                             <div v-if="perms.canTransitionWorkItems.value" class="mt-2 flex items-center gap-1 border-t border-[var(--gf-border)]/60 pt-1.5" @click.stop>
@@ -715,11 +844,33 @@ onMounted(() => { void init(); });
                 </section>
             </div>
 
-            <!-- TABLE VIEW -->
-            <section v-else-if="viewMode === 'table'" class="workspace-panel overflow-x-auto">
+            <!-- TABLE VIEW (with Group-By & Authorized Bulk Assign) -->
+            <section v-else-if="viewMode === 'table'" class="workspace-panel space-y-3 overflow-x-auto">
+                <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div class="flex items-center gap-2">
+                        <span class="text-[var(--gf-text-muted)]">{{ t('delivery.work.groupBy') }}:</span>
+                        <select v-model="tableGroupBy" class="workspace-input !mt-0 w-36 text-xs">
+                            <option value="none">{{ t('delivery.work.groupNone') }}</option>
+                            <option value="assignee">{{ t('delivery.work.fieldAssignee') }}</option>
+                            <option value="milestone">{{ t('delivery.work.fieldMilestone') }}</option>
+                            <option value="priority">{{ t('delivery.work.fieldPriority') }}</option>
+                        </select>
+                    </div>
+                    <div v-if="perms.canAssignWorkItems.value && selectedBulkKeys.length > 0" class="flex flex-wrap items-center gap-2">
+                        <span class="font-mono text-[11px] text-[var(--gf-brand)]">{{ selectedBulkKeys.length }} {{ t('delivery.work.selected') }}</span>
+                        <select v-model="bulkAssigneeId" class="workspace-input !mt-0 w-40 text-xs">
+                            <option value="">{{ t('delivery.work.unassigned') }}</option>
+                            <option v-for="m in members" :key="m.userId" :value="m.userId">{{ m.displayName }}</option>
+                        </select>
+                        <button type="button" class="gf-btn-primary !py-1 text-xs" :disabled="busy" @click="runBulkAssign">
+                            {{ t('delivery.work.bulkAssignBtn') }}
+                        </button>
+                    </div>
+                </div>
                 <table class="w-full text-left text-xs">
                     <thead class="border-b border-[var(--gf-border)] text-[11px] uppercase text-[var(--gf-text-muted)]">
                         <tr>
+                            <th v-if="perms.canAssignWorkItems.value" class="w-8 pb-2 pr-2" />
                             <th class="pb-2 pr-3">Key</th>
                             <th class="pb-2 pr-3">{{ t('delivery.work.fieldTitle') }}</th>
                             <th class="pb-2 pr-3">{{ t('delivery.work.fieldType') }}</th>
@@ -731,8 +882,16 @@ onMounted(() => { void init(); });
                             <th class="pb-2">{{ t('delivery.work.fieldDueDate') }}</th>
                         </tr>
                     </thead>
-                    <tbody class="divide-y divide-[var(--gf-border)]">
-                        <tr v-for="wi in items" :key="wi.id" class="cursor-pointer hover:bg-[var(--gf-canvas)]" @click="openDetail(wi.key)">
+                    <tbody v-for="grp in groupedTableItems" :key="grp.label || 'all'" class="divide-y divide-[var(--gf-border)]">
+                        <tr v-if="grp.label" class="bg-[var(--gf-canvas)]">
+                            <td :colspan="perms.canAssignWorkItems.value ? 10 : 9" class="px-2 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--gf-text-secondary)]">
+                                {{ grp.label }} ({{ grp.rows.length }})
+                            </td>
+                        </tr>
+                        <tr v-for="wi in grp.rows" :key="wi.id" class="cursor-pointer hover:bg-[var(--gf-canvas)]" @click="openDetail(wi.key)">
+                            <td v-if="perms.canAssignWorkItems.value" class="py-2.5 pr-2" @click.stop>
+                                <input v-model="selectedBulkKeys" type="checkbox" :value="wi.key" />
+                            </td>
                             <td class="py-2.5 pr-3 font-mono font-semibold text-[var(--gf-brand)]">{{ wi.key }}</td>
                             <td class="py-2.5 pr-3 font-medium text-[var(--gf-text)]">
                                 {{ wi.title }}
@@ -748,6 +907,11 @@ onMounted(() => { void init(); });
                         </tr>
                     </tbody>
                 </table>
+            </section>
+
+            <!-- DEPENDENCY GRAPH & CPM TAB -->
+            <section v-else-if="viewMode === 'graph'" class="workspace-panel">
+                <TaskDependencyGraphPanel :project-id="projectId" @select-item="openDetail" />
             </section>
 
             <!-- PROJECT MY WORK VIEW -->
@@ -899,6 +1063,18 @@ onMounted(() => { void init(); });
                             </ul>
                         </div>
                     </div>
+
+                    <div class="lg:col-span-3">
+                        <AssignmentRecommendationPanel
+                            :project-id="projectId"
+                            :work-item-key="detail.workItem.key"
+                            :can-assign="perms.canAssignWorkItems.value"
+                            :can-select-reviewer="perms.canSelectReviewer.value"
+                            :busy="busy"
+                            @assign="assignRecommended"
+                            @select-reviewer="selectRecommendedReviewer"
+                        />
+                    </div>
                 </div>
 
                 <!-- DEVELOPMENT PANEL TAB -->
@@ -946,7 +1122,7 @@ onMounted(() => { void init(); });
                                         <router-link v-if="gl.pullRequestId" class="text-[var(--gf-brand)] hover:underline" :to="{ name: 'projectPullRequests', params: { organizationId: orgId, projectId }, query: { pr: gl.pullRequestId } }">
                                             {{ t('common.actions.open') }}
                                         </router-link>
-                                        <router-link v-else-if="gl.branchName || gl.commitSha" class="text-[var(--gf-brand)] hover:underline" :to="{ name: 'projectRepository', params: { organizationId: orgId, projectId }, query: gl.commitSha ? { ref: gl.commitSha } : { branch: gl.branchName } }">
+                                        <router-link v-else-if="gl.branchName || gl.commitSha" class="text-[var(--gf-brand)] hover:underline" :to="{ name: 'projectRepository', params: { organizationId: orgId, projectId }, query: gl.commitSha ? { commit: gl.commitSha } : { branch: gl.branchName } }">
                                             {{ t('common.actions.open') }}
                                         </router-link>
                                     </div>
@@ -1026,7 +1202,7 @@ onMounted(() => { void init(); });
                             <li v-for="acc in detail.acceptances" :key="acc.id" class="rounded bg-[var(--gf-surface)] p-2">
                                 <GfBadge :tone="acc.action === 'accepted' ? 'success' : 'warning'" class="mr-1.5">{{ acc.action }}</GfBadge>
                                 <strong>{{ acc.actorDisplayName }}</strong> · {{ formatLocaleDate(acc.createdAt) }}
-                                <router-link v-if="acc.targetCommitSha" class="ml-2 font-mono text-[var(--gf-brand)] hover:underline" :to="{ name: 'projectRepository', params: { organizationId: orgId, projectId }, query: { ref: acc.targetCommitSha } }">
+                                <router-link v-if="acc.targetCommitSha" class="ml-2 font-mono text-[var(--gf-brand)] hover:underline" :to="{ name: 'projectRepository', params: { organizationId: orgId, projectId }, query: { commit: acc.targetCommitSha } }">
                                     {{ acc.targetCommitSha.slice(0, 8) }}
                                 </router-link>
                                 <p v-if="acc.notes" class="mt-1 text-[var(--gf-text-secondary)]">{{ acc.notes }}</p>
@@ -1039,6 +1215,8 @@ onMounted(() => { void init(); });
                 <div v-else-if="detailTab === 'discussions'">
                     <DiscussionThreadPanel
                         :project-id="projectId"
+                        :organization-id="orgId"
+                        :highlight-thread-id="highlightThreadId"
                         context-type="work_item"
                         :target-id="detail.workItem.key"
                         :can-create="perms.canCreateDiscussions.value"

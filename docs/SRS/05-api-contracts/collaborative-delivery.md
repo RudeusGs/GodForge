@@ -66,4 +66,7 @@ All routes are mounted under `/api/v1` and use standard `{ "data": ..., "meta": 
 - `GET /api/v1/my-work` & `GET /api/v1/projects/{projectId}/my-work` — personal work, due soon, overdue, blocked, requested reviews, mentions.
 - `GET/PUT /api/v1/projects/{projectId}/delivery-policy` — review, acceptance, auto-analysis, timezone, key prefix, estimation policy. Permission: `projects.read` / `settings.update`.
 - `GET/POST/DELETE /api/v1/projects/{projectId}/delegations` — auditable owner delegations. Permission: `projectMembers.read` / `projectMembers.updateRole` (`ProjectOwner`).
-- `GET /api/v1/notifications/unread-count` & `GET/PUT /api/v1/users/me/notification-preferences`.
+- `GET /api/v1/notifications` (`category`, `projectId`, `unreadOnly`, `includeArchived`, `page`, `pageSize`), `GET /api/v1/notifications/unread-count`, `GET /api/v1/notifications/action-required`, `POST /api/v1/notifications/{id}/read|unread|archive`, `POST /api/v1/notifications/read-all`, and `GET/PUT /api/v1/notifications/preferences` (legacy alias `/api/v1/users/me/notification-preferences`).
+- `GET /api/v1/projects/{projectId}/work-items/dependency-graph` (O(V + E) DAG & CPM) and `POST /api/v1/projects/{projectId}/planning/schedule-impact-preview` (read-only What-If delay simulation).
+- `GET /api/v1/projects/{projectId}/work-items/{key}/recommendations` (explainable zero-AI assignee & reviewer recommendations) and `POST /api/v1/projects/{projectId}/work-items/bulk-assign` (per-item optimistic concurrency).
+- `GET /api/v1/projects/{projectId}/risks` (8 prioritized actionable project risks) and `GET /api/v1/projects/{projectId}/workload` (`windowMode`, `targetId`, `startDate`, `endDate`).

@@ -316,7 +316,15 @@ public sealed record WorkItemSummaryDto(
     int BoardColumnOrder,
     int Version,
     DateTimeOffset UpdatedAt,
-    bool IsInApprovedPlan = true);
+    bool IsInApprovedPlan = true,
+    decimal? EstimatedDurationDays = null,
+    IReadOnlyList<string>? RequiredSkills = null,
+    IReadOnlyList<string>? RelatedModuleKeys = null,
+    int SubtaskCount = 0,
+    int SubtaskCompletedCount = 0,
+    string? LinkedPrStatus = null,
+    string? DeadlineBucket = null,
+    int? DaysUntilDue = null);
 
 public sealed record WorkItemChecklistDto(
     Guid Id,
@@ -451,7 +459,10 @@ public sealed record CreateWorkItemRequestDto(
     Guid? ParentWorkItemId = null,
     IReadOnlyList<string>? Labels = null,
     IReadOnlyList<string>? AcceptanceCriteria = null,
-    bool? IsInApprovedPlan = null);
+    bool? IsInApprovedPlan = null,
+    decimal? EstimatedDurationDays = null,
+    IReadOnlyList<string>? RequiredSkills = null,
+    IReadOnlyList<string>? RelatedModuleKeys = null);
 
 public sealed record UpdateWorkItemRequestDto(
     int ExpectedVersion,
@@ -483,7 +494,35 @@ public sealed record UpdateWorkItemRequestDto(
     bool? ExcludeFromProgress = null,
     int? BoardColumnOrder = null,
     string? ChangeReason = null,
-    bool? IsInApprovedPlan = null);
+    bool? IsInApprovedPlan = null,
+    decimal? EstimatedDurationDays = null,
+    bool UpdateEstimatedDurationDays = false,
+    IReadOnlyList<string>? RequiredSkills = null,
+    IReadOnlyList<string>? RelatedModuleKeys = null);
+
+public sealed record BulkAssignWorkItemEntryDto(string Key, int ExpectedVersion);
+
+public sealed record BulkAssignWorkItemsRequestDto(
+    IReadOnlyList<BulkAssignWorkItemEntryDto> Items,
+    Guid? PrimaryAssigneeUserId,
+    string? ChangeReason = null);
+
+public sealed record BulkAssignWorkItemResultItemDto(
+    string Key,
+    bool Succeeded,
+    string? ErrorCode = null,
+    string? ErrorMessage = null,
+    int? NewVersion = null);
+
+public sealed record BulkAssignWorkItemsResultDto(
+    int SucceededCount,
+    int FailedCount,
+    IReadOnlyList<BulkAssignWorkItemResultItemDto> Results);
+
+public sealed record ScheduleImpactPreviewRequestDto(
+    string WorkItemKey,
+    decimal? DelayDays = null,
+    decimal? SimulatedDurationDays = null);
 
 public sealed record TransitionWorkItemRequestDto(
     string ToStatus,
@@ -673,22 +712,49 @@ public sealed record MemberWorkloadDto(
     decimal BlockedEffort,
     int ActiveItemCount,
     int OverdueItemCount,
-    int PendingReviewRequestCount);
+    int PendingReviewRequestCount,
+    string CapacityState = "unconfigured",
+    decimal? WindowCapacityEffort = null,
+    decimal? RemainingCapacityEffort = null,
+    decimal? UtilizationPercent = null,
+    IReadOnlyList<string>? Skills = null,
+    string AvailabilityStatus = "available",
+    decimal AvailabilityPercent = 100m,
+    int Version = 1,
+    int UnestimatedActiveCount = 0);
 
 public sealed record TeamWorkloadDto(
     Guid ProjectId,
     string EstimationUnit,
     string CapacityDisclosure,
-    IReadOnlyList<MemberWorkloadDto> Members);
+    IReadOnlyList<MemberWorkloadDto> Members,
+    string WindowMode = "default_week",
+    DateOnly? WindowStartDate = null,
+    DateOnly? WindowEndDate = null,
+    decimal WindowWeeks = 1m,
+    Guid? WindowTargetId = null,
+    string? WindowTargetName = null,
+    int DeduplicatedParentCount = 0);
 
-public sealed record SetMemberCapacityRequestDto(decimal WeeklyCapacityEffort, string Unit);
+public sealed record SetMemberCapacityRequestDto(
+    decimal WeeklyCapacityEffort,
+    string Unit,
+    IReadOnlyList<string>? Skills = null,
+    string? AvailabilityStatus = null,
+    decimal? AvailabilityPercent = null,
+    int? ExpectedVersion = null);
 
 public sealed record MyWorkItemEntryDto(
     Guid ProjectId,
     string ProjectName,
     Guid OrganizationId,
     WorkItemSummaryDto WorkItem,
-    string ActionReason);
+    string ActionReason,
+    string ActionReasonKey = "myWork.reason.assigned",
+    string DeadlineBucket = "no_due_date",
+    int? DaysUntilDue = null,
+    string ProjectTimezone = "UTC",
+    bool IsCollaborator = false);
 
 public sealed record MyWorkReviewEntryDto(
     Guid ProjectId,
@@ -697,6 +763,22 @@ public sealed record MyWorkReviewEntryDto(
     PullRequestSummaryDto PullRequest,
     string ReviewerStatus);
 
+public sealed record MyWorkMentionEntryDto(
+    Guid ProjectId,
+    string ProjectName,
+    Guid OrganizationId,
+    ReviewThreadDto Thread,
+    Services.CanonicalNotificationCatalog.NotificationTargetDto? Target = null);
+
+public sealed record MyWorkCountsDto(
+    int AssignedTotal,
+    int DueSoonTotal,
+    int OverdueTotal,
+    int BlockedTotal,
+    int ActionRequiredTotal,
+    int RequestedReviewsTotal,
+    int MentionedDiscussionsTotal);
+
 public sealed record MyWorkSummaryDto(
     IReadOnlyList<MyWorkItemEntryDto> AssignedWork,
     IReadOnlyList<MyWorkItemEntryDto> DueSoon,
@@ -704,7 +786,14 @@ public sealed record MyWorkSummaryDto(
     IReadOnlyList<MyWorkItemEntryDto> Blocked,
     IReadOnlyList<MyWorkItemEntryDto> ActionRequired,
     IReadOnlyList<MyWorkReviewEntryDto> RequestedReviews,
-    IReadOnlyList<ReviewThreadDto> MentionedDiscussions);
+    IReadOnlyList<ReviewThreadDto> MentionedDiscussions,
+    MyWorkCountsDto? Counts = null,
+    IReadOnlyList<MyWorkMentionEntryDto>? MentionEntries = null,
+    int Page = 1,
+    int PageSize = 50,
+    bool HasMoreAssigned = false,
+    bool HasMoreReviews = false,
+    bool HasMoreMentions = false);
 
 public sealed record ProjectDeliveryPolicyDto(
     Guid ProjectId,
@@ -724,7 +813,8 @@ public sealed record ProjectDeliveryPolicyDto(
     string EstimationUnit,
     string WorkItemKeyPrefix,
     int Version,
-    bool AllowSingleMemberSelfAcceptance = false);
+    bool AllowSingleMemberSelfAcceptance = false,
+    int DueSoonWindowDays = 3);
 
 public sealed record UpdateProjectDeliveryPolicyRequestDto(
     int ExpectedVersion,
@@ -743,7 +833,8 @@ public sealed record UpdateProjectDeliveryPolicyRequestDto(
     string ProjectTimezone,
     string EstimationUnit,
     string WorkItemKeyPrefix,
-    bool AllowSingleMemberSelfAcceptance = false);
+    bool AllowSingleMemberSelfAcceptance = false,
+    int? DueSoonWindowDays = null);
 
 public sealed record ProjectMemberDelegationDto(
     Guid Id,
@@ -778,7 +869,16 @@ public sealed record OwnerDeliveryDashboardSummaryDto(
     decimal AcceptedEffort = 0m,
     int UnapprovedBacklogCount = 0,
     int RecentlyMergedPrCount = 0,
-    int BranchUnresolvedFindingCount = 0);
+    int BranchUnresolvedFindingCount = 0,
+    decimal RemainingEffort = 0m,
+    decimal BlockedEffort = 0m,
+    decimal OverdueEffort = 0m,
+    decimal AddedScopeEffort = 0m,
+    decimal RemovedScopeEffort = 0m,
+    string? ActiveSprintName = null,
+    decimal? ActiveSprintProgressPercent = null,
+    Services.ProjectProgressCalculator.ExecutionProgressBreakdownDto? ExecutionBreakdown = null,
+    IReadOnlyList<Services.ProjectRiskAnalyzer.ProjectRiskItemDto>? Risks = null);
 
 public sealed record NotificationPreferenceDto(string EventType, bool InApp, bool Email);
 public sealed record UpdateNotificationPreferencesRequestDto(IReadOnlyList<NotificationPreferenceDto> Preferences);

@@ -498,12 +498,25 @@ public sealed class ProjectMemberCapacity : BaseEntity
     public Guid UserId { get; private set; }
     public decimal WeeklyCapacityEffort { get; private set; }
     public string Unit { get; private set; } = "points";
+    public string SkillsJson { get; private set; } = "[]";
+    public string AvailabilityStatus { get; private set; } = "available";
+    public decimal AvailabilityPercent { get; private set; } = 100m;
+    public int Version { get; private set; } = 1;
     public Guid UpdatedBy { get; private set; }
     public DateTimeOffset UpdatedAt { get; private set; }
 
     private ProjectMemberCapacity() { }
 
-    public static ProjectMemberCapacity Create(Guid projectId, Guid userId, decimal weeklyCapacityEffort, string unit, Guid updatedBy, DateTimeOffset now)
+    public static ProjectMemberCapacity Create(
+        Guid projectId,
+        Guid userId,
+        decimal weeklyCapacityEffort,
+        string unit,
+        Guid updatedBy,
+        DateTimeOffset now,
+        string? skillsJson = null,
+        string? availabilityStatus = null,
+        decimal? availabilityPercent = null)
         => new()
         {
             Id = Guid.NewGuid(),
@@ -511,15 +524,42 @@ public sealed class ProjectMemberCapacity : BaseEntity
             UserId = userId,
             WeeklyCapacityEffort = Math.Max(0, weeklyCapacityEffort),
             Unit = ProjectDeliveryPolicy.NormalizeEstimationUnit(unit),
+            SkillsJson = string.IsNullOrWhiteSpace(skillsJson) ? "[]" : skillsJson.Trim(),
+            AvailabilityStatus = NormalizeAvailabilityStatus(availabilityStatus),
+            AvailabilityPercent = Math.Clamp(availabilityPercent ?? 100m, 0m, 100m),
+            Version = 1,
             UpdatedBy = updatedBy,
             UpdatedAt = now
         };
 
-    public void Update(decimal weeklyCapacityEffort, string unit, Guid updatedBy, DateTimeOffset now)
+    public void Update(
+        decimal weeklyCapacityEffort,
+        string unit,
+        Guid updatedBy,
+        DateTimeOffset now,
+        string? skillsJson = null,
+        string? availabilityStatus = null,
+        decimal? availabilityPercent = null,
+        int? expectedVersion = null)
     {
+        if (expectedVersion.HasValue && Version != expectedVersion.Value)
+            throw new InvalidOperationException("Concurrency conflict on member capacity.");
         WeeklyCapacityEffort = Math.Max(0, weeklyCapacityEffort);
         Unit = ProjectDeliveryPolicy.NormalizeEstimationUnit(unit);
+        if (skillsJson is not null) SkillsJson = string.IsNullOrWhiteSpace(skillsJson) ? "[]" : skillsJson.Trim();
+        if (availabilityStatus is not null) AvailabilityStatus = NormalizeAvailabilityStatus(availabilityStatus);
+        if (availabilityPercent.HasValue) AvailabilityPercent = Math.Clamp(availabilityPercent.Value, 0m, 100m);
+        Version++;
         UpdatedBy = updatedBy;
         UpdatedAt = now;
     }
+
+    public static string NormalizeAvailabilityStatus(string? value) => (value ?? "available").Trim().ToLowerInvariant() switch
+    {
+        "available" => "available",
+        "limited" => "limited",
+        "away" => "away",
+        "unavailable" => "away",
+        _ => "available"
+    };
 }

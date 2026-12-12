@@ -129,6 +129,8 @@ public sealed partial class DeliveryPlatformService
         var now = clock.UtcNow;
 
         // Assign requested active eligible reviewers (never Viewers or non-members).
+        var orgId = await GetProjectOrganizationIdAsync(projectId, ct);
+        var prTarget = new CanonicalNotificationCatalog.NotificationTargetDto("pull_request", orgId, projectId, pr.Id.ToString(), $"#{pr.ProviderPrNumber}");
         var notifiedReviewers = new List<Guid>();
         if (request.ReviewerUserIds is { Count: > 0 })
         {
@@ -139,14 +141,20 @@ public sealed partial class DeliveryPlatformService
                 db.PullRequestReviewers.Add(PullRequestReviewer.Create(pr.Id, projectId, revId, actorId, now));
                 if (revId != actorId)
                 {
-                    await SendAuthorizedNotificationAsync(
-                        revId, projectId, "review_requested",
+                    if (await SendAuthorizedNotificationAsync(
+                        revId, projectId, "pr_review_requested",
                         $"Review requested on PR #{pr.ProviderPrNumber}",
                         pr.Title,
-                        $"/projects/{projectId}/pull-requests?pr={pr.Id}",
+                        CanonicalNotificationCatalog.BuildCanonicalLink(prTarget) ?? $"/projects/{projectId}/pull-requests?pr={pr.Id}",
                         $"pr_review_req:{pr.Id:N}:{revId:N}",
-                        ct);
-                    notifiedReviewers.Add(revId);
+                        actorId,
+                        new Dictionary<string, string> { ["number"] = pr.ProviderPrNumber.ToString(), ["title"] = pr.Title },
+                        prTarget,
+                        "review_pr",
+                        ct: ct))
+                    {
+                        notifiedReviewers.Add(revId);
+                    }
                 }
             }
         }
@@ -194,7 +202,7 @@ public sealed partial class DeliveryPlatformService
         }
 
         foreach (var revId in notifiedReviewers)
-            await PublishRealtimeAsync("notification.created", userId: revId, ct: ct);
+            await PublishRealtimeAsync("notification.created", projectId: projectId, userId: revId, ct: ct);
         await PublishRealtimeAsync("pull_request.updated", projectId: projectId, ct: ct);
 
         return await BuildPullRequestDetailAsync(projectId, pr, ct);
@@ -214,6 +222,8 @@ public sealed partial class DeliveryPlatformService
         var now = clock.UtcNow;
         var notified = new List<Guid>();
 
+        var orgId = await GetProjectOrganizationIdAsync(projectId, ct);
+        var prTarget = new CanonicalNotificationCatalog.NotificationTargetDto("pull_request", orgId, projectId, pr.Id.ToString(), $"#{pr.ProviderPrNumber}");
         foreach (var userId in reviewerUserIds.Distinct())
         {
             if (!await IsEligibleReviewerAsync(projectId, userId, ct))
@@ -229,21 +239,27 @@ public sealed partial class DeliveryPlatformService
                 db.PullRequestReviewers.Add(PullRequestReviewer.Create(pr.Id, projectId, userId, actorId, now));
                 if (userId != actorId)
                 {
-                    await SendAuthorizedNotificationAsync(
-                        userId, projectId, "review_requested",
+                    if (await SendAuthorizedNotificationAsync(
+                        userId, projectId, "pr_review_requested",
                         $"Review requested on PR #{pr.ProviderPrNumber}",
                         pr.Title,
-                        $"/projects/{projectId}/pull-requests?pr={pr.Id}",
+                        CanonicalNotificationCatalog.BuildCanonicalLink(prTarget) ?? $"/projects/{projectId}/pull-requests?pr={pr.Id}",
                         $"pr_review_req:{pr.Id:N}:{userId:N}:{now:yyyyMMddHH}",
-                        ct);
-                    notified.Add(userId);
+                        actorId,
+                        new Dictionary<string, string> { ["number"] = pr.ProviderPrNumber.ToString(), ["title"] = pr.Title },
+                        prTarget,
+                        "review_pr",
+                        ct: ct))
+                    {
+                        notified.Add(userId);
+                    }
                 }
             }
         }
 
         await db.SaveChangesAsync(ct);
         foreach (var uid in notified)
-            await PublishRealtimeAsync("notification.created", userId: uid, ct: ct);
+            await PublishRealtimeAsync("notification.created", projectId: projectId, userId: uid, ct: ct);
         await PublishRealtimeAsync("pull_request.updated", projectId: projectId, ct: ct);
 
         return await BuildPullRequestDetailAsync(projectId, pr, ct);
@@ -328,24 +344,36 @@ public sealed partial class DeliveryPlatformService
         var contribKey = $"pr_review:{pr.Id:N}:{review.Id:N}";
         db.Contributions.Add(Contribution.Create(actorId, projectId, pr.RepositoryId, "code_review", "godforge", contribKey, now, "godforge_actor_authenticated", now, "godforge"));
 
+        var authorNotified = false;
         if (pr.AuthorUserId.HasValue && pr.AuthorUserId.Value != actorId)
         {
-            var eventType = decision == PullRequestReviewDecision.RequestChanges ? "changes_requested" : "review_submitted";
+            var orgId = await GetProjectOrganizationIdAsync(projectId, ct);
+            var prTarget = new CanonicalNotificationCatalog.NotificationTargetDto("pull_request", orgId, projectId, pr.Id.ToString(), $"#{pr.ProviderPrNumber}");
+            var eventType = decision switch
+            {
+                PullRequestReviewDecision.Approve => "pr_approved",
+                PullRequestReviewDecision.RequestChanges => "pr_changes_requested",
+                _ => "pr_review_submitted"
+            };
             var title = decision switch
             {
                 PullRequestReviewDecision.Approve => $"PR #{pr.ProviderPrNumber} approved",
                 PullRequestReviewDecision.RequestChanges => $"Changes requested on PR #{pr.ProviderPrNumber}",
                 _ => $"New review comment on PR #{pr.ProviderPrNumber}"
             };
-            await SendAuthorizedNotificationAsync(
+            authorNotified = await SendAuthorizedNotificationAsync(
                 pr.AuthorUserId.Value,
                 projectId,
                 eventType,
                 title,
                 request.Body ?? pr.Title,
-                $"/projects/{projectId}/pull-requests?pr={pr.Id}",
+                CanonicalNotificationCatalog.BuildCanonicalLink(prTarget) ?? $"/projects/{projectId}/pull-requests?pr={pr.Id}",
                 $"pr_review:{review.Id:N}",
-                ct);
+                actorId,
+                new Dictionary<string, string> { ["number"] = pr.ProviderPrNumber.ToString(), ["title"] = pr.Title },
+                prTarget,
+                decision == PullRequestReviewDecision.RequestChanges ? "address_changes" : "open_pr",
+                ct: ct);
         }
 
         await audit.WriteAuditAsync(actorId, projectId, ActivityActions.PullRequestReviewed, "pull_request", pr.Id, "succeeded",
@@ -353,6 +381,8 @@ public sealed partial class DeliveryPlatformService
         await activity.WriteAsync(projectId, actorId, ActivityActions.PullRequestReviewed, "pull_request", pr.ProviderPrNumber.ToString(), ActivityStatus.Succeeded, correlationId, null, ct);
 
         await db.SaveChangesAsync(ct);
+        if (authorNotified && pr.AuthorUserId.HasValue)
+            await PublishRealtimeAsync("notification.created", projectId: projectId, userId: pr.AuthorUserId.Value, ct: ct);
 
         if (pr.AuthorUserId.HasValue && pr.AuthorUserId.Value != actorId)
             await PublishRealtimeAsync("notification.created", userId: pr.AuthorUserId.Value, ct: ct);
@@ -472,35 +502,77 @@ public sealed partial class DeliveryPlatformService
         }
 
         var now = clock.UtcNow;
-        pr.RecordProviderMerged(actorId, mergeOutcome.MergeCommitSha, now);
+        var orgId = await GetProjectOrganizationIdAsync(projectId, ct);
+        var mergeNotified = false;
 
-        // Update linked branch finding states with the PR merge commit reference (does NOT falsely mark target branch verified fixed until analyzed!).
-        var linkedFindings = await db.BranchFindingStates
-            .Where(b => b.ProjectId == projectId && b.LinkedPullRequestId == pr.Id)
-            .ToListAsync(ct);
-        foreach (var bf in linkedFindings)
-            bf.LinkFixContext(mergeOutcome.MergeCommitSha ?? pr.HeadCommitSha, pr.Id, now);
-
-        if (pr.AuthorUserId.HasValue && pr.AuthorUserId.Value != actorId)
+        async Task ApplyLocalMergeStateAsync(PullRequestProjection targetPr)
         {
-            await SendAuthorizedNotificationAsync(
-                pr.AuthorUserId.Value,
-                projectId,
-                "pr_merged",
-                $"PR #{pr.ProviderPrNumber} merged into {pr.TargetBranch}",
-                pr.Title,
-                $"/projects/{projectId}/pull-requests?pr={pr.Id}",
-                $"pr_merged:{pr.Id:N}",
-                ct);
+            targetPr.RecordProviderMerged(actorId, mergeOutcome.MergeCommitSha, now);
+
+            // Update linked branch finding states with the PR merge commit reference (does NOT falsely mark target branch verified fixed until analyzed!).
+            var linkedFindings = await db.BranchFindingStates
+                .Where(b => b.ProjectId == projectId && b.LinkedPullRequestId == targetPr.Id)
+                .ToListAsync(ct);
+            foreach (var bf in linkedFindings)
+                bf.LinkFixContext(mergeOutcome.MergeCommitSha ?? targetPr.HeadCommitSha, targetPr.Id, now);
+
+            if (targetPr.AuthorUserId.HasValue && targetPr.AuthorUserId.Value != actorId)
+            {
+                var prTarget = new CanonicalNotificationCatalog.NotificationTargetDto("pull_request", orgId, projectId, targetPr.Id.ToString(), $"#{targetPr.ProviderPrNumber}");
+                mergeNotified = await SendAuthorizedNotificationAsync(
+                    targetPr.AuthorUserId.Value,
+                    projectId,
+                    "pr_merged",
+                    $"PR #{targetPr.ProviderPrNumber} merged into {targetPr.TargetBranch}",
+                    targetPr.Title,
+                    CanonicalNotificationCatalog.BuildCanonicalLink(prTarget) ?? $"/projects/{projectId}/pull-requests?pr={targetPr.Id}",
+                    $"pr_merged:{targetPr.Id:N}",
+                    actorId,
+                    new Dictionary<string, string> { ["number"] = targetPr.ProviderPrNumber.ToString(), ["title"] = targetPr.Title, ["branch"] = targetPr.TargetBranch },
+                    prTarget,
+                    "open_pr",
+                    ct: ct);
+            }
+
+            await audit.WriteAuditAsync(actorId, projectId, ActivityActions.PullRequestMerged, "pull_request", targetPr.Id, "succeeded",
+                new { targetPr.ProviderPrNumber, targetPr.SourceBranch, targetPr.TargetBranch, reviewedHeadSha = pinnedHeadSha, mergeCommitSha = targetPr.MergeCommitSha, request.MergeMethod }, ct);
+            await activity.WriteAsync(projectId, actorId, ActivityActions.PullRequestMerged, "pull_request", targetPr.ProviderPrNumber.ToString(), ActivityStatus.Succeeded, correlationId, null, ct);
         }
 
-        await audit.WriteAuditAsync(actorId, projectId, ActivityActions.PullRequestMerged, "pull_request", pr.Id, "succeeded",
-            new { pr.ProviderPrNumber, pr.SourceBranch, pr.TargetBranch, reviewedHeadSha = pinnedHeadSha, mergeCommitSha = pr.MergeCommitSha, request.MergeMethod }, ct);
-        await activity.WriteAsync(projectId, actorId, ActivityActions.PullRequestMerged, "pull_request", pr.ProviderPrNumber.ToString(), ActivityStatus.Succeeded, correlationId, null, ct);
+        await ApplyLocalMergeStateAsync(pr);
 
         try
         {
             await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // Forgejo frequently dispatches the pull_request merged webhook while MergePullRequestAsync is still returning,
+            // advancing PullRequestProjection.Version concurrently. Reload on a clean tracker and persist once with the latest row version.
+            db.ChangeTracker.Clear();
+            var reloaded = await db.PullRequests.FirstOrDefaultAsync(p => p.Id == pr.Id, ct);
+            if (reloaded is null)
+                return ApplicationError.Conflict("FORGEJO_RECONCILIATION_INCOMPLETE", "Pull request merged in Forgejo; local state has been queued for reconciliation.");
+
+            mergeNotified = false;
+            await ApplyLocalMergeStateAsync(reloaded);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                pr = reloaded;
+            }
+            catch (DbUpdateException)
+            {
+                db.ChangeTracker.Clear();
+                var fallback = await db.PullRequests.FirstOrDefaultAsync(p => p.Id == pr.Id, ct);
+                if (fallback is not null)
+                {
+                    fallback.RecordProviderMerged(actorId, mergeOutcome.MergeCommitSha, now);
+                    fallback.MarkSyncState(ProviderSyncState.ReconciliationRequired, "LOCAL_MERGE_PERSIST_RETRY", now);
+                    await db.SaveChangesAsync(ct);
+                }
+                return ApplicationError.Conflict("FORGEJO_RECONCILIATION_INCOMPLETE", "Pull request merged in Forgejo; local state has been queued for reconciliation.");
+            }
         }
         catch (DbUpdateException)
         {
@@ -516,8 +588,8 @@ public sealed partial class DeliveryPlatformService
             return ApplicationError.Conflict("FORGEJO_RECONCILIATION_INCOMPLETE", "Pull request merged in Forgejo; local state has been queued for reconciliation.");
         }
 
-        if (pr.AuthorUserId.HasValue && pr.AuthorUserId.Value != actorId)
-            await PublishRealtimeAsync("notification.created", userId: pr.AuthorUserId.Value, ct: ct);
+        if (mergeNotified && pr.AuthorUserId.HasValue)
+            await PublishRealtimeAsync("notification.created", projectId: projectId, userId: pr.AuthorUserId.Value, ct: ct);
         await PublishRealtimeAsync("pull_request.updated", projectId: projectId, ct: ct);
 
         return await BuildPullRequestDetailAsync(projectId, pr, ct);

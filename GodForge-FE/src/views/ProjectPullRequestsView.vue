@@ -254,6 +254,17 @@ useRealtimeSubscription({
     },
 });
 
+watch(
+    () => [route.query.pr, route.query.thread],
+    ([nextPr, nextThread]) => {
+        if (typeof nextPr === 'string' && nextPr && nextPr !== selectedPrId.value) {
+            void openPr(nextPr);
+        }
+        if (typeof nextThread === 'string' && nextThread) {
+            activeTab.value = 'discussions';
+        }
+    },
+);
 watch(stateFilter, () => { void loadPullRequests(); });
 onMounted(() => { void init(); });
 </script>

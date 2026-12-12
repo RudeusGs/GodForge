@@ -119,33 +119,339 @@ public sealed class CollaborationStore(GodForgeDbContext context, IDeliveryPlatf
     public async Task AddCommentAsync(Comment comment, CancellationToken ct = default)
         => await context.Comments.AddAsync(comment, ct);
 
-    public async Task<PagedResult<NotificationItemDto>> GetUserNotificationsAsync(Guid userId, bool unreadOnly, int page, int pageSize, CancellationToken ct = default)
+    public async Task<PagedResult<NotificationItemDto>> GetUserNotificationsAsync(
+        Guid userId,
+        bool unreadOnly,
+        int page,
+        int pageSize,
+        CancellationToken ct = default,
+        string? category = null,
+        Guid? projectId = null,
+        bool includeArchived = false)
     {
-        var query = context.Notifications.AsNoTracking().Where(n => n.UserId == userId);
-        if (unreadOnly) query = query.Where(n => !n.IsRead);
+        var accessibleProjects = await GetAccessibleProjectsMapAsync(userId, ct);
+        var accessibleProjectIds = accessibleProjects.Keys.ToList();
+
+        var query = context.Notifications.AsNoTracking()
+            .Where(n => n.UserId == userId
+                && n.SupersededAt == null
+                && (n.ProjectId == null || accessibleProjectIds.Contains(n.ProjectId.Value)));
+
+        if (!includeArchived)
+            query = query.Where(n => !n.IsArchived);
+        if (unreadOnly)
+            query = query.Where(n => !n.IsRead);
+        if (projectId.HasValue)
+            query = query.Where(n => n.ProjectId == projectId.Value);
+        if (!string.IsNullOrWhiteSpace(category) && !string.Equals(category.Trim(), "all", StringComparison.OrdinalIgnoreCase))
+        {
+            var normCat = Notification.NormalizeCategory(category);
+            query = query.Where(n => n.Category == normCat);
+        }
+
         var total = await query.CountAsync(ct);
-        var items = await query.OrderByDescending(n => n.CreatedAt).Skip((page - 1) * pageSize).Take(pageSize)
-            .Select(n => new NotificationItemDto(n.Id, n.ProjectId, n.Type, n.Type == "finding_assigned" ? "Finding assigned" : n.Type == "finding_commented" ? "New finding comment" : n.Title,
-                n.Type == "finding_assigned" || n.Type == "finding_commented" ? "Open the project to see details." : n.Message, n.Link, n.IsRead, n.CreatedAt))
+        var rows = await query
+            .OrderByDescending(n => n.CreatedAt)
+            .ThenByDescending(n => n.Id)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
             .ToListAsync(ct);
+
+        var actorIds = rows.Where(r => r.ActorUserId.HasValue).Select(r => r.ActorUserId!.Value).Distinct().ToList();
+        var actorNames = actorIds.Count == 0
+            ? new Dictionary<Guid, string>()
+            : await context.Users.AsNoTracking()
+                .Where(u => actorIds.Contains(u.Id))
+                .ToDictionaryAsync(u => u.Id, u => u.DisplayName, ct);
+
+        var items = rows.Select(n =>
+        {
+            Guid? orgId = null;
+            string? projectName = null;
+            if (n.ProjectId.HasValue && accessibleProjects.TryGetValue(n.ProjectId.Value, out var projInfo))
+            {
+                orgId = projInfo.OrganizationId;
+                projectName = projInfo.Name;
+            }
+            var actorName = n.ActorUserId.HasValue ? actorNames.GetValueOrDefault(n.ActorUserId.Value) : null;
+            return new NotificationItemDto(
+                n.Id,
+                n.ProjectId,
+                n.Type,
+                n.Title,
+                n.Message,
+                n.Link,
+                n.IsRead,
+                n.CreatedAt,
+                n.Category,
+                n.Severity,
+                n.PayloadJson,
+                n.ActorUserId,
+                actorName,
+                n.IsArchived,
+                n.ReadAt,
+                orgId,
+                projectName);
+        }).ToList();
+
         return new PagedResult<NotificationItemDto>(items, page, pageSize, total);
     }
 
-    public Task<int> GetUnreadNotificationCountAsync(Guid userId, CancellationToken ct = default)
-        => context.Notifications.AsNoTracking().CountAsync(n => n.UserId == userId && !n.IsRead, ct);
+    public async Task<int> GetUnreadNotificationCountAsync(Guid userId, CancellationToken ct = default)
+    {
+        var accessibleProjectIds = (await GetAccessibleProjectsMapAsync(userId, ct)).Keys.ToList();
+        return await context.Notifications.AsNoTracking()
+            .CountAsync(n => n.UserId == userId
+                && !n.IsRead
+                && !n.IsArchived
+                && n.SupersededAt == null
+                && (n.ProjectId == null || accessibleProjectIds.Contains(n.ProjectId.Value)), ct);
+    }
 
     public async Task<bool> MarkNotificationReadAsync(Guid userId, Guid notificationId, CancellationToken ct = default)
     {
         var n = await context.Notifications.FirstOrDefaultAsync(x => x.Id == notificationId && x.UserId == userId, ct);
         if (n is null) return false;
-        n.MarkAsRead();
+        n.MarkAsRead(DateTimeOffset.UtcNow);
+        return true;
+    }
+
+    public async Task<bool> MarkNotificationUnreadAsync(Guid userId, Guid notificationId, CancellationToken ct = default)
+    {
+        var n = await context.Notifications.FirstOrDefaultAsync(x => x.Id == notificationId && x.UserId == userId, ct);
+        if (n is null) return false;
+        n.MarkAsUnread();
+        return true;
+    }
+
+    public async Task<bool> ArchiveNotificationAsync(Guid userId, Guid notificationId, CancellationToken ct = default)
+    {
+        var n = await context.Notifications.FirstOrDefaultAsync(x => x.Id == notificationId && x.UserId == userId, ct);
+        if (n is null) return false;
+        n.Archive();
         return true;
     }
 
     public async Task MarkAllNotificationsReadAsync(Guid userId, CancellationToken ct = default)
     {
-        var unread = await context.Notifications.Where(n => n.UserId == userId && !n.IsRead).ToListAsync(ct);
-        foreach (var n in unread) n.MarkAsRead();
+        var now = DateTimeOffset.UtcNow;
+        if (context.Database.IsRelational())
+        {
+            await context.Notifications
+                .Where(n => n.UserId == userId && !n.IsRead && !n.IsArchived && n.SupersededAt == null)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.IsRead, true).SetProperty(x => x.ReadAt, now), ct);
+            return;
+        }
+        var unread = await context.Notifications.Where(n => n.UserId == userId && !n.IsRead && !n.IsArchived && n.SupersededAt == null).ToListAsync(ct);
+        foreach (var n in unread) n.MarkAsRead(now);
+    }
+
+    public async Task<ActionRequiredSummaryDto> GetActionRequiredAsync(Guid userId, Guid? projectId = null, int limit = 50, CancellationToken ct = default)
+    {
+        var accessible = await GetAccessibleProjectsMapAsync(userId, ct);
+        if (projectId.HasValue)
+        {
+            if (accessible.TryGetValue(projectId.Value, out var only))
+                accessible = new Dictionary<Guid, (Guid OrganizationId, string Name, ProjectRole Role)> { [projectId.Value] = only };
+            else
+                return new ActionRequiredSummaryDto(0, 0, 0, 0, 0, 0, []);
+        }
+
+        var projIds = accessible.Keys.ToList();
+        if (projIds.Count == 0)
+            return new ActionRequiredSummaryDto(0, 0, 0, 0, 0, 0, []);
+
+        var utcNow = DateTimeOffset.UtcNow;
+        var plans = await context.ProjectPlans.AsNoTracking()
+            .Where(p => projIds.Contains(p.ProjectId))
+            .ToDictionaryAsync(p => p.ProjectId, ct);
+        var policies = await context.ProjectDeliveryPolicies.AsNoTracking()
+            .Where(p => projIds.Contains(p.ProjectId))
+            .ToDictionaryAsync(p => p.ProjectId, ct);
+
+        var items = new List<ActionRequiredItemDto>();
+
+        // 1. Pending PR reviews (live business state — reading notifications never clears this!).
+        var pendingPrReviews = await (
+            from rev in context.PullRequestReviewers.AsNoTracking()
+            join pr in context.PullRequests.AsNoTracking() on rev.PullRequestId equals pr.Id
+            where projIds.Contains(pr.ProjectId)
+                && rev.UserId == userId
+                && pr.State == PullRequestState.Open
+                && rev.Status == PullRequestReviewerStatus.Pending
+            orderby pr.UpdatedAt descending
+            select new { pr.Id, pr.ProjectId, pr.ProviderPrNumber, pr.Title, pr.SourceBranch, pr.TargetBranch, pr.UpdatedAt }
+        ).ToListAsync(ct);
+
+        foreach (var pr in pendingPrReviews)
+        {
+            var proj = accessible[pr.ProjectId];
+            items.Add(new ActionRequiredItemDto(
+                Id: $"pr-review:{pr.Id:N}",
+                ActionType: "review_pr",
+                Severity: "warning",
+                OrganizationId: proj.OrganizationId,
+                ProjectId: pr.ProjectId,
+                ProjectName: proj.Name,
+                TitleKey: "actionRequired.reviewPr.title",
+                ReasonKey: "actionRequired.reviewPr.reason",
+                Params: new Dictionary<string, string>
+                {
+                    ["number"] = pr.ProviderPrNumber.ToString(),
+                    ["title"] = pr.Title,
+                    ["branch"] = pr.SourceBranch
+                },
+                DueOrUpdatedAt: pr.UpdatedAt,
+                Target: new("pull_request", proj.OrganizationId, pr.ProjectId, pr.Id.ToString(), $"#{pr.ProviderPrNumber}")));
+        }
+
+        // 2. Work items awaiting acceptance, changes requested, overdue/due today, or blocked.
+        var activeWork = await context.WorkItems.AsNoTracking()
+            .Where(w => projIds.Contains(w.ProjectId)
+                && w.Status != WorkItemStatus.Done
+                && w.Status != WorkItemStatus.Cancelled
+                && (w.PrimaryAssigneeUserId == userId || w.ReviewerUserId == userId || w.AcceptanceOwnerUserId == userId))
+            .OrderBy(w => w.DueDate == null)
+            .ThenBy(w => w.DueDate)
+            .ThenByDescending(w => w.UpdatedAt)
+            .ToListAsync(ct);
+
+        int awaitingAcceptanceCount = 0;
+        int changesRequestedCount = 0;
+        int overdueOrDueTodayCount = 0;
+        int blockedCount = 0;
+
+        foreach (var wi in activeWork)
+        {
+            var proj = accessible[wi.ProjectId];
+            plans.TryGetValue(wi.ProjectId, out var plan);
+            policies.TryGetValue(wi.ProjectId, out var policy);
+            var tz = GodForge.Application.Features.Delivery.Services.CanonicalDeadlinePolicy.ResolveProjectTimezone(plan, policy);
+            var window = GodForge.Application.Features.Delivery.Services.CanonicalDeadlinePolicy.ResolveDueSoonWindowDays(policy);
+            var today = GodForge.Application.Features.Delivery.Services.CanonicalDeadlinePolicy.ResolveProjectDate(utcNow, tz);
+            var dl = GodForge.Application.Features.Delivery.Services.CanonicalDeadlinePolicy.ClassifyWorkItem(wi.Status, wi.DueDate, today, tz, window);
+
+            if (wi.Status == WorkItemStatus.AwaitingAcceptance && wi.AcceptanceOwnerUserId == userId && wi.PrimaryAssigneeUserId != userId)
+            {
+                awaitingAcceptanceCount++;
+                items.Add(new ActionRequiredItemDto(
+                    $"wi-accept:{wi.Id:N}",
+                    "accept_work_item",
+                    "warning",
+                    proj.OrganizationId,
+                    wi.ProjectId,
+                    proj.Name,
+                    "actionRequired.acceptWorkItem.title",
+                    "actionRequired.acceptWorkItem.reason",
+                    new Dictionary<string, string> { ["key"] = wi.Key, ["title"] = wi.Title },
+                    wi.UpdatedAt,
+                    new("work_item", proj.OrganizationId, wi.ProjectId, wi.Id.ToString(), wi.Key, Tab: "acceptance")));
+            }
+            else if (wi.Status == WorkItemStatus.ChangesRequested && wi.PrimaryAssigneeUserId == userId)
+            {
+                changesRequestedCount++;
+                items.Add(new ActionRequiredItemDto(
+                    $"wi-changes:{wi.Id:N}",
+                    "address_changes",
+                    "warning",
+                    proj.OrganizationId,
+                    wi.ProjectId,
+                    proj.Name,
+                    "actionRequired.changesRequested.title",
+                    "actionRequired.changesRequested.reason",
+                    new Dictionary<string, string> { ["key"] = wi.Key, ["title"] = wi.Title },
+                    wi.UpdatedAt,
+                    new("work_item", proj.OrganizationId, wi.ProjectId, wi.Id.ToString(), wi.Key, Tab: "development")));
+            }
+            else if (wi.Status == WorkItemStatus.InReview && wi.ReviewerUserId == userId && wi.PrimaryAssigneeUserId != userId)
+            {
+                items.Add(new ActionRequiredItemDto(
+                    $"wi-review:{wi.Id:N}",
+                    "review_work_item",
+                    "warning",
+                    proj.OrganizationId,
+                    wi.ProjectId,
+                    proj.Name,
+                    "actionRequired.reviewWorkItem.title",
+                    "actionRequired.reviewWorkItem.reason",
+                    new Dictionary<string, string> { ["key"] = wi.Key, ["title"] = wi.Title },
+                    wi.UpdatedAt,
+                    new("work_item", proj.OrganizationId, wi.ProjectId, wi.Id.ToString(), wi.Key, Tab: "development")));
+            }
+            else if (wi.PrimaryAssigneeUserId == userId && (dl.IsOverdue || dl.IsDueToday))
+            {
+                overdueOrDueTodayCount++;
+                items.Add(new ActionRequiredItemDto(
+                    $"wi-deadline:{wi.Id:N}",
+                    dl.IsOverdue ? "resolve_overdue" : "due_today",
+                    dl.IsOverdue ? "critical" : "warning",
+                    proj.OrganizationId,
+                    wi.ProjectId,
+                    proj.Name,
+                    dl.IsOverdue ? "actionRequired.overdueWorkItem.title" : "actionRequired.dueTodayWorkItem.title",
+                    dl.IsOverdue ? "actionRequired.overdueWorkItem.reason" : "actionRequired.dueTodayWorkItem.reason",
+                    new Dictionary<string, string>
+                    {
+                        ["key"] = wi.Key,
+                        ["title"] = wi.Title,
+                        ["dueDate"] = wi.DueDate?.ToString("yyyy-MM-dd") ?? "-"
+                    },
+                    wi.UpdatedAt,
+                    new("work_item", proj.OrganizationId, wi.ProjectId, wi.Id.ToString(), wi.Key, Tab: "overview")));
+            }
+            else if (wi.PrimaryAssigneeUserId == userId && wi.IsBlocked)
+            {
+                blockedCount++;
+                items.Add(new ActionRequiredItemDto(
+                    $"wi-blocked:{wi.Id:N}",
+                    "resolve_blocker",
+                    "warning",
+                    proj.OrganizationId,
+                    wi.ProjectId,
+                    proj.Name,
+                    "actionRequired.blockedWorkItem.title",
+                    "actionRequired.blockedWorkItem.reason",
+                    new Dictionary<string, string>
+                    {
+                        ["key"] = wi.Key,
+                        ["title"] = wi.Title,
+                        ["reason"] = wi.BlockedReason ?? "-"
+                    },
+                    wi.UpdatedAt,
+                    new("work_item", proj.OrganizationId, wi.ProjectId, wi.Id.ToString(), wi.Key, Tab: "dependencies")));
+            }
+        }
+
+        var ordered = items
+            .OrderBy(i => i.Severity == "critical" ? 0 : i.Severity == "warning" ? 1 : 2)
+            .ThenByDescending(i => i.DueOrUpdatedAt)
+            .ToList();
+
+        return new ActionRequiredSummaryDto(
+            TotalCount: ordered.Count,
+            PendingReviewCount: pendingPrReviews.Count,
+            AwaitingAcceptanceCount: awaitingAcceptanceCount,
+            ChangesRequestedCount: changesRequestedCount,
+            OverdueOrDueTodayCount: overdueOrDueTodayCount,
+            BlockedWorkCount: blockedCount,
+            Items: ordered.Take(Math.Clamp(limit, 1, 100)).ToList());
+    }
+
+    private async Task<Dictionary<Guid, (Guid OrganizationId, string Name, ProjectRole Role)>> GetAccessibleProjectsMapAsync(Guid userId, CancellationToken ct)
+    {
+        var rows = await (
+            from pm in context.ProjectMembers.AsNoTracking()
+            join p in context.Projects.AsNoTracking() on pm.ProjectId equals p.Id
+            join om in context.OrganizationMembers.AsNoTracking() on new { p.OrganizationId, pm.UserId } equals new { om.OrganizationId, om.UserId }
+            where pm.UserId == userId
+                && pm.Status == MembershipStatus.Active
+                && om.Status == MembershipStatus.Active
+                && p.DeletedAt == null
+                && p.Status == ProjectStatus.Active
+            select new { p.Id, p.OrganizationId, p.Name, pm.Role }
+        ).ToListAsync(ct);
+
+        return rows.ToDictionary(r => r.Id, r => (r.OrganizationId, r.Name, r.Role));
     }
 
     public async Task AddNotificationAsync(Notification notification, CancellationToken ct = default)

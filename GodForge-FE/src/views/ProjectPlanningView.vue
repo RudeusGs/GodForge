@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
-import { useRoute } from 'vue-router';
+import { computed, onMounted, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import {
     deliveryApi,
@@ -18,8 +18,10 @@ import { workspaceError } from '@/features/workspace/workspaceState';
 import { formatLocaleDate } from '@/i18n';
 import ResourceState from '@/components/workspace/ResourceState.vue';
 import GfBadge from '@/components/ui/GfBadge.vue';
+import TaskDependencyGraphPanel from '@/components/delivery/TaskDependencyGraphPanel.vue';
 
 const route = useRoute();
+const router = useRouter();
 const { t } = useI18n();
 const context = useWorkspaceContext();
 
@@ -45,7 +47,7 @@ const progress = ref<ProjectProgress | null>(null);
 const history = ref<ProgressSnapshotPoint[]>([]);
 const workItems = ref<WorkItemSummary[]>([]);
 
-const activeTab = ref<'roadmap' | 'plan' | 'progress'>('roadmap');
+const activeTab = ref<'roadmap' | 'plan' | 'progress' | 'cpm'>('roadmap');
 const collapsedMilestones = ref<Record<string, boolean>>({});
 
 const busy = ref(false);
@@ -293,6 +295,18 @@ async function captureSnapshot() {
     } catch (cause) { actionError.value = workspaceError(cause); } finally { busy.value = false; }
 }
 
+watch(
+    () => [route.query.tab, route.query.milestone],
+    ([tabQ]) => {
+        if (typeof tabQ === 'string' && ['roadmap', 'plan', 'progress', 'cpm'].includes(tabQ)) {
+            activeTab.value = tabQ as typeof activeTab.value;
+        } else if (tabQ === 'milestones' || tabQ === 'sprints') {
+            activeTab.value = 'roadmap';
+        }
+    },
+    { immediate: true },
+);
+
 onMounted(() => { void init(); });
 </script>
 
@@ -311,6 +325,7 @@ onMounted(() => { void init(); });
                         <button type="button" class="rounded px-2.5 py-1" :class="activeTab === 'roadmap' ? 'bg-[var(--gf-surface)] font-semibold text-[var(--gf-brand)]' : 'text-[var(--gf-text-secondary)]'" @click="activeTab = 'roadmap'">{{ t('delivery.planning.tabRoadmap') }}</button>
                         <button type="button" class="rounded px-2.5 py-1" :class="activeTab === 'plan' ? 'bg-[var(--gf-surface)] font-semibold text-[var(--gf-brand)]' : 'text-[var(--gf-text-secondary)]'" @click="activeTab = 'plan'">{{ t('delivery.planning.tabPlan') }}</button>
                         <button type="button" class="rounded px-2.5 py-1" :class="activeTab === 'progress' ? 'bg-[var(--gf-surface)] font-semibold text-[var(--gf-brand)]' : 'text-[var(--gf-text-secondary)]'" @click="activeTab = 'progress'">{{ t('delivery.planning.tabProgress') }}</button>
+                        <button type="button" class="rounded px-2.5 py-1" :class="activeTab === 'cpm' ? 'bg-[var(--gf-surface)] font-semibold text-[var(--gf-brand)]' : 'text-[var(--gf-text-secondary)]'" @click="activeTab = 'cpm'">{{ t('delivery.cpm.tabLabel') }}</button>
                     </div>
                     <button v-if="perms.canManageMilestones.value" type="button" class="gf-btn-primary text-xs" @click="showNewMilestone = !showNewMilestone">
                         + {{ t('delivery.planning.newMilestone') }}
@@ -320,6 +335,14 @@ onMounted(() => { void init(); });
 
             <p v-if="actionError" role="alert" class="rounded-md border border-[var(--gf-danger)]/40 bg-[var(--gf-danger-soft)] px-3.5 py-2 text-xs text-[var(--gf-danger)]">{{ actionError }}</p>
             <p v-if="actionSuccess" role="status" class="rounded-md border border-[var(--gf-success)]/40 bg-[var(--gf-success-soft)] px-3.5 py-2 text-xs text-[var(--gf-success)]">{{ actionSuccess }}</p>
+
+            <!-- CPM & Schedule Impact Preview Tab -->
+            <section v-if="activeTab === 'cpm'" class="workspace-panel">
+                <TaskDependencyGraphPanel
+                    :project-id="projectId"
+                    @select-item="(k) => router.push({ name: 'projectWorkItems', params: { organizationId: orgId, projectId }, query: { item: k } })"
+                />
+            </section>
 
             <!-- Explainable Progress Strip -->
             <section v-if="progress" class="workspace-panel space-y-3">

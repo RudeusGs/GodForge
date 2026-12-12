@@ -1799,6 +1799,18 @@ namespace GodForge.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
+                    b.Property<Guid?>("ActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("actor_user_id");
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasDefaultValue("system")
+                        .HasColumnName("category");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamptz")
                         .HasColumnName("created_at");
@@ -1807,6 +1819,12 @@ namespace GodForge.Infrastructure.Persistence.Migrations
                         .HasMaxLength(160)
                         .HasColumnType("character varying(160)")
                         .HasColumnName("dedupe_key");
+
+                    b.Property<bool>("IsArchived")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_archived");
 
                     b.Property<bool>("IsRead")
                         .HasColumnType("boolean")
@@ -1822,9 +1840,32 @@ namespace GodForge.Infrastructure.Persistence.Migrations
                         .HasColumnType("text")
                         .HasColumnName("message");
 
+                    b.Property<string>("PayloadJson")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasDefaultValue("{}")
+                        .HasColumnName("payload_json");
+
                     b.Property<Guid?>("ProjectId")
                         .HasColumnType("uuid")
                         .HasColumnName("project_id");
+
+                    b.Property<DateTimeOffset?>("ReadAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("read_at");
+
+                    b.Property<string>("Severity")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasDefaultValue("info")
+                        .HasColumnName("severity");
+
+                    b.Property<DateTimeOffset?>("SupersededAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("superseded_at");
 
                     b.Property<string>("Title")
                         .IsRequired()
@@ -1834,8 +1875,8 @@ namespace GodForge.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("Type")
                         .IsRequired()
-                        .HasMaxLength(40)
-                        .HasColumnType("character varying(40)")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)")
                         .HasColumnName("type");
 
                     b.Property<Guid>("UserId")
@@ -1859,6 +1900,10 @@ namespace GodForge.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("UserId", "IsRead")
                         .HasDatabaseName("ix_notifications_user_read");
+
+                    b.HasIndex("UserId", "IsArchived", "Category", "CreatedAt")
+                        .IsDescending(false, false, false, true)
+                        .HasDatabaseName("ix_notifications_user_cat_archived");
 
                     b.ToTable("notifications", "collab");
                 });
@@ -2984,6 +3029,12 @@ namespace GodForge.Infrastructure.Persistence.Migrations
                         .HasColumnType("jsonb")
                         .HasColumnName("default_non_code_acceptance_policy_json");
 
+                    b.Property<int>("DueSoonWindowDays")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(3)
+                        .HasColumnName("due_soon_window_days");
+
                     b.Property<string>("EstimationUnit")
                         .IsRequired()
                         .HasMaxLength(32)
@@ -3075,9 +3126,30 @@ namespace GodForge.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
+                    b.Property<decimal>("AvailabilityPercent")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("numeric(5,2)")
+                        .HasDefaultValue(100m)
+                        .HasColumnName("availability_percent");
+
+                    b.Property<string>("AvailabilityStatus")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)")
+                        .HasDefaultValue("available")
+                        .HasColumnName("availability_status");
+
                     b.Property<Guid>("ProjectId")
                         .HasColumnType("uuid")
                         .HasColumnName("project_id");
+
+                    b.Property<string>("SkillsJson")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasDefaultValue("[]")
+                        .HasColumnName("skills_json");
 
                     b.Property<string>("Unit")
                         .IsRequired()
@@ -3096,6 +3168,13 @@ namespace GodForge.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("UserId")
                         .HasColumnType("uuid")
                         .HasColumnName("user_id");
+
+                    b.Property<int>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("version");
 
                     b.Property<decimal>("WeeklyCapacityEffort")
                         .HasColumnType("numeric(10,2)")
@@ -3855,6 +3934,10 @@ namespace GodForge.Infrastructure.Persistence.Migrations
                         .HasColumnType("date")
                         .HasColumnName("due_date");
 
+                    b.Property<decimal?>("EstimatedDurationDays")
+                        .HasColumnType("numeric(6,2)")
+                        .HasColumnName("estimated_duration_days");
+
                     b.Property<decimal?>("EstimatedEffort")
                         .HasColumnType("numeric(10,2)")
                         .HasColumnName("estimated_effort");
@@ -3921,9 +4004,23 @@ namespace GodForge.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(300)")
                         .HasColumnName("reassignment_reason");
 
+                    b.Property<string>("RelatedModuleKeysJson")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasDefaultValue("[]")
+                        .HasColumnName("related_module_keys_json");
+
                     b.Property<Guid>("ReporterUserId")
                         .HasColumnType("uuid")
                         .HasColumnName("reporter_user_id");
+
+                    b.Property<string>("RequiredSkillsJson")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasDefaultValue("[]")
+                        .HasColumnName("required_skills_json");
 
                     b.Property<Guid?>("ReviewerUserId")
                         .HasColumnType("uuid")
@@ -3996,6 +4093,9 @@ namespace GodForge.Infrastructure.Persistence.Migrations
                     b.HasIndex("SprintId")
                         .HasDatabaseName("ix_work_items_sprint_id");
 
+                    b.HasIndex("ProjectId", "DueDate")
+                        .HasDatabaseName("ix_work_items_project_due_date");
+
                     b.HasIndex("ProjectId", "Key")
                         .IsUnique()
                         .HasDatabaseName("ux_work_items_project_key");
@@ -4003,12 +4103,18 @@ namespace GodForge.Infrastructure.Persistence.Migrations
                     b.HasIndex("ProjectId", "MilestoneId")
                         .HasDatabaseName("ix_work_items_project_milestone");
 
+                    b.HasIndex("ProjectId", "ParentWorkItemId")
+                        .HasDatabaseName("ix_work_items_project_parent");
+
                     b.HasIndex("ProjectId", "PrimaryAssigneeUserId")
                         .HasDatabaseName("ix_work_items_project_assignee");
 
                     b.HasIndex("ProjectId", "SequenceNumber")
                         .IsUnique()
                         .HasDatabaseName("ux_work_items_project_seq");
+
+                    b.HasIndex("ProjectId", "SprintId")
+                        .HasDatabaseName("ix_work_items_project_sprint");
 
                     b.HasIndex("ProjectId", "Status", "BoardColumnOrder")
                         .HasDatabaseName("ix_work_items_project_status");
@@ -4255,6 +4361,9 @@ namespace GodForge.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("TargetWorkItemId")
                         .HasDatabaseName("ix_work_item_dependencies_target");
+
+                    b.HasIndex("ProjectId", "RelationType")
+                        .HasDatabaseName("ix_work_item_dependencies_project_rel");
 
                     b.HasIndex("SourceWorkItemId", "TargetWorkItemId", "RelationType")
                         .IsUnique()

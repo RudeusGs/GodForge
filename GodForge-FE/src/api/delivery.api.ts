@@ -323,6 +323,14 @@ export interface WorkItemSummary {
     boardColumnOrder: number;
     version: number;
     updatedAt: string;
+    estimatedDurationDays?: number | null;
+    requiredSkills?: string[];
+    relatedModuleKeys?: string[];
+    subtaskCount?: number;
+    subtaskCompletedCount?: number;
+    linkedPrStatus?: string | null;
+    deadlineBucket?: string | null;
+    daysUntilDue?: number | null;
 }
 
 export interface WorkItemChecklist {
@@ -573,6 +581,24 @@ export interface MilestoneProgress {
     progressState: string;
 }
 
+export interface ExecutionProgressBreakdown {
+    backlogEffort: number;
+    readyEffort: number;
+    inProgressEffort: number;
+    pendingReviewEffort: number;
+    changesRequestedEffort: number;
+    pendingAcceptanceEffort: number;
+    acceptedEffort: number;
+    backlogCount: number;
+    readyCount: number;
+    inProgressCount: number;
+    pendingReviewCount: number;
+    changesRequestedCount: number;
+    pendingAcceptanceCount: number;
+    acceptedCount: number;
+    executionActivityPercent?: number | null;
+}
+
 export interface ProjectProgress {
     progressState: 'tracked' | 'not_planned' | string;
     estimationMethod: string;
@@ -603,6 +629,8 @@ export interface ProjectProgress {
     overdueItemCount: number;
     blockedItemCount: number;
     milestones: MilestoneProgress[];
+    unapprovedBacklogCount?: number;
+    executionBreakdown?: ExecutionProgressBreakdown | null;
 }
 
 export interface ProgressSnapshotPoint {
@@ -639,6 +667,15 @@ export interface MemberWorkload {
     activeItemCount: number;
     overdueItemCount: number;
     pendingReviewRequestCount: number;
+    capacityState?: 'unconfigured' | 'zero' | 'available' | 'fully_allocated' | 'overallocated' | string;
+    windowCapacityEffort?: number | null;
+    remainingCapacityEffort?: number | null;
+    utilizationPercent?: number | null;
+    skills?: string[];
+    availabilityStatus?: string;
+    availabilityPercent?: number;
+    version?: number;
+    unestimatedActiveCount?: number;
 }
 
 export interface TeamWorkload {
@@ -646,6 +683,13 @@ export interface TeamWorkload {
     estimationUnit: string;
     capacityDisclosure: string;
     members: MemberWorkload[];
+    windowMode?: string;
+    windowStartDate?: string | null;
+    windowEndDate?: string | null;
+    windowWeeks?: number;
+    windowTargetId?: string | null;
+    windowTargetName?: string | null;
+    deduplicatedParentCount?: number;
 }
 
 export interface MyWorkItemEntry {
@@ -654,6 +698,11 @@ export interface MyWorkItemEntry {
     organizationId: string;
     workItem: WorkItemSummary;
     actionReason: string;
+    actionReasonKey?: string;
+    deadlineBucket?: string;
+    daysUntilDue?: number | null;
+    projectTimezone?: string;
+    isCollaborator?: boolean;
 }
 
 export interface MyWorkReviewEntry {
@@ -664,6 +713,24 @@ export interface MyWorkReviewEntry {
     reviewerStatus: string;
 }
 
+export interface MyWorkMentionEntry {
+    projectId: string;
+    projectName: string;
+    organizationId: string;
+    thread: ReviewThread;
+    target?: import('./collaboration.api').NotificationTarget | null;
+}
+
+export interface MyWorkCounts {
+    assignedTotal: number;
+    dueSoonTotal: number;
+    overdueTotal: number;
+    blockedTotal: number;
+    actionRequiredTotal: number;
+    requestedReviewsTotal: number;
+    mentionedDiscussionsTotal: number;
+}
+
 export interface MyWorkSummary {
     assignedWork: MyWorkItemEntry[];
     dueSoon: MyWorkItemEntry[];
@@ -672,6 +739,13 @@ export interface MyWorkSummary {
     actionRequired: MyWorkItemEntry[];
     requestedReviews: MyWorkReviewEntry[];
     mentionedDiscussions: ReviewThread[];
+    counts?: MyWorkCounts | null;
+    mentionEntries?: MyWorkMentionEntry[] | null;
+    page?: number;
+    pageSize?: number;
+    hasMoreAssigned?: boolean;
+    hasMoreReviews?: boolean;
+    hasMoreMentions?: boolean;
 }
 
 export interface ProjectDeliveryPolicy {
@@ -693,6 +767,7 @@ export interface ProjectDeliveryPolicy {
     workItemKeyPrefix: string;
     version: number;
     allowSingleMemberSelfAcceptance?: boolean;
+    dueSoonWindowDays?: number;
 }
 
 export interface ProjectMemberDelegation {
@@ -703,6 +778,21 @@ export interface ProjectMemberDelegation {
     grantedBy: string;
     grantedAt: string;
     isActive: boolean;
+}
+
+export interface ProjectRiskItem {
+    riskId: string;
+    category: string;
+    priorityRank: number;
+    severity: 'critical' | 'warning' | 'info' | string;
+    whatKey: string;
+    whyKey: string;
+    impactKey: string;
+    actionKey: string;
+    params: Record<string, string>;
+    ownerUserId?: string | null;
+    ownerDisplayName?: string | null;
+    target: import('./collaboration.api').NotificationTarget;
 }
 
 export interface OwnerDeliveryDashboardSummary {
@@ -728,6 +818,171 @@ export interface OwnerDeliveryDashboardSummary {
     unapprovedBacklogCount?: number;
     recentlyMergedPrCount?: number;
     branchUnresolvedFindingCount?: number;
+    remainingEffort?: number;
+    blockedEffort?: number;
+    overdueEffort?: number;
+    addedScopeEffort?: number;
+    removedScopeEffort?: number;
+    activeSprintName?: string | null;
+    activeSprintProgressPercent?: number | null;
+    executionBreakdown?: ExecutionProgressBreakdown | null;
+    risks?: ProjectRiskItem[] | null;
+}
+
+export interface ScoreExplanation {
+    key: string;
+    params: Record<string, string>;
+}
+
+export interface AssignmentCandidate {
+    userId: string;
+    displayName: string;
+    role: string;
+    totalScore: number;
+    dataCompletenessPercent: number;
+    confidenceLevel: 'high' | 'medium' | 'low' | string;
+    capacityFitScore: number;
+    skillMatchScore: number;
+    moduleFamiliarityScore: number;
+    scheduleAvailabilityScore: number;
+    capacityConfigured: boolean;
+    capacityState: string;
+    currentActiveEffort: number;
+    projectedEffortAfterAssign: number;
+    effectiveWindowCapacity?: number | null;
+    capacityUnit: string;
+    availabilityStatus: string;
+    availabilityPercent: number;
+    matchedSkills: string[];
+    missingSkills: string[];
+    explanations: ScoreExplanation[];
+}
+
+export interface ReviewerCandidate {
+    userId: string;
+    displayName: string;
+    role: string;
+    totalScore: number;
+    dataCompletenessPercent: number;
+    pendingReviewCount: number;
+    reviewsInRelatedModules: number;
+    availabilityStatus: string;
+    explanations: ScoreExplanation[];
+}
+
+export interface WorkItemRecommendations {
+    workItemId: string;
+    workItemKey: string;
+    windowLabel: string;
+    methodologyDisclosure: string;
+    assigneeRecommendations: AssignmentCandidate[];
+    reviewerRecommendations: ReviewerCandidate[];
+}
+
+export interface TaskDependencyGraphNode {
+    workItemId: string;
+    key: string;
+    title: string;
+    type: string;
+    status: string;
+    priority: string;
+    assigneeUserId?: string | null;
+    assigneeDisplayName?: string | null;
+    milestoneId?: string | null;
+    milestoneTitle?: string | null;
+    startDate?: string | null;
+    dueDate?: string | null;
+    durationDays?: number | null;
+    durationSource: string;
+    hasDuration: boolean;
+    isBlocked: boolean;
+    earliestStartDay?: number | null;
+    earliestFinishDay?: number | null;
+    latestStartDay?: number | null;
+    latestFinishDay?: number | null;
+    totalFloatDays?: number | null;
+    freeFloatDays?: number | null;
+    isCritical: boolean;
+    projectedStartDate?: string | null;
+    projectedFinishDate?: string | null;
+    upstreamBlockerCount: number;
+    downstreamDependentCount: number;
+    affectedMilestoneIds: string[];
+}
+
+export interface TaskDependencyGraphEdge {
+    dependencyId: string;
+    sourceWorkItemId: string;
+    sourceKey: string;
+    targetWorkItemId: string;
+    targetKey: string;
+    relationType: string;
+    isBlocking: boolean;
+    isCriticalEdge: boolean;
+}
+
+export interface MilestoneScheduleSummary {
+    milestoneId: string;
+    title: string;
+    targetDate?: string | null;
+    projectedFinishDate?: string | null;
+    projectedFinishDay?: number | null;
+    slipDays?: number | null;
+    isAtRisk: boolean;
+    criticalWorkItemKeys: string[];
+}
+
+export interface TaskDependencyGraph {
+    cpmStatus: string;
+    isCpmReliable: boolean;
+    methodologyDisclosure: string;
+    scheduleAnchorDate: string;
+    projectMinimumDurationDays?: number | null;
+    projectedProjectFinishDate?: string | null;
+    totalActiveNodes: number;
+    nodesWithDuration: number;
+    nodesMissingDuration: number;
+    deduplicatedParentCount: number;
+    excludedCancelledCount: number;
+    hasCycle: boolean;
+    cycleWorkItemKeys: string[];
+    criticalPaths: string[][];
+    nodes: TaskDependencyGraphNode[];
+    edges: TaskDependencyGraphEdge[];
+    milestoneSchedules: MilestoneScheduleSummary[];
+}
+
+export interface ScheduleImpactMilestoneDelta {
+    milestoneId: string;
+    title: string;
+    targetDate?: string | null;
+    baselineProjectedFinishDate?: string | null;
+    simulatedProjectedFinishDate?: string | null;
+    slipDeltaDays?: number | null;
+    breachesTargetDate: boolean;
+}
+
+export interface ScheduleImpactPreview {
+    workItemKey: string;
+    baselineDurationDays: number;
+    simulatedDurationDays: number;
+    delayDays: number;
+    wasCritical: boolean;
+    becomesCritical: boolean;
+    baselineProjectDurationDays?: number | null;
+    simulatedProjectDurationDays?: number | null;
+    projectDurationDeltaDays: number;
+    baselineProjectFinishDate?: string | null;
+    simulatedProjectFinishDate?: string | null;
+    affectedDownstreamKeys: string[];
+    impactedMilestones: ScheduleImpactMilestoneDelta[];
+    methodologyDisclosure: string;
+}
+
+export interface BulkAssignWorkItemsResult {
+    succeededCount: number;
+    failedCount: number;
+    results: { key: string; succeeded: boolean; errorCode?: string | null; errorMessage?: string | null; newVersion?: number | null }[];
 }
 
 export interface NotificationPreferenceItem {
@@ -891,6 +1146,9 @@ export const deliveryApi = {
         labels?: string[];
         acceptanceCriteria?: string[];
         isInApprovedPlan?: boolean | null;
+        estimatedDurationDays?: number | null;
+        requiredSkills?: string[];
+        relatedModuleKeys?: string[];
     }): Promise<ApiResponse<WorkItemDetail>> {
         return baseApi.post(`/projects/${projectId}/work-items`, payload);
     },
@@ -938,6 +1196,21 @@ export const deliveryApi = {
     },
     listSavedFilters(projectId: string): Promise<ApiResponse<WorkItemSavedFilter[]>> {
         return baseApi.get(`/projects/${projectId}/work-items/saved-filters`);
+    },
+    getWorkItemDependencyGraph(projectId: string): Promise<ApiResponse<TaskDependencyGraph>> {
+        return baseApi.get(`/projects/${projectId}/work-items/dependency-graph`);
+    },
+    getWorkItemRecommendations(projectId: string, key: string, params?: { windowMode?: string; targetId?: string }): Promise<ApiResponse<WorkItemRecommendations>> {
+        return baseApi.get(`/projects/${projectId}/work-items/${encodeURIComponent(key)}/recommendations`, { params });
+    },
+    bulkAssignWorkItems(projectId: string, payload: { items: { key: string; expectedVersion: number }[]; primaryAssigneeUserId?: string | null; changeReason?: string | null }): Promise<ApiResponse<BulkAssignWorkItemsResult>> {
+        return baseApi.post(`/projects/${projectId}/work-items/bulk-assign`, payload);
+    },
+    previewScheduleImpact(projectId: string, payload: { workItemKey: string; delayDays?: number | null; simulatedDurationDays?: number | null }): Promise<ApiResponse<ScheduleImpactPreview>> {
+        return baseApi.post(`/projects/${projectId}/planning/schedule-impact-preview`, payload);
+    },
+    getProjectRisks(projectId: string): Promise<ApiResponse<ProjectRiskItem[]>> {
+        return baseApi.get(`/projects/${projectId}/risks`);
     },
     createSavedFilter(projectId: string, payload: { name: string; isShared: boolean; filterJson: string }): Promise<ApiResponse<WorkItemSavedFilter>> {
         return baseApi.post(`/projects/${projectId}/work-items/saved-filters`, payload);
@@ -995,17 +1268,24 @@ export const deliveryApi = {
     captureProgressSnapshot(projectId: string): Promise<ApiResponse<ProgressSnapshotPoint>> {
         return baseApi.post(`/projects/${projectId}/progress/snapshot`, {});
     },
-    getWorkload(projectId: string): Promise<ApiResponse<TeamWorkload>> {
-        return baseApi.get(`/projects/${projectId}/workload`);
+    getWorkload(projectId: string, params?: { windowMode?: string; targetId?: string; startDate?: string; endDate?: string }): Promise<ApiResponse<TeamWorkload>> {
+        return baseApi.get(`/projects/${projectId}/workload`, { params });
     },
-    setMemberCapacity(projectId: string, userId: string, payload: { weeklyCapacityEffort: number; unit: string }): Promise<ApiResponse<MemberWorkload>> {
+    setMemberCapacity(projectId: string, userId: string, payload: {
+        weeklyCapacityEffort: number;
+        unit: string;
+        skills?: string[];
+        availabilityStatus?: string;
+        availabilityPercent?: number;
+        expectedVersion?: number;
+    }): Promise<ApiResponse<MemberWorkload>> {
         return baseApi.put(`/projects/${projectId}/workload/capacity/${userId}`, payload);
     },
-    getGlobalMyWork(): Promise<ApiResponse<MyWorkSummary>> {
-        return baseApi.get('/my-work');
+    getGlobalMyWork(params?: { status?: string; priority?: string; deadlineBucket?: string; search?: string; page?: number; pageSize?: number }): Promise<ApiResponse<MyWorkSummary>> {
+        return baseApi.get('/my-work', { params });
     },
-    getProjectMyWork(projectId: string): Promise<ApiResponse<MyWorkSummary>> {
-        return baseApi.get(`/projects/${projectId}/my-work`);
+    getProjectMyWork(projectId: string, params?: { status?: string; priority?: string; deadlineBucket?: string; search?: string; page?: number; pageSize?: number }): Promise<ApiResponse<MyWorkSummary>> {
+        return baseApi.get(`/projects/${projectId}/my-work`, { params });
     },
     getDeliveryPolicy(projectId: string): Promise<ApiResponse<ProjectDeliveryPolicy>> {
         return baseApi.get(`/projects/${projectId}/delivery-policy`);

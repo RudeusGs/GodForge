@@ -60,11 +60,14 @@ public sealed class WorkItem : BaseAuditableEntity
     public DateOnly? StartDate { get; private set; }
     public DateOnly? DueDate { get; private set; }
     public decimal? EstimatedEffort { get; private set; }
+    public decimal? EstimatedDurationDays { get; private set; }
     public string EstimationUnit { get; private set; } = "points";
     public Guid? MilestoneId { get; private set; }
     public Guid? SprintId { get; private set; }
     public Guid? ParentWorkItemId { get; private set; }
     public string LabelsJson { get; private set; } = "[]";
+    public string RequiredSkillsJson { get; private set; } = "[]";
+    public string RelatedModuleKeysJson { get; private set; } = "[]";
     public string AcceptanceCriteriaJson { get; private set; } = "[]";
     public bool IsBlocked { get; private set; }
     public string? BlockedReason { get; private set; }
@@ -103,7 +106,10 @@ public sealed class WorkItem : BaseAuditableEntity
         string? labelsJson,
         string? acceptanceCriteriaJson,
         DateTimeOffset now,
-        bool isInApprovedPlan = true)
+        bool isInApprovedPlan = true,
+        decimal? estimatedDurationDays = null,
+        string? requiredSkillsJson = null,
+        string? relatedModuleKeysJson = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         ArgumentException.ThrowIfNullOrWhiteSpace(title);
@@ -134,11 +140,14 @@ public sealed class WorkItem : BaseAuditableEntity
             StartDate = startDate,
             DueDate = dueDate,
             EstimatedEffort = estimatedEffort is > 0 ? estimatedEffort : null,
+            EstimatedDurationDays = estimatedDurationDays is >= 0 ? Math.Round(estimatedDurationDays.Value, 2) : null,
             EstimationUnit = ProjectDeliveryPolicy.NormalizeEstimationUnit(estimationUnit),
             MilestoneId = milestoneId,
             SprintId = sprintId,
             ParentWorkItemId = parentWorkItemId,
             LabelsJson = string.IsNullOrWhiteSpace(labelsJson) ? "[]" : labelsJson,
+            RequiredSkillsJson = string.IsNullOrWhiteSpace(requiredSkillsJson) ? "[]" : requiredSkillsJson,
+            RelatedModuleKeysJson = string.IsNullOrWhiteSpace(relatedModuleKeysJson) ? "[]" : relatedModuleKeysJson,
             AcceptanceCriteriaJson = string.IsNullOrWhiteSpace(acceptanceCriteriaJson) ? "[]" : acceptanceCriteriaJson,
             IsInApprovedPlan = isInApprovedPlan,
             Version = 1,
@@ -177,7 +186,11 @@ public sealed class WorkItem : BaseAuditableEntity
         int? boardColumnOrder,
         int expectedVersion,
         DateTimeOffset now,
-        bool? isInApprovedPlan = null)
+        bool? isInApprovedPlan = null,
+        decimal? estimatedDurationDays = null,
+        bool updateEstimatedDurationDays = false,
+        string? requiredSkillsJson = null,
+        string? relatedModuleKeysJson = null)
     {
         if (Version != expectedVersion)
             throw new InvalidOperationException("Concurrency conflict on work item.");
@@ -211,10 +224,13 @@ public sealed class WorkItem : BaseAuditableEntity
         if (StartDate.HasValue && DueDate.HasValue && DueDate.Value < StartDate.Value)
             throw new ArgumentException("Due date cannot precede start date.");
         if (updateEstimatedEffort) EstimatedEffort = estimatedEffort is > 0 ? estimatedEffort : null;
+        if (updateEstimatedDurationDays) EstimatedDurationDays = estimatedDurationDays is >= 0 ? Math.Round(estimatedDurationDays.Value, 2) : null;
         if (updateMilestone) MilestoneId = milestoneId;
         if (updateSprint) SprintId = sprintId;
         if (updateParent) ParentWorkItemId = parentWorkItemId;
         if (labelsJson is not null) LabelsJson = string.IsNullOrWhiteSpace(labelsJson) ? "[]" : labelsJson;
+        if (requiredSkillsJson is not null) RequiredSkillsJson = string.IsNullOrWhiteSpace(requiredSkillsJson) ? "[]" : requiredSkillsJson;
+        if (relatedModuleKeysJson is not null) RelatedModuleKeysJson = string.IsNullOrWhiteSpace(relatedModuleKeysJson) ? "[]" : relatedModuleKeysJson;
         if (acceptanceCriteriaJson is not null) AcceptanceCriteriaJson = string.IsNullOrWhiteSpace(acceptanceCriteriaJson) ? "[]" : acceptanceCriteriaJson;
         if (excludeFromProgress.HasValue) ExcludeFromProgress = excludeFromProgress.Value;
         if (isInApprovedPlan.HasValue) IsInApprovedPlan = isInApprovedPlan.Value;

@@ -18,8 +18,15 @@ public sealed class NotificationsController(
     private Guid ActorId => RequireActorId(currentUser);
 
     [HttpGet]
-    public async Task<IActionResult> List([FromQuery] bool unreadOnly = false, [FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken ct = default)
-        => HandleResult(await mediator.Send(new ListNotificationsQuery(ActorId, unreadOnly, page, pageSize), ct));
+    public async Task<IActionResult> List(
+        [FromQuery] bool unreadOnly = false,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 20,
+        [FromQuery] string? category = null,
+        [FromQuery] Guid? projectId = null,
+        [FromQuery] bool includeArchived = false,
+        CancellationToken ct = default)
+        => HandleResult(await mediator.Send(new ListNotificationsQuery(ActorId, unreadOnly, page, pageSize, category, projectId, includeArchived), ct));
 
     [HttpGet("unread-count")]
     public async Task<IActionResult> UnreadCount(CancellationToken ct)
@@ -30,10 +37,28 @@ public sealed class NotificationsController(
         return Ok(new ApiResponse<object> { Data = new { unreadCount = count }, Meta = new ApiMeta { CorrelationId = CorrelationId } });
     }
 
+    [HttpGet("action-required")]
+    public async Task<IActionResult> ActionRequired([FromQuery] Guid? projectId = null, [FromQuery] int limit = 50, CancellationToken ct = default)
+        => HandleResult(await mediator.Send(new GetActionRequiredQuery(ActorId, projectId, limit), ct));
+
     [HttpPost("{notificationId:guid}/read")]
     public async Task<IActionResult> MarkRead(Guid notificationId, CancellationToken ct)
     {
         var res = await mediator.Send(new MarkNotificationReadCommand(ActorId, notificationId), ct);
+        return res.IsSuccess ? NoContent() : HandleResult(res);
+    }
+
+    [HttpPost("{notificationId:guid}/unread")]
+    public async Task<IActionResult> MarkUnread(Guid notificationId, CancellationToken ct)
+    {
+        var res = await mediator.Send(new MarkNotificationUnreadCommand(ActorId, notificationId), ct);
+        return res.IsSuccess ? NoContent() : HandleResult(res);
+    }
+
+    [HttpPost("{notificationId:guid}/archive")]
+    public async Task<IActionResult> Archive(Guid notificationId, CancellationToken ct)
+    {
+        var res = await mediator.Send(new ArchiveNotificationCommand(ActorId, notificationId), ct);
         return res.IsSuccess ? NoContent() : HandleResult(res);
     }
 

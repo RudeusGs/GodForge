@@ -1,8 +1,14 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch, inject, provide, type InjectionKey } from 'vue';
 import { useRouter } from 'vue-router';
-import { collaborationApi, type NotificationItem } from '@/api/collaboration.api';
+import {
+    collaborationApi,
+    type ActionRequiredSummary,
+    type NotificationItem,
+    type NotificationTarget,
+} from '@/api/collaboration.api';
 import { organizationsApi, type IncomingInvitation } from '@/api/workspace/organizations.api';
 import { projectsApi } from '@/api/workspace/projects.api';
+import { resolveNotificationRoute, resolveTargetRoute } from '@/features/workspace/deepLinks';
 import { notifyWorkspaceChanged, workspaceError, workspaceRevision } from '@/features/workspace/workspaceState';
 import { useRealtimeSubscription } from '@/features/realtime/workspaceRealtime';
 
@@ -10,6 +16,7 @@ function createInbox() {
     const router = useRouter();
     const items = ref<NotificationItem[]>([]);
     const invitations = ref<IncomingInvitation[]>([]);
+    const actionRequired = ref<ActionRequiredSummary | null>(null);
     const unread = ref(0);
     const invitationCount = ref(0);
     const notificationTotal = ref(0);
@@ -17,10 +24,12 @@ function createInbox() {
     const invitationPage = ref(1);
     const pageSize = 15;
     const unreadOnly = ref(false);
+    const categoryFilter = ref<string>('all');
     const loading = ref(false);
     const busy = ref('');
     const error = ref('');
     const invitationError = ref('');
+    const actionRequiredCount = computed(() => actionRequired.value?.totalCount ?? 0);
     const count = computed(() => unread.value + invitationCount.value);
     let generation = 0;
     let disposed = false;
@@ -30,10 +39,16 @@ function createInbox() {
         if (disposed) return;
         const gen = ++generation;
         loading.value = true;
-        const [notifications, unreadResult, incoming] = await Promise.allSettled([
-            collaborationApi.listNotifications({ unreadOnly: unreadOnly.value, page: page.value, pageSize }),
+        const [notifications, unreadResult, incoming, actionReqResult] = await Promise.allSettled([
+            collaborationApi.listNotifications({
+                unreadOnly: unreadOnly.value,
+                category: categoryFilter.value !== 'all' ? categoryFilter.value : undefined,
+                page: page.value,
+                pageSize,
+            }),
             collaborationApi.listNotifications({ unreadOnly: true, page: 1, pageSize: 1 }),
             organizationsApi.incoming(invitationPage.value, pageSize),
+            collaborationApi.getActionRequired({ limit: 30 }),
         ]);
         if (disposed || gen !== generation) return;
         if (notifications.status === 'fulfilled') {
@@ -48,6 +63,9 @@ function createInbox() {
             invitationCount.value = incoming.value.meta?.totalCount ?? invitations.value.length;
             invitationError.value = '';
         } else invitationError.value = workspaceError(incoming.reason);
+        if (actionReqResult.status === 'fulfilled') {
+            actionRequired.value = actionReqResult.value.data ?? null;
+        }
         loading.value = false;
         const maxPage = Math.max(1, Math.ceil(notificationTotal.value / pageSize));
         const maxInvitationPage = Math.max(1, Math.ceil(invitationCount.value / pageSize));
@@ -66,10 +84,25 @@ function createInbox() {
         void refresh();
     }
     function setUnreadOnly(value: boolean) { unreadOnly.value = value; page.value = 1; void refresh(); }
+    function setCategoryFilter(value: string) { categoryFilter.value = value || 'all'; page.value = 1; void refresh(); }
     async function markRead(id: string) {
         if (busy.value) return;
         busy.value = id;
         try { await collaborationApi.markNotificationRead(id); await refresh(); }
+        catch (cause) { error.value = workspaceError(cause); }
+        finally { busy.value = ''; }
+    }
+    async function markUnread(id: string) {
+        if (busy.value) return;
+        busy.value = id;
+        try { await collaborationApi.markNotificationUnread(id); await refresh(); }
+        catch (cause) { error.value = workspaceError(cause); }
+        finally { busy.value = ''; }
+    }
+    async function archive(id: string) {
+        if (busy.value) return;
+        busy.value = id;
+        try { await collaborationApi.archiveNotification(id); await refresh(); }
         catch (cause) { error.value = workspaceError(cause); }
         finally { busy.value = ''; }
     }
@@ -80,54 +113,25 @@ function createInbox() {
         catch (cause) { error.value = workspaceError(cause); }
         finally { busy.value = ''; }
     }
+    async function openTarget(target: NotificationTarget): Promise<boolean> {
+        const location = resolveTargetRoute(target, target.organizationId, target.projectId);
+        if (!location) return false;
+        await router.push(location);
+        return true;
+    }
     async function openNotification(item: NotificationItem): Promise<boolean> {
         if (busy.value || !item.projectId) return false;
         busy.value = item.id;
         try {
-            // Never navigate to an arbitrary server-provided URL. Resolve the current authorized project first.
-            const { data: project } = await projectsApi.get(item.projectId);
-            const params = { organizationId: project.organizationId, projectId: project.id };
-            const findingPrefix = `/projects/${item.projectId}/findings/`;
-            const workItemPrefix = `/projects/${item.projectId}/work-items/`;
-            const prPrefix = `/projects/${item.projectId}/pull-requests/`;
-            const type = item.type ?? '';
-
-            let routeName = 'projectDetail';
-            let query: Record<string, string> = {};
-
-            if (type === 'finding_assigned' || type === 'finding_commented' || item.link?.startsWith(findingPrefix)) {
-                routeName = 'projectFindings';
-                const key = item.link?.startsWith(findingPrefix) ? decodeURIComponent(item.link.slice(findingPrefix.length)) : '';
-                if (key) query = { finding: key };
-            } else if (
-                type.startsWith('work_item_') ||
-                type.startsWith('acceptance_') ||
-                type === 'dependency_resolved' ||
-                type === 'deadline_upcoming' ||
-                type === 'member_reassignment_required' ||
-                item.link?.startsWith(workItemPrefix)
-            ) {
-                routeName = 'projectWorkItems';
-                const key = item.link?.startsWith(workItemPrefix) ? decodeURIComponent(item.link.slice(workItemPrefix.length)) : '';
-                if (key) query = { workItem: key };
-                else if (type === 'member_reassignment_required') query = { needsReassignment: 'true' };
-            } else if (
-                type.startsWith('pr_') ||
-                type.startsWith('review_') ||
-                type === 'changes_requested' ||
-                item.link?.startsWith(prPrefix)
-            ) {
-                routeName = 'projectPullRequests';
-                const prId = item.link?.startsWith(prPrefix) ? decodeURIComponent(item.link.slice(prPrefix.length)) : '';
-                if (prId) query = { pr: prId };
-            } else if (type.startsWith('milestone_')) {
-                routeName = 'projectPlanning';
-            } else if (type.startsWith('discussion_') || type === 'mention') {
-                routeName = 'projectRepository';
+            // Always verify current authorized project (or use verified organizationId from backend projection).
+            let organizationId = item.organizationId ?? '';
+            if (!organizationId) {
+                const { data: project } = await projectsApi.get(item.projectId);
+                organizationId = project.organizationId;
             }
-
+            const location = resolveNotificationRoute(item, organizationId, item.projectId);
             if (!item.isRead) await collaborationApi.markNotificationRead(item.id);
-            await router.push({ name: routeName, params, query });
+            await router.push(location);
             await refresh();
             return true;
         } catch (cause) { error.value = workspaceError(cause); return false; }
@@ -146,11 +150,20 @@ function createInbox() {
         } catch (cause) { invitationError.value = workspaceError(cause); }
         finally { busy.value = ''; }
     }
-    useRealtimeSubscription({ eventTypes: ['notification.created'], debounceMs: 250, onEvent: refreshVisible });
+    useRealtimeSubscription({
+        eventTypes: ['notification.created', 'work_item.updated', 'pull_request.updated'],
+        debounceMs: 250,
+        onEvent: refreshVisible,
+    });
     watch(workspaceRevision, refreshVisible);
     onMounted(() => { void refresh(); document.addEventListener('visibilitychange', refreshVisible); timer = setInterval(refreshVisible, 30000); });
     onBeforeUnmount(() => { disposed = true; generation++; if (timer) clearInterval(timer); document.removeEventListener('visibilitychange', refreshVisible); });
-    return { items, invitations, unread, invitationCount, notificationTotal, page, invitationPage, pageSize, unreadOnly, count, loading, busy, error, invitationError, refresh, changePage, setUnreadOnly, markRead, markAll, openNotification, accept };
+    return {
+        items, invitations, actionRequired, actionRequiredCount, unread, invitationCount, notificationTotal,
+        page, invitationPage, pageSize, unreadOnly, categoryFilter, count, loading, busy, error, invitationError,
+        refresh, changePage, setUnreadOnly, setCategoryFilter, markRead, markUnread, archive, markAll,
+        openNotification, openTarget, accept,
+    };
 }
 const key: InjectionKey<ReturnType<typeof createInbox>> = Symbol('workspace-inbox');
 export function provideWorkspaceInbox() { const inbox = createInbox(); provide(key, inbox); return inbox; }

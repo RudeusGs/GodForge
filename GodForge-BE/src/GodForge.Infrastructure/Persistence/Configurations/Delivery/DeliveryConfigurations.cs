@@ -31,6 +31,7 @@ public sealed class ProjectDeliveryPolicyConfiguration : IEntityTypeConfiguratio
         builder.Property(x => x.ProjectTimezone).HasColumnName("project_timezone").HasMaxLength(64).IsRequired();
         builder.Property(x => x.EstimationUnit).HasColumnName("estimation_unit").HasMaxLength(32).IsRequired();
         builder.Property(x => x.WorkItemKeyPrefix).HasColumnName("work_item_key_prefix").HasMaxLength(16).IsRequired();
+        builder.Property(x => x.DueSoonWindowDays).HasColumnName("due_soon_window_days").HasDefaultValue(3);
         builder.Property(x => x.AllowSingleMemberSelfAcceptance).HasColumnName("allow_single_member_self_acceptance").HasDefaultValue(false);
         builder.Property(x => x.Version).HasColumnName("version").IsConcurrencyToken().HasDefaultValue(1);
         builder.Property(x => x.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz").IsRequired();
@@ -327,11 +328,14 @@ public sealed class WorkItemConfiguration : IEntityTypeConfiguration<WorkItem>
         builder.Property(x => x.StartDate).HasColumnName("start_date").HasColumnType("date");
         builder.Property(x => x.DueDate).HasColumnName("due_date").HasColumnType("date");
         builder.Property(x => x.EstimatedEffort).HasColumnName("estimated_effort").HasColumnType("numeric(10,2)");
+        builder.Property(x => x.EstimatedDurationDays).HasColumnName("estimated_duration_days").HasColumnType("numeric(6,2)");
         builder.Property(x => x.EstimationUnit).HasColumnName("estimation_unit").HasMaxLength(32).IsRequired();
         builder.Property(x => x.MilestoneId).HasColumnName("milestone_id").HasColumnType("uuid");
         builder.Property(x => x.SprintId).HasColumnName("sprint_id").HasColumnType("uuid");
         builder.Property(x => x.ParentWorkItemId).HasColumnName("parent_work_item_id").HasColumnType("uuid");
         builder.Property(x => x.LabelsJson).HasColumnName("labels_json").HasColumnType("jsonb").IsRequired();
+        builder.Property(x => x.RequiredSkillsJson).HasColumnName("required_skills_json").HasColumnType("jsonb").HasDefaultValue("[]").IsRequired();
+        builder.Property(x => x.RelatedModuleKeysJson).HasColumnName("related_module_keys_json").HasColumnType("jsonb").HasDefaultValue("[]").IsRequired();
         builder.Property(x => x.AcceptanceCriteriaJson).HasColumnName("acceptance_criteria_json").HasColumnType("jsonb").IsRequired();
         builder.Property(x => x.IsBlocked).HasColumnName("is_blocked");
         builder.Property(x => x.BlockedReason).HasColumnName("blocked_reason").HasMaxLength(500);
@@ -357,6 +361,9 @@ public sealed class WorkItemConfiguration : IEntityTypeConfiguration<WorkItem>
         builder.HasIndex(x => new { x.ProjectId, x.Status, x.BoardColumnOrder }).HasDatabaseName("ix_work_items_project_status");
         builder.HasIndex(x => new { x.ProjectId, x.PrimaryAssigneeUserId }).HasDatabaseName("ix_work_items_project_assignee");
         builder.HasIndex(x => new { x.ProjectId, x.MilestoneId }).HasDatabaseName("ix_work_items_project_milestone");
+        builder.HasIndex(x => new { x.ProjectId, x.ParentWorkItemId }).HasDatabaseName("ix_work_items_project_parent");
+        builder.HasIndex(x => new { x.ProjectId, x.DueDate }).HasDatabaseName("ix_work_items_project_due_date");
+        builder.HasIndex(x => new { x.ProjectId, x.SprintId }).HasDatabaseName("ix_work_items_project_sprint");
     }
 }
 
@@ -435,6 +442,7 @@ public sealed class WorkItemDependencyConfiguration : IEntityTypeConfiguration<W
         builder.HasOne<WorkItem>().WithMany().HasForeignKey(x => x.TargetWorkItemId).OnDelete(DeleteBehavior.Cascade);
         builder.HasIndex(x => new { x.SourceWorkItemId, x.TargetWorkItemId, x.RelationType }).IsUnique().HasDatabaseName("ux_work_item_dependencies_triple");
         builder.HasIndex(x => x.TargetWorkItemId).HasDatabaseName("ix_work_item_dependencies_target");
+        builder.HasIndex(x => new { x.ProjectId, x.RelationType }).HasDatabaseName("ix_work_item_dependencies_project_rel");
     }
 }
 
@@ -620,6 +628,10 @@ public sealed class ProjectMemberCapacityConfiguration : IEntityTypeConfiguratio
         builder.Property(x => x.UserId).HasColumnName("user_id").HasColumnType("uuid").IsRequired();
         builder.Property(x => x.WeeklyCapacityEffort).HasColumnName("weekly_capacity_effort").HasColumnType("numeric(10,2)");
         builder.Property(x => x.Unit).HasColumnName("unit").HasMaxLength(32).IsRequired();
+        builder.Property(x => x.SkillsJson).HasColumnName("skills_json").HasColumnType("jsonb").HasDefaultValue("[]").IsRequired();
+        builder.Property(x => x.AvailabilityStatus).HasColumnName("availability_status").HasMaxLength(24).HasDefaultValue("available").IsRequired();
+        builder.Property(x => x.AvailabilityPercent).HasColumnName("availability_percent").HasColumnType("numeric(5,2)").HasDefaultValue(100m);
+        builder.Property(x => x.Version).HasColumnName("version").IsConcurrencyToken().HasDefaultValue(1);
         builder.Property(x => x.UpdatedBy).HasColumnName("updated_by").HasColumnType("uuid").IsRequired();
         builder.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz").IsRequired();
 

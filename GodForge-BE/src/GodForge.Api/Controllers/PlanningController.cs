@@ -86,12 +86,28 @@ public sealed class PlanningController(IDeliveryPlatformService delivery, ICurre
     // --- Team Workload & Capacity ---
 
     [HttpGet("workload")]
-    public async Task<IActionResult> GetWorkload(Guid projectId, CancellationToken ct)
-        => HandleResult(await delivery.GetTeamWorkloadAsync(projectId, ActorId, ct));
+    public async Task<IActionResult> GetWorkload(
+        Guid projectId,
+        [FromQuery] string? windowMode = null,
+        [FromQuery] Guid? targetId = null,
+        [FromQuery] DateOnly? startDate = null,
+        [FromQuery] DateOnly? endDate = null,
+        CancellationToken ct = default)
+        => HandleResult(await delivery.GetTeamWorkloadAsync(projectId, ActorId, windowMode, targetId, startDate, endDate, ct));
 
     [HttpPut("workload/capacity/{userId:guid}")]
     public async Task<IActionResult> SetCapacity(Guid projectId, Guid userId, [FromBody] SetMemberCapacityRequestDto request, CancellationToken ct)
         => HandleResult(await delivery.SetMemberCapacityAsync(projectId, ActorId, userId, request, ct));
+
+    // --- Schedule Impact Preview & Project Risks ---
+
+    [HttpPost("planning/schedule-impact-preview")]
+    public async Task<IActionResult> PreviewScheduleImpact(Guid projectId, [FromBody] ScheduleImpactPreviewRequestDto request, CancellationToken ct)
+        => HandleResult(await delivery.PreviewScheduleImpactAsync(projectId, ActorId, request, ct));
+
+    [HttpGet("risks")]
+    public async Task<IActionResult> GetProjectRisks(Guid projectId, CancellationToken ct)
+        => HandleResult(await delivery.GetProjectRisksAsync(projectId, ActorId, ct));
 
     // --- Delivery Policy & Delegations ---
 

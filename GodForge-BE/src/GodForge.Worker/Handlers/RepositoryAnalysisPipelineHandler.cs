@@ -185,6 +185,9 @@ public sealed class RepositoryAnalysisPipelineHandler
             if (_operations is not null)
                 await _operations.AddEventAsync(JobEvent.Create(job.Id, "job_completed", 100, "Repository analysis completed.", null, _clock.UtcNow), executionToken);
             await _unitOfWork.SaveChangesAsync(executionToken);
+
+            await EmitAnalysisCompletionNotificationsAsync(message, job, deterministicResult, CancellationToken.None);
+
             if (_realtime is not null)
             {
                 await _realtime.PublishAsync(new WorkspaceRealtimeEvent("job.updated", message.ProjectId, null, job.Id, "Completed", 100, "job_completed"), CancellationToken.None);
@@ -350,9 +353,206 @@ public sealed class RepositoryAnalysisPipelineHandler
             "Repository analysis failed after the allowed attempts.",
             _clock.UtcNow);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
+        await EmitAnalysisFailureNotificationsAsync(message, failedJob, CancellationToken.None);
         if (_realtime is not null)
             await _realtime.PublishAsync(new WorkspaceRealtimeEvent("job.updated", message.ProjectId, null, failedJob.Id, "DeadLettered", failedJob.Progress, ErrorCode: "REPOSITORY_ANALYSIS_FAILED"), CancellationToken.None);
         return JobExecutionResult.DeadLetter();
+    }
+
+    private async Task EmitAnalysisCompletionNotificationsAsync(
+        RepositoryAnalysisJobMessage message,
+        Job job,
+        RepositoryDeterministicStageResult deterministicResult,
+        CancellationToken ct)
+    {
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetService<GodForge.Infrastructure.Persistence.GodForgeDbContext>();
+            if (db is null) return;
+
+            var project = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.FirstOrDefaultAsync(
+                Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AsNoTracking(db.Projects),
+                p => p.Id == message.ProjectId && p.DeletedAt == null && p.Status == ProjectStatus.Active, ct);
+            if (project is null) return;
+
+            var activeMembers = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.ToListAsync(
+                from pm in Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AsNoTracking(db.ProjectMembers)
+                join om in Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AsNoTracking(db.OrganizationMembers)
+                    on new { project.OrganizationId, pm.UserId } equals new { om.OrganizationId, om.UserId }
+                where pm.ProjectId == project.Id && pm.Status == MembershipStatus.Active && om.Status == MembershipStatus.Active
+                select new { pm.UserId, pm.Role }, ct);
+
+            if (activeMembers.Count == 0) return;
+            var activeIds = activeMembers.Select(m => m.UserId).ToHashSet();
+
+            var latestReport = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.FirstOrDefaultAsync(
+                Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AsNoTracking(db.HealthReports)
+                    .Where(r => r.ProjectId == project.Id && r.JobId == job.Id)
+                    .OrderByDescending(r => r.CreatedAt), ct);
+            var criticalCount = latestReport?.CriticalCount ?? deterministicResult.Deterministic.Findings.Count(f => f.Severity == "critical");
+            var score = latestReport?.Score ?? 100;
+            var shortSha = deterministicResult.Sync.CommitSha.Length >= 8 ? deterministicResult.Sync.CommitSha[..8] : deterministicResult.Sync.CommitSha;
+            var branch = deterministicResult.Sync.Branch ?? "main";
+            var now = _clock.UtcNow;
+
+            var optedOut = (await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.ToListAsync(
+                Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AsNoTracking(db.NotificationPreferences)
+                    .Where(p => activeIds.Contains(p.UserId) && !p.InApp)
+                    .Select(p => new { p.UserId, p.EventType }), ct))
+                .Select(x => (x.UserId, x.EventType))
+                .ToHashSet();
+
+            var notifiedUsers = new HashSet<Guid>();
+
+            // 1. analysis_completed -> requester (if active) or active owners/maintainers.
+            var completedRecipients = new HashSet<Guid>();
+            if (job.TriggeredBy.HasValue && activeIds.Contains(job.TriggeredBy.Value))
+                completedRecipients.Add(job.TriggeredBy.Value);
+            foreach (var m in activeMembers.Where(x => x.Role is ProjectRole.ProjectOwner or ProjectRole.Maintainer))
+                completedRecipients.Add(m.UserId);
+
+            var jobTarget = new GodForge.Application.Features.Delivery.Services.CanonicalNotificationCatalog.NotificationTargetDto(
+                "job", project.OrganizationId, project.Id, job.Id.ToString(), shortSha, BranchName: branch, CommitSha: deterministicResult.Sync.CommitSha);
+            var jobLink = GodForge.Application.Features.Delivery.Services.CanonicalNotificationCatalog.BuildCanonicalLink(jobTarget);
+
+            foreach (var uid in completedRecipients)
+            {
+                if (optedOut.Contains((uid, "analysis_completed"))) continue;
+                var dedupe = $"analysis_completed:{job.Id:N}:{uid:N}";
+                if (await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AnyAsync(
+                    Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AsNoTracking(db.Notifications),
+                    n => n.UserId == uid && n.DedupeKey == dedupe, ct))
+                    continue;
+
+                var payload = GodForge.Application.Features.Delivery.Services.CanonicalNotificationCatalog.SerializePayload(
+                    "analysis_completed",
+                    new Dictionary<string, string> { ["branch"] = branch, ["commit"] = shortSha, ["score"] = score.ToString() },
+                    jobTarget,
+                    "open_job");
+                db.Notifications.Add(GodForge.Domain.Entities.Collab.Notification.Create(
+                    uid, project.Id, "analysis_completed",
+                    $"Analysis completed ({branch} @ {shortSha})",
+                    $"Health score: {score}/100 ({criticalCount} critical findings).",
+                    jobLink, now, dedupe, "analysis", "success", payload));
+                notifiedUsers.Add(uid);
+            }
+
+            // 2. critical_finding_detected -> active owners & maintainers when critical findings exist.
+            if (criticalCount > 0)
+            {
+                var findingTarget = new GodForge.Application.Features.Delivery.Services.CanonicalNotificationCatalog.NotificationTargetDto(
+                    "finding", project.OrganizationId, project.Id, BranchName: branch, CommitSha: deterministicResult.Sync.CommitSha);
+                var findingLink = GodForge.Application.Features.Delivery.Services.CanonicalNotificationCatalog.BuildCanonicalLink(findingTarget);
+                foreach (var m in activeMembers.Where(x => x.Role is ProjectRole.ProjectOwner or ProjectRole.Maintainer))
+                {
+                    if (optedOut.Contains((m.UserId, "critical_finding_detected"))) continue;
+                    var dedupe = $"critical_finding:{job.Id:N}:{m.UserId:N}";
+                    if (await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AnyAsync(
+                        Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AsNoTracking(db.Notifications),
+                        n => n.UserId == m.UserId && n.DedupeKey == dedupe, ct))
+                        continue;
+
+                    var payload = GodForge.Application.Features.Delivery.Services.CanonicalNotificationCatalog.SerializePayload(
+                        "critical_finding_detected",
+                        new Dictionary<string, string> { ["count"] = criticalCount.ToString(), ["branch"] = branch, ["commit"] = shortSha },
+                        findingTarget,
+                        "open_finding");
+                    db.Notifications.Add(GodForge.Domain.Entities.Collab.Notification.Create(
+                        m.UserId, project.Id, "critical_finding_detected",
+                        $"{criticalCount} critical finding(s) detected on {branch}",
+                        $"Static analysis on {shortSha} detected {criticalCount} critical finding(s).",
+                        findingLink, now, dedupe, "analysis", "critical", payload));
+                    notifiedUsers.Add(m.UserId);
+                }
+            }
+
+            if (notifiedUsers.Count > 0)
+            {
+                await db.SaveChangesAsync(ct);
+                if (_realtime is not null)
+                {
+                    foreach (var uid in notifiedUsers)
+                        await _realtime.PublishAsync(new WorkspaceRealtimeEvent("notification.created", ProjectId: project.Id, UserId: uid, Timestamp: now), ct);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Non-fatal error emitting analysis completion notifications for job {JobId}.", job.Id);
+        }
+    }
+
+    private async Task EmitAnalysisFailureNotificationsAsync(RepositoryAnalysisJobMessage message, Job failedJob, CancellationToken ct)
+    {
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetService<GodForge.Infrastructure.Persistence.GodForgeDbContext>();
+            if (db is null) return;
+
+            var project = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.FirstOrDefaultAsync(
+                Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AsNoTracking(db.Projects),
+                p => p.Id == message.ProjectId && p.DeletedAt == null && p.Status == ProjectStatus.Active, ct);
+            if (project is null) return;
+
+            var activeMembers = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.ToListAsync(
+                from pm in Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AsNoTracking(db.ProjectMembers)
+                join om in Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AsNoTracking(db.OrganizationMembers)
+                    on new { project.OrganizationId, pm.UserId } equals new { om.OrganizationId, om.UserId }
+                where pm.ProjectId == project.Id && pm.Status == MembershipStatus.Active && om.Status == MembershipStatus.Active
+                select new { pm.UserId, pm.Role }, ct);
+
+            var activeIds = activeMembers.Select(m => m.UserId).ToHashSet();
+            var recipients = new HashSet<Guid>();
+            if (failedJob.TriggeredBy.HasValue && activeIds.Contains(failedJob.TriggeredBy.Value))
+                recipients.Add(failedJob.TriggeredBy.Value);
+            foreach (var m in activeMembers.Where(x => x.Role is ProjectRole.ProjectOwner or ProjectRole.Maintainer))
+                recipients.Add(m.UserId);
+
+            if (recipients.Count == 0) return;
+
+            var now = _clock.UtcNow;
+            var jobTarget = new GodForge.Application.Features.Delivery.Services.CanonicalNotificationCatalog.NotificationTargetDto(
+                "job", project.OrganizationId, project.Id, failedJob.Id.ToString());
+            var jobLink = GodForge.Application.Features.Delivery.Services.CanonicalNotificationCatalog.BuildCanonicalLink(jobTarget);
+            var notified = new HashSet<Guid>();
+
+            foreach (var uid in recipients)
+            {
+                var dedupe = $"analysis_failed:{failedJob.Id:N}:{uid:N}";
+                if (await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AnyAsync(
+                    Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AsNoTracking(db.Notifications),
+                    n => n.UserId == uid && n.DedupeKey == dedupe, ct))
+                    continue;
+
+                var payload = GodForge.Application.Features.Delivery.Services.CanonicalNotificationCatalog.SerializePayload(
+                    "analysis_failed",
+                    new Dictionary<string, string> { ["jobId"] = failedJob.Id.ToString("N")[..8] },
+                    jobTarget,
+                    "open_job");
+                db.Notifications.Add(GodForge.Domain.Entities.Collab.Notification.Create(
+                    uid, project.Id, "analysis_failed",
+                    "Repository analysis failed",
+                    "Repository analysis failed after maximum retry attempts.",
+                    jobLink, now, dedupe, "analysis", "critical", payload));
+                notified.Add(uid);
+            }
+
+            if (notified.Count > 0)
+            {
+                await db.SaveChangesAsync(ct);
+                if (_realtime is not null)
+                {
+                    foreach (var uid in notified)
+                        await _realtime.PublishAsync(new WorkspaceRealtimeEvent("notification.created", ProjectId: project.Id, UserId: uid, Timestamp: now), ct);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Non-fatal error emitting analysis failure notifications for job {JobId}.", failedJob.Id);
+        }
     }
 
     private async Task ScheduleRetryAfterShutdownAsync(

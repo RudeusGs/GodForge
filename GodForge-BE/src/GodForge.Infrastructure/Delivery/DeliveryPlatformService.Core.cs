@@ -220,7 +220,27 @@ public sealed partial class DeliveryPlatformService(
         return matched.ToList();
     }
 
-    private async Task SendAuthorizedNotificationAsync(
+    private async Task<Guid?> GetProjectOrganizationIdAsync(Guid projectId, CancellationToken ct)
+        => await db.Projects.AsNoTracking()
+            .Where(p => p.Id == projectId)
+            .Select(p => (Guid?)p.OrganizationId)
+            .FirstOrDefaultAsync(ct);
+
+    private static string ResolvePreferenceLookupKey(string eventType) => eventType switch
+    {
+        "discussion_mention" => "discussion_mentioned",
+        "discussion_reply" => "discussion_replied",
+        "review_requested" => "pr_review_requested",
+        "review_submitted" => "pr_review_submitted",
+        "changes_requested" => "pr_changes_requested",
+        "deadline_upcoming" => "work_item_due_soon",
+        "acceptance_requested" => "work_item_awaiting_acceptance",
+        "milestone_completed" => "milestone_accepted",
+        "member_reassignment_required" => "member_access_revoked",
+        _ => eventType
+    };
+
+    private Task<bool> SendAuthorizedNotificationAsync(
         Guid recipientUserId,
         Guid projectId,
         string eventType,
@@ -229,25 +249,111 @@ public sealed partial class DeliveryPlatformService(
         string link,
         string? dedupeKey,
         CancellationToken ct)
+        => SendAuthorizedNotificationAsync(
+            recipientUserId,
+            projectId,
+            eventType,
+            title,
+            message,
+            link,
+            dedupeKey,
+            actorUserId: null,
+            payloadParams: null,
+            target: null,
+            actionType: null,
+            severityOverride: null,
+            ct: ct);
+
+    private async Task<bool> SendAuthorizedNotificationAsync(
+        Guid recipientUserId,
+        Guid projectId,
+        string eventType,
+        string title,
+        string message,
+        string? link,
+        string? dedupeKey,
+        Guid? actorUserId,
+        IReadOnlyDictionary<string, string>? payloadParams,
+        CanonicalNotificationCatalog.NotificationTargetDto? target,
+        string? actionType = null,
+        string? severityOverride = null,
+        CancellationToken ct = default)
     {
+        // Never self-notify the actor who triggered the event.
+        if (actorUserId.HasValue && actorUserId.Value == recipientUserId)
+            return false;
+
         // Never send project information to a user whose membership has been revoked.
         if (!await IsActiveProjectMemberAsync(projectId, recipientUserId, ct))
-            return;
+            return false;
 
-        // Respect notification preferences (defaults to InApp=true if user hasn't opted out).
+        var canonicalEventType = ResolvePreferenceLookupKey(eventType);
+        var def = CanonicalNotificationCatalog.Resolve(canonicalEventType);
+
+        // Respect notification preferences (check both canonical and legacy event key).
         var pref = await db.NotificationPreferences.AsNoTracking()
-            .FirstOrDefaultAsync(p => p.UserId == recipientUserId && p.EventType == eventType, ct);
+            .FirstOrDefaultAsync(
+                p => p.UserId == recipientUserId && (p.EventType == canonicalEventType || p.EventType == eventType),
+                ct);
         if (pref is not null && !pref.InApp)
-            return;
+            return false;
 
-        if (!string.IsNullOrWhiteSpace(dedupeKey))
+        var normalizedDedupe = string.IsNullOrWhiteSpace(dedupeKey) ? null : dedupeKey.Trim();
+        if (normalizedDedupe is not null)
         {
+            // Guard against both same-transaction local duplicates and existing DB rows.
+            if (db.Notifications.Local.Any(n => n.UserId == recipientUserId && string.Equals(n.DedupeKey, normalizedDedupe, StringComparison.Ordinal)))
+                return false;
+
             var exists = await db.Notifications.AsNoTracking()
-                .AnyAsync(n => n.UserId == recipientUserId && n.DedupeKey == dedupeKey, ct);
-            if (exists) return;
+                .AnyAsync(n => n.UserId == recipientUserId && n.DedupeKey == normalizedDedupe, ct);
+            if (exists) return false;
         }
 
-        db.Notifications.Add(Notification.Create(recipientUserId, projectId, eventType, title, message, link, clock.UtcNow, dedupeKey));
+        if (target is not null && !target.OrganizationId.HasValue)
+        {
+            var orgId = await GetProjectOrganizationIdAsync(projectId, ct);
+            if (orgId.HasValue)
+                target = target with { OrganizationId = orgId };
+        }
+
+        var canonicalLink = CanonicalNotificationCatalog.BuildCanonicalLink(target) ?? link;
+        var payloadJson = CanonicalNotificationCatalog.SerializePayload(
+            canonicalEventType,
+            payloadParams,
+            target,
+            actionType);
+
+        db.Notifications.Add(Notification.Create(
+            recipientUserId,
+            projectId,
+            canonicalEventType,
+            title,
+            message,
+            canonicalLink,
+            clock.UtcNow,
+            normalizedDedupe,
+            def.Category,
+            severityOverride ?? def.DefaultSeverity,
+            payloadJson,
+            actorUserId));
+        return true;
+    }
+
+    private async Task SupersedeStaleDeadlineRemindersAsync(Guid projectId, Guid workItemId, CancellationToken ct)
+    {
+        var prefix = CanonicalDeadlinePolicy.BuildDeadlineDedupePrefix("wi", workItemId);
+        var legacyPrefix1 = $"deadline_upcoming:{workItemId:N}:";
+        var legacyPrefix2 = $"work_item_overdue:{workItemId:N}:";
+        var now = clock.UtcNow;
+
+        var stale = await db.Notifications
+            .Where(n => n.ProjectId == projectId && n.SupersededAt == null && n.DedupeKey != null &&
+                (n.DedupeKey.StartsWith(prefix) || n.DedupeKey.StartsWith(legacyPrefix1) || n.DedupeKey.StartsWith(legacyPrefix2)))
+            .ToListAsync(ct);
+
+        foreach (var n in stale)
+            n.Supersede(now);
     }
 
     private async Task PublishRealtimeAsync(string eventType, Guid? projectId = null, Guid? userId = null, CancellationToken ct = default)

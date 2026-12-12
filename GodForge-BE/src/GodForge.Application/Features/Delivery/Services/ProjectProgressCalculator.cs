@@ -27,6 +27,23 @@ public static class ProjectProgressCalculator
         decimal? OfficialProgressPercent,
         string ProgressState);
 
+    public sealed record ExecutionProgressBreakdownDto(
+        decimal BacklogEffort,
+        decimal ReadyEffort,
+        decimal InProgressEffort,
+        decimal PendingReviewEffort,
+        decimal ChangesRequestedEffort,
+        decimal PendingAcceptanceEffort,
+        decimal AcceptedEffort,
+        int BacklogCount,
+        int ReadyCount,
+        int InProgressCount,
+        int PendingReviewCount,
+        int ChangesRequestedCount,
+        int PendingAcceptanceCount,
+        int AcceptedCount,
+        decimal? ExecutionActivityPercent);
+
     public sealed record ProjectProgressDto(
         string ProgressState,
         string EstimationMethod,
@@ -57,23 +74,11 @@ public static class ProjectProgressCalculator
         int OverdueItemCount,
         int BlockedItemCount,
         IReadOnlyList<MilestoneProgressDto> Milestones,
-        int UnapprovedBacklogCount = 0);
+        int UnapprovedBacklogCount = 0,
+        ExecutionProgressBreakdownDto? ExecutionBreakdown = null);
 
     public static DateOnly ResolveProjectDate(DateTimeOffset utcNow, string? timezoneId)
-    {
-        if (!string.IsNullOrWhiteSpace(timezoneId))
-        {
-            try
-            {
-                var tz = TimeZoneInfo.FindSystemTimeZoneById(timezoneId.Trim());
-                var local = TimeZoneInfo.ConvertTime(utcNow, tz);
-                return DateOnly.FromDateTime(local.DateTime);
-            }
-            catch (TimeZoneNotFoundException) { }
-            catch (InvalidTimeZoneException) { }
-        }
-        return DateOnly.FromDateTime(utcNow.UtcDateTime);
-    }
+        => CanonicalDeadlinePolicy.ResolveProjectDate(utcNow, timezoneId);
 
     public static ProjectProgressDto Calculate(
         IReadOnlyList<WorkItem> allWorkItems,
@@ -173,6 +178,17 @@ public static class ProjectProgressCalculator
         decimal inProgress = 0m;
         decimal reviewPending = 0m;
         decimal awaitingAcceptance = 0m;
+        decimal backlogEffort = 0m;
+        decimal readyEffort = 0m;
+        decimal pureInProgressEffort = 0m;
+        decimal changesRequestedEffort = 0m;
+        int backlogCount = 0;
+        int readyCount = 0;
+        int pureInProgressCount = 0;
+        int reviewPendingCount = 0;
+        int changesRequestedCount = 0;
+        int awaitingAcceptanceCount = 0;
+        int acceptedCount = 0;
         decimal blocked = 0m;
         decimal overdue = 0m;
         decimal reopened = 0m;
@@ -186,18 +202,35 @@ public static class ProjectProgressCalculator
 
             switch (item.Status)
             {
+                case WorkItemStatus.Backlog:
+                    backlogEffort += weight;
+                    backlogCount++;
+                    break;
+                case WorkItemStatus.Ready:
+                    readyEffort += weight;
+                    readyCount++;
+                    break;
                 case WorkItemStatus.Done:
                     accepted += weight;
+                    acceptedCount++;
                     break;
                 case WorkItemStatus.InProgress:
+                    inProgress += weight;
+                    pureInProgressEffort += weight;
+                    pureInProgressCount++;
+                    break;
                 case WorkItemStatus.ChangesRequested:
                     inProgress += weight;
+                    changesRequestedEffort += weight;
+                    changesRequestedCount++;
                     break;
                 case WorkItemStatus.InReview:
                     reviewPending += weight;
+                    reviewPendingCount++;
                     break;
                 case WorkItemStatus.AwaitingAcceptance:
                     awaitingAcceptance += weight;
+                    awaitingAcceptanceCount++;
                     break;
             }
 
@@ -230,8 +263,28 @@ public static class ProjectProgressCalculator
                 cancelledItems.Count,
                 deduplicatedParentCount,
                 milestones,
-                "Total measurable planned effort is 0.");
+                "Total measurable planned effort is 0.",
+                unapprovedBacklogItems.Count);
         }
+
+        var executionStartedEffort = accepted + awaitingAcceptance + reviewPending + inProgress;
+        var executionActivityPct = Math.Clamp(Math.Round((executionStartedEffort / totalPlanned) * 100m, 2, MidpointRounding.AwayFromZero), 0m, 100m);
+        var executionBreakdown = new ExecutionProgressBreakdownDto(
+            backlogEffort,
+            readyEffort,
+            pureInProgressEffort,
+            reviewPending,
+            changesRequestedEffort,
+            awaitingAcceptance,
+            accepted,
+            backlogCount,
+            readyCount,
+            pureInProgressCount,
+            reviewPendingCount,
+            changesRequestedCount,
+            awaitingAcceptanceCount,
+            acceptedCount,
+            executionActivityPct);
 
         var officialPct = Math.Clamp(Math.Round((accepted / totalPlanned) * 100m, 2, MidpointRounding.AwayFromZero), 0m, 100m);
         var baselineEffort = approvedBaseline?.TotalPlannedEffort ?? totalPlanned;
@@ -310,7 +363,8 @@ public static class ProjectProgressCalculator
             OverdueItemCount: overdueItemCount,
             BlockedItemCount: blockedItemCount,
             Milestones: milestoneDtos,
-            UnapprovedBacklogCount: unapprovedBacklogItems.Count);
+            UnapprovedBacklogCount: unapprovedBacklogItems.Count,
+            ExecutionBreakdown: executionBreakdown);
     }
 
     private static decimal? ComputePlannedProgressPercent(
@@ -381,7 +435,8 @@ public static class ProjectProgressCalculator
         int cancelledCount,
         int deduplicatedParents,
         IReadOnlyList<Milestone> milestones,
-        string disclosure)
+        string disclosure,
+        int unapprovedBacklogCount = 0)
         => new(
             ProgressState: "not_planned",
             EstimationMethod: estimationMethod,
@@ -414,5 +469,7 @@ public static class ProjectProgressCalculator
             Milestones: milestones.Select(m => new MilestoneProgressDto(
                 m.Id, m.Title, m.Status.ToString().ToLowerInvariant(), m.StartDate, m.TargetDate,
                 0m, 0m, 0m, 0m, 0, 0, 0, 0, null,
-                m.Status == MilestoneStatus.Cancelled ? "cancelled" : "not_planned")).ToList());
+                m.Status == MilestoneStatus.Cancelled ? "cancelled" : "not_planned")).ToList(),
+            UnapprovedBacklogCount: unapprovedBacklogCount,
+            ExecutionBreakdown: new ExecutionProgressBreakdownDto(0m, 0m, 0m, 0m, 0m, 0m, 0m, 0, 0, 0, 0, 0, 0, 0, null));
 }

@@ -180,7 +180,10 @@ public sealed partial class DeliveryPlatformService
                 SerializeJson(request.Labels ?? []),
                 SerializeJson(request.AcceptanceCriteria ?? []),
                 now,
-                isInApprovedPlan);
+                isInApprovedPlan,
+                request.EstimatedDurationDays,
+                SerializeJson(request.RequiredSkills ?? []),
+                SerializeJson(request.RelatedModuleKeys ?? []));
         }
         catch (ArgumentException ex)
         {
@@ -190,27 +193,34 @@ public sealed partial class DeliveryPlatformService
         db.WorkItems.Add(workItem);
         db.WorkItemStatusHistories.Add(WorkItemStatusHistory.Create(workItem.Id, projectId, "created", WorkItem.ToApiStatus(workItem.Status), actorId, "Created", now));
 
+        var assignedNotified = false;
         if (workItem.PrimaryAssigneeUserId.HasValue && workItem.PrimaryAssigneeUserId.Value != actorId)
         {
-            await SendAuthorizedNotificationAsync(
+            var orgId = await GetProjectOrganizationIdAsync(projectId, ct);
+            var target = new CanonicalNotificationCatalog.NotificationTargetDto("work_item", orgId, projectId, workItem.Id.ToString(), workItem.Key, Tab: "overview");
+            assignedNotified = await SendAuthorizedNotificationAsync(
                 workItem.PrimaryAssigneeUserId.Value,
                 projectId,
                 "work_item_assigned",
                 $"Assigned {workItem.Key}: {workItem.Title}",
                 "You were assigned a new work item.",
-                $"/projects/{projectId}/work?item={Uri.EscapeDataString(workItem.Key)}",
+                CanonicalNotificationCatalog.BuildCanonicalLink(target) ?? $"/projects/{projectId}/work?item={Uri.EscapeDataString(workItem.Key)}",
                 $"wi_assign:{workItem.Id:N}:{workItem.PrimaryAssigneeUserId.Value:N}",
-                ct);
+                actorId,
+                new Dictionary<string, string> { ["key"] = workItem.Key, ["title"] = workItem.Title },
+                target,
+                "start_work_item",
+                ct: ct);
         }
 
         await audit.WriteAuditAsync(actorId, projectId, ActivityActions.WorkItemCreated, "work_item", workItem.Id, "succeeded",
-            new { workItem.Key, workItem.Title, type = WorkItem.ToApiType(workItem.Type), workItem.EstimatedEffort }, ct);
+            new { workItem.Key, workItem.Title, type = WorkItem.ToApiType(workItem.Type), workItem.EstimatedEffort, workItem.EstimatedDurationDays }, ct);
         await activity.WriteAsync(projectId, actorId, ActivityActions.WorkItemCreated, "work_item", workItem.Key, ActivityStatus.Succeeded, correlationId, null, ct);
 
         await db.SaveChangesAsync(ct);
 
-        if (workItem.PrimaryAssigneeUserId.HasValue && workItem.PrimaryAssigneeUserId.Value != actorId)
-            await PublishRealtimeAsync("notification.created", userId: workItem.PrimaryAssigneeUserId.Value, ct: ct);
+        if (assignedNotified && workItem.PrimaryAssigneeUserId.HasValue)
+            await PublishRealtimeAsync("notification.created", projectId: projectId, userId: workItem.PrimaryAssigneeUserId.Value, ct: ct);
         await PublishRealtimeAsync("work_item.updated", projectId: projectId, ct: ct);
 
         return await BuildWorkItemDetailAsync(projectId, workItem, ct);
@@ -346,6 +356,8 @@ public sealed partial class DeliveryPlatformService
         }
 
         var prevAssignee = item.PrimaryAssigneeUserId;
+        var prevDueDate = item.DueDate;
+        var wantsUpdateDuration = request.UpdateEstimatedDurationDays || request.EstimatedDurationDays.HasValue;
         var prevSnapshot = new
         {
             item.WorkflowMode,
@@ -353,6 +365,7 @@ public sealed partial class DeliveryPlatformService
             item.ReviewerUserId,
             item.AcceptanceOwnerUserId,
             item.EstimatedEffort,
+            item.EstimatedDurationDays,
             item.ExcludeFromProgress,
             item.IsInApprovedPlan,
             item.MilestoneId,
@@ -379,24 +392,61 @@ public sealed partial class DeliveryPlatformService
                 request.BoardColumnOrder,
                 request.ExpectedVersion,
                 now,
-                request.IsInApprovedPlan);
+                request.IsInApprovedPlan,
+                request.EstimatedDurationDays,
+                wantsUpdateDuration,
+                request.RequiredSkills is not null ? SerializeJson(request.RequiredSkills) : null,
+                request.RelatedModuleKeys is not null ? SerializeJson(request.RelatedModuleKeys) : null);
         }
         catch (ArgumentException ex)
         {
             return ApplicationError.Validation("VALIDATION_ERROR", ex.Message);
         }
 
+        // Supersede stale deadline reminders whenever DueDate changes.
+        if (wantsUpdateDueDate && item.DueDate != prevDueDate)
+            await SupersedeStaleDeadlineRemindersAsync(projectId, item.Id, ct);
+
+        var orgId = await GetProjectOrganizationIdAsync(projectId, ct);
+        var wiTarget = new CanonicalNotificationCatalog.NotificationTargetDto("work_item", orgId, projectId, item.Id.ToString(), item.Key, Tab: "overview");
+        var notifiedUsers = new List<Guid>();
         if (wantsUpdateAssignee && item.PrimaryAssigneeUserId.HasValue && item.PrimaryAssigneeUserId != prevAssignee && item.PrimaryAssigneeUserId != actorId)
         {
-            await SendAuthorizedNotificationAsync(
+            var ev = prevAssignee.HasValue ? "work_item_reassigned" : "work_item_assigned";
+            if (await SendAuthorizedNotificationAsync(
                 item.PrimaryAssigneeUserId.Value,
                 projectId,
-                prevAssignee.HasValue ? "work_item_reassigned" : "work_item_assigned",
+                ev,
                 $"{(prevAssignee.HasValue ? "Reassigned" : "Assigned")} {item.Key}: {item.Title}",
                 "You are now the primary assignee for this work item.",
-                $"/projects/{projectId}/work?item={Uri.EscapeDataString(item.Key)}",
+                CanonicalNotificationCatalog.BuildCanonicalLink(wiTarget) ?? $"/projects/{projectId}/work?item={Uri.EscapeDataString(item.Key)}",
                 $"wi_assign:{item.Id:N}:{item.PrimaryAssigneeUserId.Value:N}:{item.Version}",
-                ct);
+                actorId,
+                new Dictionary<string, string> { ["key"] = item.Key, ["title"] = item.Title },
+                wiTarget,
+                "start_work_item",
+                ct: ct))
+            {
+                notifiedUsers.Add(item.PrimaryAssigneeUserId.Value);
+            }
+        }
+        if (wantsUpdateAssignee && prevAssignee.HasValue && prevAssignee != item.PrimaryAssigneeUserId && prevAssignee != actorId)
+        {
+            if (await SendAuthorizedNotificationAsync(
+                prevAssignee.Value,
+                projectId,
+                "work_item_unassigned",
+                $"Unassigned {item.Key}: {item.Title}",
+                "You are no longer assigned to this work item.",
+                CanonicalNotificationCatalog.BuildCanonicalLink(wiTarget) ?? $"/projects/{projectId}/work?item={Uri.EscapeDataString(item.Key)}",
+                $"wi_unassign:{item.Id:N}:{prevAssignee.Value:N}:{item.Version}",
+                actorId,
+                new Dictionary<string, string> { ["key"] = item.Key, ["title"] = item.Title },
+                wiTarget,
+                ct: ct))
+            {
+                notifiedUsers.Add(prevAssignee.Value);
+            }
         }
 
         await audit.WriteAuditAsync(actorId, projectId, ActivityActions.WorkItemUpdated, "work_item", item.Id, "succeeded",
@@ -412,6 +462,7 @@ public sealed partial class DeliveryPlatformService
                     item.ReviewerUserId,
                     item.AcceptanceOwnerUserId,
                     item.EstimatedEffort,
+                    item.EstimatedDurationDays,
                     item.ExcludeFromProgress,
                     item.IsInApprovedPlan,
                     item.MilestoneId,
@@ -423,8 +474,8 @@ public sealed partial class DeliveryPlatformService
 
         await db.SaveChangesAsync(ct);
 
-        if (request.UpdateAssignee && item.PrimaryAssigneeUserId.HasValue && item.PrimaryAssigneeUserId != prevAssignee && item.PrimaryAssigneeUserId != actorId)
-            await PublishRealtimeAsync("notification.created", userId: item.PrimaryAssigneeUserId.Value, ct: ct);
+        foreach (var uid in notifiedUsers.Distinct())
+            await PublishRealtimeAsync("notification.created", projectId: projectId, userId: uid, ct: ct);
         await PublishRealtimeAsync("work_item.updated", projectId: projectId, ct: ct);
 
         return await BuildWorkItemDetailAsync(projectId, item, ct);
@@ -522,7 +573,14 @@ public sealed partial class DeliveryPlatformService
                 projectId, item.Id, AcceptanceAction.Reopened, actorId, null, null, "{}", request.Reason ?? "Reopened", now));
         }
 
+        if (target == WorkItemStatus.Cancelled)
+            await SupersedeStaleDeadlineRemindersAsync(projectId, item.Id, ct);
+
         // Notify relevant roles on key workflow gates.
+        var orgId = await GetProjectOrganizationIdAsync(projectId, ct);
+        var wiTarget = new CanonicalNotificationCatalog.NotificationTargetDto(
+            "work_item", orgId, projectId, item.Id.ToString(), item.Key,
+            Tab: target == WorkItemStatus.AwaitingAcceptance ? "acceptance" : "overview");
         var notifiedUsers = new List<Guid>();
         if (target == WorkItemStatus.AwaitingAcceptance)
         {
@@ -531,24 +589,38 @@ public sealed partial class DeliveryPlatformService
                 .Select(m => (Guid?)m.UserId).FirstOrDefaultAsync(ct);
             if (targetOwner.HasValue && targetOwner.Value != actorId)
             {
-                await SendAuthorizedNotificationAsync(
-                    targetOwner.Value, projectId, "acceptance_requested",
+                if (await SendAuthorizedNotificationAsync(
+                    targetOwner.Value, projectId, "work_item_awaiting_acceptance",
                     $"Acceptance requested: {item.Key}",
                     item.Title,
-                    $"/projects/{projectId}/work?item={Uri.EscapeDataString(item.Key)}",
-                    $"wi_accept_req:{item.Id:N}:{item.Version}", ct);
-                notifiedUsers.Add(targetOwner.Value);
+                    CanonicalNotificationCatalog.BuildCanonicalLink(wiTarget) ?? $"/projects/{projectId}/work?item={Uri.EscapeDataString(item.Key)}",
+                    $"wi_accept_req:{item.Id:N}:{item.Version}",
+                    actorId,
+                    new Dictionary<string, string> { ["key"] = item.Key, ["title"] = item.Title },
+                    wiTarget,
+                    "accept_work_item",
+                    ct: ct))
+                {
+                    notifiedUsers.Add(targetOwner.Value);
+                }
             }
         }
         else if (target == WorkItemStatus.ChangesRequested && item.PrimaryAssigneeUserId.HasValue && item.PrimaryAssigneeUserId != actorId)
         {
-            await SendAuthorizedNotificationAsync(
-                item.PrimaryAssigneeUserId.Value, projectId, "changes_requested",
+            if (await SendAuthorizedNotificationAsync(
+                item.PrimaryAssigneeUserId.Value, projectId, "work_item_changes_requested",
                 $"Changes requested on {item.Key}",
                 request.Reason ?? item.Title,
-                $"/projects/{projectId}/work?item={Uri.EscapeDataString(item.Key)}",
-                $"wi_changes:{item.Id:N}:{item.Version}", ct);
-            notifiedUsers.Add(item.PrimaryAssigneeUserId.Value);
+                CanonicalNotificationCatalog.BuildCanonicalLink(wiTarget) ?? $"/projects/{projectId}/work?item={Uri.EscapeDataString(item.Key)}",
+                $"wi_changes:{item.Id:N}:{item.Version}",
+                actorId,
+                new Dictionary<string, string> { ["key"] = item.Key, ["title"] = item.Title },
+                wiTarget,
+                "address_changes",
+                ct: ct))
+            {
+                notifiedUsers.Add(item.PrimaryAssigneeUserId.Value);
+            }
         }
 
         await audit.WriteAuditAsync(actorId, projectId, ActivityActions.WorkItemTransitioned, "work_item", item.Id, "succeeded",
@@ -562,7 +634,7 @@ public sealed partial class DeliveryPlatformService
         notifiedUsers.AddRange(unblockedAssignees);
 
         foreach (var uid in notifiedUsers.Distinct())
-            await PublishRealtimeAsync("notification.created", userId: uid, ct: ct);
+            await PublishRealtimeAsync("notification.created", projectId: projectId, userId: uid, ct: ct);
         await PublishRealtimeAsync("work_item.updated", projectId: projectId, ct: ct);
 
         return await BuildWorkItemDetailAsync(projectId, item, ct);
@@ -1292,14 +1364,23 @@ public sealed partial class DeliveryPlatformService
             projectId, item.Id, AcceptanceAction.Accepted, actorId, recordedCommitSha, recordedPrId, evidence, request.Notes, now, idempotencyKey));
         db.WorkItemStatusHistories.Add(WorkItemStatusHistory.Create(item.Id, projectId, WorkItem.ToApiStatus(prev), "done", actorId, request.Notes ?? "Accepted", now));
 
+        await SupersedeStaleDeadlineRemindersAsync(projectId, item.Id, ct);
+
+        var acceptedNotified = false;
         if (item.PrimaryAssigneeUserId.HasValue && item.PrimaryAssigneeUserId.Value != actorId)
         {
-            await SendAuthorizedNotificationAsync(
+            var orgId = project.OrganizationId;
+            var wiTarget = new CanonicalNotificationCatalog.NotificationTargetDto("work_item", orgId, projectId, item.Id.ToString(), item.Key, Tab: "acceptance");
+            acceptedNotified = await SendAuthorizedNotificationAsync(
                 item.PrimaryAssigneeUserId.Value, projectId, "work_item_accepted",
                 $"Accepted: {item.Key}",
                 item.Title,
-                $"/projects/{projectId}/work?item={Uri.EscapeDataString(item.Key)}",
-                $"wi_accepted:{item.Id:N}:{now:yyyyMMddHHmm}", ct);
+                CanonicalNotificationCatalog.BuildCanonicalLink(wiTarget) ?? $"/projects/{projectId}/work?item={Uri.EscapeDataString(item.Key)}",
+                $"wi_accepted:{item.Id:N}:{now:yyyyMMddHHmm}",
+                actorId,
+                new Dictionary<string, string> { ["key"] = item.Key, ["title"] = item.Title },
+                wiTarget,
+                ct: ct);
         }
 
         await audit.WriteAuditAsync(actorId, projectId, ActivityActions.WorkItemAccepted, "work_item", item.Id, "succeeded",
@@ -1333,9 +1414,9 @@ public sealed partial class DeliveryPlatformService
         }
 
         var unblocked = await RecalculateDependentBlockedStatesAsync(projectId, item.Id, ct);
-        foreach (var uid in unblocked) await PublishRealtimeAsync("notification.created", userId: uid, ct: ct);
-        if (item.PrimaryAssigneeUserId.HasValue && item.PrimaryAssigneeUserId.Value != actorId)
-            await PublishRealtimeAsync("notification.created", userId: item.PrimaryAssigneeUserId.Value, ct: ct);
+        foreach (var uid in unblocked) await PublishRealtimeAsync("notification.created", projectId: projectId, userId: uid, ct: ct);
+        if (acceptedNotified && item.PrimaryAssigneeUserId.HasValue)
+            await PublishRealtimeAsync("notification.created", projectId: projectId, userId: item.PrimaryAssigneeUserId.Value, ct: ct);
         await PublishRealtimeAsync("work_item.updated", projectId: projectId, ct: ct);
 
         return await BuildWorkItemDetailAsync(projectId, item, ct);
@@ -1379,19 +1460,28 @@ public sealed partial class DeliveryPlatformService
         db.WorkItemAcceptances.Add(WorkItemAcceptance.Create(projectId, item.Id, AcceptanceAction.Rejected, actorId, request.TargetCommitSha, request.PullRequestId, "{}", request.Notes, now, idempotencyKey));
         db.WorkItemStatusHistories.Add(WorkItemStatusHistory.Create(item.Id, projectId, WorkItem.ToApiStatus(prev), "changes_requested", actorId, request.Notes, now));
 
+        var rejectNotified = false;
         if (item.PrimaryAssigneeUserId.HasValue && item.PrimaryAssigneeUserId.Value != actorId)
         {
-            await SendAuthorizedNotificationAsync(
-                item.PrimaryAssigneeUserId.Value, projectId, "changes_requested",
+            var wiTarget = new CanonicalNotificationCatalog.NotificationTargetDto("work_item", project.OrganizationId, projectId, item.Id.ToString(), item.Key, Tab: "acceptance");
+            rejectNotified = await SendAuthorizedNotificationAsync(
+                item.PrimaryAssigneeUserId.Value, projectId, "work_item_rejected",
                 $"Acceptance rejected: {item.Key}",
                 request.Notes,
-                $"/projects/{projectId}/work?item={Uri.EscapeDataString(item.Key)}",
-                $"wi_rejected:{item.Id:N}:{now:yyyyMMddHHmm}", ct);
+                CanonicalNotificationCatalog.BuildCanonicalLink(wiTarget) ?? $"/projects/{projectId}/work?item={Uri.EscapeDataString(item.Key)}",
+                $"wi_rejected:{item.Id:N}:{now:yyyyMMddHHmm}",
+                actorId,
+                new Dictionary<string, string> { ["key"] = item.Key, ["title"] = item.Title, ["reason"] = request.Notes },
+                wiTarget,
+                "address_changes",
+                ct: ct);
         }
 
         try { await db.SaveChangesAsync(ct); }
         catch (DbUpdateConcurrencyException) { return ApplicationError.Conflict("CONCURRENCY_CONFLICT", "Work item was updated concurrently."); }
 
+        if (rejectNotified && item.PrimaryAssigneeUserId.HasValue)
+            await PublishRealtimeAsync("notification.created", projectId: projectId, userId: item.PrimaryAssigneeUserId.Value, ct: ct);
         await PublishRealtimeAsync("work_item.updated", projectId: projectId, ct: ct);
         return await BuildWorkItemDetailAsync(projectId, item, ct);
     }
@@ -1434,12 +1524,34 @@ public sealed partial class DeliveryPlatformService
         db.WorkItemAcceptances.Add(WorkItemAcceptance.Create(projectId, item.Id, AcceptanceAction.Reopened, actorId, request.TargetCommitSha, request.PullRequestId, "{}", request.Notes, now, idempotencyKey));
         db.WorkItemStatusHistories.Add(WorkItemStatusHistory.Create(item.Id, projectId, WorkItem.ToApiStatus(prev), "in_progress", actorId, request.Notes, now));
 
+        var reopenNotified = false;
+        if (item.PrimaryAssigneeUserId.HasValue && item.PrimaryAssigneeUserId.Value != actorId)
+        {
+            var wiTarget = new CanonicalNotificationCatalog.NotificationTargetDto("work_item", project.OrganizationId, projectId, item.Id.ToString(), item.Key, Tab: "overview");
+            reopenNotified = await SendAuthorizedNotificationAsync(
+                item.PrimaryAssigneeUserId.Value, projectId, "work_item_reopened",
+                $"Reopened: {item.Key}",
+                request.Notes,
+                CanonicalNotificationCatalog.BuildCanonicalLink(wiTarget) ?? $"/projects/{projectId}/work?item={Uri.EscapeDataString(item.Key)}",
+                $"wi_reopened:{item.Id:N}:{now:yyyyMMddHHmm}",
+                actorId,
+                new Dictionary<string, string> { ["key"] = item.Key, ["title"] = item.Title },
+                wiTarget,
+                ct: ct);
+        }
+
         await audit.WriteAuditAsync(actorId, projectId, ActivityActions.WorkItemReopened, "work_item", item.Id, "succeeded", new { item.Key, request.Notes }, ct);
         await activity.WriteAsync(projectId, actorId, ActivityActions.WorkItemReopened, "work_item", item.Key, ActivityStatus.Succeeded, correlationId, null, ct);
 
         try { await db.SaveChangesAsync(ct); }
         catch (DbUpdateConcurrencyException) { return ApplicationError.Conflict("CONCURRENCY_CONFLICT", "Work item was updated concurrently."); }
 
+        // Recalculate downstream blocked state without revoking any already-accepted downstream work item.
+        var affectedDownstream = await RecalculateDependentBlockedStatesAsync(projectId, item.Id, ct);
+        foreach (var uid in affectedDownstream)
+            await PublishRealtimeAsync("notification.created", projectId: projectId, userId: uid, ct: ct);
+        if (reopenNotified && item.PrimaryAssigneeUserId.HasValue)
+            await PublishRealtimeAsync("notification.created", projectId: projectId, userId: item.PrimaryAssigneeUserId.Value, ct: ct);
         await PublishRealtimeAsync("work_item.updated", projectId: projectId, ct: ct);
         return await BuildWorkItemDetailAsync(projectId, item, ct);
     }
@@ -1767,22 +1879,53 @@ public sealed partial class DeliveryPlatformService
         var notified = new List<Guid>();
         if (dependentIds.Count == 0) return notified;
 
+        var orgId = await GetProjectOrganizationIdAsync(projectId, ct);
         var dependents = await db.WorkItems.Where(w => dependentIds.Contains(w.Id)).ToListAsync(ct);
         foreach (var dep in dependents)
         {
+            // Never revoke historical acceptance of an already Done downstream work item.
+            if (dep.Status == WorkItemStatus.Done) continue;
+
             var wasBlocked = dep.IsBlocked;
             await RecalculateSingleBlockedStateAsync(projectId, dep, ct);
+            var depTarget = new CanonicalNotificationCatalog.NotificationTargetDto("work_item", orgId, projectId, dep.Id.ToString(), dep.Key, Tab: "dependencies");
             if (wasBlocked && !dep.IsBlocked && dep.PrimaryAssigneeUserId.HasValue)
             {
-                await SendAuthorizedNotificationAsync(
+                if (await SendAuthorizedNotificationAsync(
                     dep.PrimaryAssigneeUserId.Value,
                     projectId,
                     "dependency_resolved",
                     $"Unblocked: {dep.Key}",
                     $"All blocking dependencies for '{dep.Title}' are now resolved.",
-                    $"/projects/{projectId}/work?item={Uri.EscapeDataString(dep.Key)}",
-                    $"wi_unblocked:{dep.Id:N}:{clock.UtcNow:yyyyMMddHH}", ct);
-                notified.Add(dep.PrimaryAssigneeUserId.Value);
+                    CanonicalNotificationCatalog.BuildCanonicalLink(depTarget) ?? $"/projects/{projectId}/work?item={Uri.EscapeDataString(dep.Key)}",
+                    $"wi_unblocked:{dep.Id:N}:{clock.UtcNow:yyyyMMddHH}",
+                    actorUserId: null,
+                    payloadParams: new Dictionary<string, string> { ["key"] = dep.Key, ["title"] = dep.Title },
+                    target: depTarget,
+                    actionType: "start_work_item",
+                    ct: ct))
+                {
+                    notified.Add(dep.PrimaryAssigneeUserId.Value);
+                }
+            }
+            else if (!wasBlocked && dep.IsBlocked && dep.PrimaryAssigneeUserId.HasValue)
+            {
+                if (await SendAuthorizedNotificationAsync(
+                    dep.PrimaryAssigneeUserId.Value,
+                    projectId,
+                    "work_item_blocked",
+                    $"Blocked: {dep.Key}",
+                    dep.BlockedReason ?? dep.Title,
+                    CanonicalNotificationCatalog.BuildCanonicalLink(depTarget) ?? $"/projects/{projectId}/work?item={Uri.EscapeDataString(dep.Key)}",
+                    $"wi_blocked:{dep.Id:N}:{clock.UtcNow:yyyyMMddHH}",
+                    actorUserId: null,
+                    payloadParams: new Dictionary<string, string> { ["key"] = dep.Key, ["title"] = dep.Title, ["reason"] = dep.BlockedReason ?? "-" },
+                    target: depTarget,
+                    actionType: "resolve_blocker",
+                    ct: ct))
+                {
+                    notified.Add(dep.PrimaryAssigneeUserId.Value);
+                }
             }
         }
 
@@ -2224,9 +2367,34 @@ public sealed partial class DeliveryPlatformService
             .Select(g => new { Key = g.Key, Count = g.Count() })
             .ToDictionaryAsync(x => x.Key, x => x.Count, StringComparer.OrdinalIgnoreCase, ct);
 
+        var subtaskStats = await db.WorkItems.AsNoTracking()
+            .Where(w => w.ProjectId == projectId && w.ParentWorkItemId != null && ids.Contains(w.ParentWorkItemId.Value) && w.Status != WorkItemStatus.Cancelled)
+            .GroupBy(w => w.ParentWorkItemId!.Value)
+            .Select(g => new { ParentId = g.Key, Total = g.Count(), Done = g.Count(x => x.Status == WorkItemStatus.Done) })
+            .ToDictionaryAsync(x => x.ParentId, ct);
+
+        var linkedPrStatusRows = await (
+            from l in db.WorkItemGitLinks.AsNoTracking()
+            join pr in db.PullRequests.AsNoTracking() on l.PullRequestId equals pr.Id
+            where ids.Contains(l.WorkItemId) && l.PullRequestId != null
+            orderby pr.UpdatedAt descending
+            select new { l.WorkItemId, pr.State }
+        ).ToListAsync(ct);
+        var prStatusByItem = linkedPrStatusRows
+            .GroupBy(x => x.WorkItemId)
+            .ToDictionary(g => g.Key, g => g.First().State.ToString().ToLowerInvariant());
+
+        var policy = await db.ProjectDeliveryPolicies.AsNoTracking().FirstOrDefaultAsync(p => p.ProjectId == projectId, ct);
+        var plan = await db.ProjectPlans.AsNoTracking().FirstOrDefaultAsync(p => p.ProjectId == projectId, ct);
+        var tz = CanonicalDeadlinePolicy.ResolveProjectTimezone(plan, policy);
+        var dueSoonWindow = CanonicalDeadlinePolicy.ResolveDueSoonWindowDays(policy);
+        var today = CanonicalDeadlinePolicy.ResolveProjectDate(clock.UtcNow, tz);
+
         return rows.Select(w =>
         {
             checklistStats.TryGetValue(w.Id, out var cs);
+            subtaskStats.TryGetValue(w.Id, out var st);
+            var dl = CanonicalDeadlinePolicy.ClassifyWorkItem(w.Status, w.DueDate, today, tz, dueSoonWindow);
             return new WorkItemSummaryDto(
                 w.Id, w.ProjectId, w.Key, w.Title, WorkItem.ToApiType(w.Type), WorkItem.ToApiStatus(w.Status),
                 w.Priority, w.WorkflowMode == WorkItemWorkflowMode.Lightweight ? "lightweight" : "code_review",
@@ -2242,7 +2410,15 @@ public sealed partial class DeliveryPlatformService
                 prCounts.GetValueOrDefault(w.Id, 0),
                 findingCounts.GetValueOrDefault(w.Id, 0),
                 discussionCounts.GetValueOrDefault(w.Key, 0),
-                w.BoardColumnOrder, w.Version, w.UpdatedAt, w.IsInApprovedPlan);
+                w.BoardColumnOrder, w.Version, w.UpdatedAt, w.IsInApprovedPlan,
+                w.EstimatedDurationDays,
+                DeserializeStringList(w.RequiredSkillsJson),
+                DeserializeStringList(w.RelatedModuleKeysJson),
+                st?.Total ?? 0,
+                st?.Done ?? 0,
+                prStatusByItem.GetValueOrDefault(w.Id),
+                dl.Bucket,
+                dl.DaysUntilDue);
         }).ToList();
     }
 

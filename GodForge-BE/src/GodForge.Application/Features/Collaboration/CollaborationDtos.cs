@@ -59,7 +59,38 @@ public sealed record NotificationItemDto(
     string Message,
     string? Link,
     bool IsRead,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    string Category = "system",
+    string Severity = "info",
+    string PayloadJson = "{}",
+    Guid? ActorUserId = null,
+    string? ActorDisplayName = null,
+    bool IsArchived = false,
+    DateTimeOffset? ReadAt = null,
+    Guid? OrganizationId = null,
+    string? ProjectName = null);
+
+public sealed record ActionRequiredItemDto(
+    string Id,
+    string ActionType,
+    string Severity,
+    Guid OrganizationId,
+    Guid ProjectId,
+    string ProjectName,
+    string TitleKey,
+    string ReasonKey,
+    IReadOnlyDictionary<string, string> Params,
+    DateTimeOffset? DueOrUpdatedAt,
+    GodForge.Application.Features.Delivery.Services.CanonicalNotificationCatalog.NotificationTargetDto Target);
+
+public sealed record ActionRequiredSummaryDto(
+    int TotalCount,
+    int PendingReviewCount,
+    int AwaitingAcceptanceCount,
+    int ChangesRequestedCount,
+    int OverdueOrDueTodayCount,
+    int BlockedWorkCount,
+    IReadOnlyList<ActionRequiredItemDto> Items);
 
 public sealed record HealthTrendPointDto(
     string CommitSha,
@@ -134,10 +165,21 @@ public interface ICollaborationStore
     Task<FindingState?> GetFindingStateAsync(Guid projectId, string findingKey, CancellationToken ct = default);
     Task AddFindingStatusHistoryAsync(FindingStatusHistory history, CancellationToken ct = default);
     Task AddCommentAsync(Comment comment, CancellationToken ct = default);
-    Task<PagedResult<NotificationItemDto>> GetUserNotificationsAsync(Guid userId, bool unreadOnly, int page, int pageSize, CancellationToken ct = default);
+    Task<PagedResult<NotificationItemDto>> GetUserNotificationsAsync(
+        Guid userId,
+        bool unreadOnly,
+        int page,
+        int pageSize,
+        CancellationToken ct = default,
+        string? category = null,
+        Guid? projectId = null,
+        bool includeArchived = false);
     Task<int> GetUnreadNotificationCountAsync(Guid userId, CancellationToken ct = default);
     Task<bool> MarkNotificationReadAsync(Guid userId, Guid notificationId, CancellationToken ct = default);
+    Task<bool> MarkNotificationUnreadAsync(Guid userId, Guid notificationId, CancellationToken ct = default);
+    Task<bool> ArchiveNotificationAsync(Guid userId, Guid notificationId, CancellationToken ct = default);
     Task MarkAllNotificationsReadAsync(Guid userId, CancellationToken ct = default);
+    Task<ActionRequiredSummaryDto> GetActionRequiredAsync(Guid userId, Guid? projectId = null, int limit = 50, CancellationToken ct = default);
     Task AddNotificationAsync(Notification notification, CancellationToken ct = default);
     Task<ProjectDashboardDto?> GetProjectDashboardAsync(Guid projectId, DateTimeOffset now, CancellationToken ct = default);
     Task<PagedResult<ReportExportDto>> GetReportExportsAsync(Guid projectId, int page, int pageSize, CancellationToken ct = default);

@@ -65,7 +65,7 @@ export const commonEn = {
     "createReport": "Create report"
 },
     nav: {
-        project: 'Project', explore: 'Explore', delivery: 'Delivery', quality: 'Quality', manage: 'Manage', myProjects: 'My projects', myWork: 'My Work',
+        project: 'Project', explore: 'Explore', delivery: 'Delivery', quality: 'Quality', manage: 'Manage', myProjects: 'My projects', myWork: 'My Work', notifications: 'Notifications',
         workItems: 'Work Items',
         pullRequests: 'Pull Requests',
         planningRoadmap: 'Plan & Roadmap',

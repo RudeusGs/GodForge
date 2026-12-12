@@ -30,6 +30,7 @@ export const destinations = [
     // ── Workspace ─────────────────────────────────────────────────────────────
     item('dashboard', 'home', 'house', 'global', 'workspace', 'dashboard'),
     item('myWork', 'myWork', 'check2-square', 'global', 'workspace', 'management'),
+    item('notifications', 'notifications', 'bell', 'global', 'workspace', 'management'),
     item('myProjects', 'myProjects', 'folder2-open', 'global', 'workspace', 'management'),
     item('organizations', 'organizations', 'buildings', 'global', 'workspace', 'management'),
 

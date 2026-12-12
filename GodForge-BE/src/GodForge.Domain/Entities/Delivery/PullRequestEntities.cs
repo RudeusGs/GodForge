@@ -24,6 +24,7 @@ public sealed class ProjectDeliveryPolicy : BaseAuditableEntity
     public string ProjectTimezone { get; private set; } = "UTC";
     public string EstimationUnit { get; private set; } = "points";
     public string WorkItemKeyPrefix { get; private set; } = "GF";
+    public int DueSoonWindowDays { get; private set; } = 3;
     public bool AllowSingleMemberSelfAcceptance { get; private set; }
     public int Version { get; private set; } = 1;
 
@@ -58,7 +59,8 @@ public sealed class ProjectDeliveryPolicy : BaseAuditableEntity
         string workItemKeyPrefix,
         int expectedVersion,
         DateTimeOffset now,
-        bool allowSingleMemberSelfAcceptance = false)
+        bool allowSingleMemberSelfAcceptance = false,
+        int? dueSoonWindowDays = null)
     {
         if (Version != expectedVersion)
             throw new InvalidOperationException("Concurrency conflict on project delivery policy.");
@@ -78,6 +80,8 @@ public sealed class ProjectDeliveryPolicy : BaseAuditableEntity
         ProjectTimezone = string.IsNullOrWhiteSpace(projectTimezone) ? "UTC" : projectTimezone.Trim();
         EstimationUnit = NormalizeEstimationUnit(estimationUnit);
         WorkItemKeyPrefix = NormalizePrefix(workItemKeyPrefix);
+        if (dueSoonWindowDays.HasValue)
+            DueSoonWindowDays = Math.Clamp(dueSoonWindowDays.Value, 1, 30);
         AllowSingleMemberSelfAcceptance = allowSingleMemberSelfAcceptance;
         Version++;
         UpdatedAt = now;

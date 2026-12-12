@@ -307,19 +307,32 @@ public sealed partial class DeliveryPlatformService
             .Where(m => m.ProjectId == projectId && m.Status == MembershipStatus.Active && m.UserId != actorId)
             .Select(m => m.UserId)
             .ToListAsync(ct);
+        var orgId = await GetProjectOrganizationIdAsync(projectId, ct);
+        var msTarget = new CanonicalNotificationCatalog.NotificationTargetDto("milestone", orgId, projectId, ms.Id.ToString(), Tab: "milestones");
+        var notified = new List<Guid>();
         foreach (var memberId in activeMembers)
         {
-            await SendAuthorizedNotificationAsync(
-                memberId, projectId, "milestone_completed",
+            if (await SendAuthorizedNotificationAsync(
+                memberId, projectId, "milestone_accepted",
                 $"Milestone accepted: {ms.Title}",
                 request.Notes ?? "All milestone work items and delivery criteria have been accepted.",
-                $"/projects/{projectId}/planning",
-                $"ms_accepted:{ms.Id:N}:{memberId:N}", ct);
+                CanonicalNotificationCatalog.BuildCanonicalLink(msTarget) ?? $"/projects/{projectId}/planning?milestone={ms.Id}",
+                $"ms_accepted:{ms.Id:N}:{memberId:N}",
+                actorId,
+                new Dictionary<string, string> { ["milestone"] = ms.Title },
+                msTarget,
+                ct: ct))
+            {
+                notified.Add(memberId);
+            }
         }
 
         await audit.WriteAuditAsync(actorId, projectId, ActivityActions.MilestoneAccepted, "milestone", ms.Id, "succeeded", new { ms.Title, request.Notes }, ct);
         await activity.WriteAsync(projectId, actorId, ActivityActions.MilestoneAccepted, "milestone", ms.Title, ActivityStatus.Succeeded, correlationId, null, ct);
         await db.SaveChangesAsync(ct);
+
+        foreach (var memberId in notified)
+            await PublishRealtimeAsync("notification.created", projectId: projectId, userId: memberId, ct: ct);
 
         return (await ProjectMilestonesAsync(projectId, [ms], ct)).Single();
     }
@@ -500,61 +513,256 @@ public sealed partial class DeliveryPlatformService
 
     // --- Team Workload & My Work (Part 23) ---
 
-    public async Task<Result<TeamWorkloadDto>> GetTeamWorkloadAsync(Guid projectId, Guid actorId, CancellationToken ct = default)
+    public async Task<Result<TeamWorkloadDto>> GetTeamWorkloadAsync(
+        Guid projectId,
+        Guid actorId,
+        string? windowMode,
+        Guid? windowTargetId,
+        DateOnly? windowStartDate,
+        DateOnly? windowEndDate,
+        CancellationToken ct = default)
     {
         var err = await RequireDeliveryPermissionAsync(actorId, projectId, Permissions.WorkloadRead, "PROJECT_NOT_FOUND", ct);
         if (err is not null) return err;
 
+        return await BuildTeamWorkloadInternalAsync(projectId, windowMode ?? "default_week", windowTargetId, windowStartDate, windowEndDate, ct);
+    }
+
+    private async Task<TeamWorkloadDto> BuildTeamWorkloadInternalAsync(
+        Guid projectId,
+        string windowMode,
+        Guid? windowTargetId,
+        DateOnly? customStart,
+        DateOnly? customEnd,
+        CancellationToken ct)
+    {
+        var project = await db.Projects.AsNoTracking().FirstAsync(p => p.Id == projectId, ct);
         var policy = await GetOrCreatePolicyAsync(projectId, ct);
-        var today = ProjectProgressCalculator.ResolveProjectDate(clock.UtcNow, policy.ProjectTimezone);
+        var plan = await db.ProjectPlans.AsNoTracking().FirstOrDefaultAsync(p => p.ProjectId == projectId, ct);
+        var tz = CanonicalDeadlinePolicy.ResolveProjectTimezone(plan, policy);
+        var today = CanonicalDeadlinePolicy.ResolveProjectDate(clock.UtcNow, tz);
 
-        var members = await db.ProjectMembers.AsNoTracking()
-            .Where(m => m.ProjectId == projectId && m.Status == MembershipStatus.Active)
-            .ToListAsync(ct);
+        var normMode = (windowMode ?? "default_week").Trim().ToLowerInvariant();
+        DateOnly? winStart = null;
+        DateOnly? winEnd = null;
+        Guid? resolvedTargetId = windowTargetId;
+        string? targetName = null;
+        Guid? filterSprintId = null;
+        Guid? filterMilestoneId = null;
+
+        if (normMode == "current_sprint")
+        {
+            var sp = await db.Sprints.AsNoTracking()
+                .Where(s => s.ProjectId == projectId && s.Status == SprintStatus.Active)
+                .OrderBy(s => s.StartDate)
+                .FirstOrDefaultAsync(ct)
+                ?? await db.Sprints.AsNoTracking()
+                    .Where(s => s.ProjectId == projectId && s.Status == SprintStatus.Planned)
+                    .OrderBy(s => s.StartDate)
+                    .FirstOrDefaultAsync(ct);
+            if (sp is not null)
+            {
+                filterSprintId = sp.Id;
+                resolvedTargetId = sp.Id;
+                targetName = sp.Name;
+                winStart = sp.StartDate;
+                winEnd = sp.EndDate;
+            }
+        }
+        else if (normMode == "next_sprint")
+        {
+            var sp = await db.Sprints.AsNoTracking()
+                .Where(s => s.ProjectId == projectId && s.Status == SprintStatus.Planned)
+                .OrderBy(s => s.StartDate)
+                .FirstOrDefaultAsync(ct);
+            if (sp is not null)
+            {
+                filterSprintId = sp.Id;
+                resolvedTargetId = sp.Id;
+                targetName = sp.Name;
+                winStart = sp.StartDate;
+                winEnd = sp.EndDate;
+            }
+        }
+        else if (normMode == "milestone")
+        {
+            var ms = windowTargetId.HasValue
+                ? await db.Milestones.AsNoTracking().FirstOrDefaultAsync(m => m.ProjectId == projectId && m.Id == windowTargetId.Value, ct)
+                : await db.Milestones.AsNoTracking()
+                    .Where(m => m.ProjectId == projectId && (m.Status == MilestoneStatus.Active || m.Status == MilestoneStatus.Planned))
+                    .OrderBy(m => m.TargetDate == null).ThenBy(m => m.TargetDate)
+                    .FirstOrDefaultAsync(ct);
+            if (ms is not null)
+            {
+                filterMilestoneId = ms.Id;
+                resolvedTargetId = ms.Id;
+                targetName = ms.Title;
+                winStart = ms.StartDate ?? today;
+                winEnd = ms.TargetDate;
+            }
+        }
+        else if (normMode == "custom" && customStart.HasValue && customEnd.HasValue && customEnd.Value >= customStart.Value)
+        {
+            winStart = customStart.Value;
+            winEnd = customEnd.Value;
+        }
+        else
+        {
+            normMode = "default_week";
+            winStart = today;
+            winEnd = today.AddDays(6);
+        }
+
+        decimal windowWeeks = 1m;
+        if (winStart.HasValue && winEnd.HasValue && winEnd.Value >= winStart.Value)
+        {
+            var days = (winEnd.Value.DayNumber - winStart.Value.DayNumber) + 1;
+            windowWeeks = Math.Max(0.2m, Math.Round(days / 7m, 2));
+        }
+
+        // Join both ProjectMembers and OrganizationMembers so revoked org members are never shown.
+        var members = await (
+            from pm in db.ProjectMembers.AsNoTracking()
+            join om in db.OrganizationMembers.AsNoTracking() on new { project.OrganizationId, pm.UserId } equals new { om.OrganizationId, om.UserId }
+            where pm.ProjectId == projectId && pm.Status == MembershipStatus.Active && om.Status == MembershipStatus.Active
+            select pm
+        ).ToListAsync(ct);
+
         var names = await LoadUserNamesAsync(members.Select(m => (Guid?)m.UserId), ct);
-
         var capacities = await db.ProjectMemberCapacities.AsNoTracking()
             .Where(c => c.ProjectId == projectId)
             .ToDictionaryAsync(c => c.UserId, ct);
 
-        var items = await db.WorkItems.AsNoTracking()
+        var allItems = await db.WorkItems.AsNoTracking()
             .Where(w => w.ProjectId == projectId && w.Status != WorkItemStatus.Cancelled)
             .ToListAsync(ct);
 
-        var pendingReviews = await db.PullRequestReviewers.AsNoTracking()
-            .Where(r => r.ProjectId == projectId && r.Status == PullRequestReviewerStatus.Pending)
-            .GroupBy(r => r.UserId)
-            .Select(g => new { UserId = g.Key, Count = g.Count() })
-            .ToDictionaryAsync(x => x.UserId, x => x.Count, ct);
+        // Deduplicate parent aggregate items with active children (same rule as ProjectProgressCalculator).
+        var parentIdsWithChildren = allItems
+            .Where(w => w.ParentWorkItemId.HasValue)
+            .Select(w => w.ParentWorkItemId!.Value)
+            .ToHashSet();
+        var deduplicatedParents = 0;
+        var leafItems = new List<WorkItem>(allItems.Count);
+        foreach (var wi in allItems)
+        {
+            if (parentIdsWithChildren.Contains(wi.Id))
+            {
+                deduplicatedParents++;
+                continue;
+            }
+            leafItems.Add(wi);
+        }
+
+        // Scope items to the selected time window when sprint/milestone/custom is active.
+        var scopedItems = leafItems.Where(w =>
+        {
+            if (filterSprintId.HasValue) return w.SprintId == filterSprintId.Value;
+            if (filterMilestoneId.HasValue) return w.MilestoneId == filterMilestoneId.Value;
+            if (normMode == "custom" && winStart.HasValue && winEnd.HasValue)
+            {
+                if (!w.StartDate.HasValue && !w.DueDate.HasValue) return w.Status != WorkItemStatus.Done;
+                var s = w.StartDate ?? w.DueDate!.Value;
+                var e = w.DueDate ?? w.StartDate!.Value;
+                return s <= winEnd.Value && e >= winStart.Value;
+            }
+            return true;
+        }).ToList();
+
+        var pendingReviews = await (
+            from rev in db.PullRequestReviewers.AsNoTracking()
+            join pr in db.PullRequests.AsNoTracking() on rev.PullRequestId equals pr.Id
+            where rev.ProjectId == projectId && pr.State == PullRequestState.Open && rev.Status == PullRequestReviewerStatus.Pending
+            group rev by rev.UserId into g
+            select new { UserId = g.Key, Count = g.Count() }
+        ).ToDictionaryAsync(x => x.UserId, x => x.Count, ct);
+
+        var unit = ProjectDeliveryPolicy.NormalizeEstimationUnit(policy.EstimationUnit);
+
+        decimal WeightOf(WorkItem w)
+        {
+            if (unit == "count") return 1m;
+            if (w.EstimatedEffort is > 0 && string.Equals(w.EstimationUnit, unit, StringComparison.OrdinalIgnoreCase))
+                return w.EstimatedEffort.Value;
+            return 0m;
+        }
 
         var memberRows = members.Select(m =>
         {
-            var assigned = items.Where(w => w.PrimaryAssigneeUserId == m.UserId).ToList();
-            decimal Weight(WorkItem w) => w.EstimatedEffort ?? (policy.EstimationUnit == "count" ? 1m : 0m);
+            var assigned = scopedItems.Where(w => w.PrimaryAssigneeUserId == m.UserId).ToList();
             capacities.TryGetValue(m.UserId, out var cap);
+
+            var activeItems = assigned.Where(w => w.Status is WorkItemStatus.Backlog or WorkItemStatus.Ready or WorkItemStatus.InProgress or WorkItemStatus.ChangesRequested or WorkItemStatus.InReview or WorkItemStatus.AwaitingAcceptance).ToList();
+            var activeEffort = activeItems.Sum(WeightOf);
+            var completedEffort = assigned.Where(w => w.Status == WorkItemStatus.Done).Sum(WeightOf);
+            var pendingReviewEffort = assigned.Where(w => w.Status is WorkItemStatus.InReview or WorkItemStatus.AwaitingAcceptance).Sum(WeightOf);
+            var blockedEffort = assigned.Where(w => w.IsBlocked && w.Status != WorkItemStatus.Done).Sum(WeightOf);
+            var unestimatedActive = unit == "count" ? 0 : activeItems.Count(w => WeightOf(w) <= 0m);
+
+            var capacityConfigured = cap is not null;
+            var availabilityPct = cap?.AvailabilityPercent ?? 100m;
+            var availabilityStatus = cap?.AvailabilityStatus ?? "available";
+            decimal? windowCapacity = null;
+            decimal? remainingCap = null;
+            decimal? utilizationPct = null;
+
+            if (cap is not null)
+            {
+                var unitMatches = string.Equals(cap.Unit, unit, StringComparison.OrdinalIgnoreCase) || unit == "count";
+                if (unitMatches)
+                {
+                    var effectiveWeekly = cap.WeeklyCapacityEffort * (Math.Clamp(availabilityPct, 0m, 100m) / 100m);
+                    windowCapacity = Math.Round(effectiveWeekly * windowWeeks, 2);
+                    remainingCap = Math.Round(windowCapacity.Value - activeEffort, 2);
+                    if (windowCapacity.Value > 0m)
+                        utilizationPct = Math.Round((activeEffort / windowCapacity.Value) * 100m, 1);
+                }
+            }
+
+            var capacityState = AssignmentRecommendationEngine.ClassifyCapacityState(capacityConfigured, windowCapacity, activeEffort);
 
             return new MemberWorkloadDto(
                 m.UserId,
                 names.GetValueOrDefault(m.UserId, "Member"),
                 m.Role.ToString(),
                 cap?.WeeklyCapacityEffort,
-                cap?.Unit ?? policy.EstimationUnit,
-                cap is not null,
-                ActiveEffort: assigned.Where(w => w.Status is WorkItemStatus.Ready or WorkItemStatus.InProgress or WorkItemStatus.ChangesRequested).Sum(Weight),
-                CompletedEffort: assigned.Where(w => w.Status == WorkItemStatus.Done).Sum(Weight),
-                PendingReviewEffort: assigned.Where(w => w.Status is WorkItemStatus.InReview or WorkItemStatus.AwaitingAcceptance).Sum(Weight),
-                BlockedEffort: assigned.Where(w => w.IsBlocked && w.Status != WorkItemStatus.Done).Sum(Weight),
-                ActiveItemCount: assigned.Count(w => w.Status != WorkItemStatus.Done),
-                OverdueItemCount: assigned.Count(w => w.DueDate.HasValue && w.DueDate.Value < today && w.Status != WorkItemStatus.Done),
-                PendingReviewRequestCount: pendingReviews.GetValueOrDefault(m.UserId, 0));
-        }).OrderBy(r => r.DisplayName).ToList();
+                cap?.Unit ?? unit,
+                capacityConfigured,
+                ActiveEffort: activeEffort,
+                CompletedEffort: completedEffort,
+                PendingReviewEffort: pendingReviewEffort,
+                BlockedEffort: blockedEffort,
+                ActiveItemCount: activeItems.Count,
+                OverdueItemCount: activeItems.Count(w => w.DueDate.HasValue && w.DueDate.Value < today),
+                PendingReviewRequestCount: pendingReviews.GetValueOrDefault(m.UserId, 0),
+                CapacityState: capacityState,
+                WindowCapacityEffort: windowCapacity,
+                RemainingCapacityEffort: remainingCap,
+                UtilizationPercent: utilizationPct,
+                Skills: cap is not null ? DeserializeStringList(cap.SkillsJson) : [],
+                AvailabilityStatus: availabilityStatus,
+                AvailabilityPercent: availabilityPct,
+                Version: cap?.Version ?? 1,
+                UnestimatedActiveCount: unestimatedActive);
+        }).OrderBy(r => r.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
 
         var configuredCount = memberRows.Count(r => r.CapacityConfigured);
         var disclosure = configuredCount == 0
-            ? "Team member capacities are not configured yet. Displaying assigned estimated effort only (never commit or LOC metrics)."
-            : $"{configuredCount} of {memberRows.Count} active member(s) have configured capacity. Workload reflects assigned effort only, not employee performance.";
+            ? $"Window '{normMode}' ({windowWeeks:0.##}w): team member capacities are not configured yet. Showing assigned {unit} effort only ({deduplicatedParents} parent container(s) deduplicated)."
+            : $"Window '{normMode}' ({windowWeeks:0.##}w): {configuredCount} of {memberRows.Count} active member(s) have configured capacity ({deduplicatedParents} parent container(s) deduplicated). Workload is planning capacity only, never developer performance scoring.";
 
-        return new TeamWorkloadDto(projectId, policy.EstimationUnit, disclosure, memberRows);
+        return new TeamWorkloadDto(
+            projectId,
+            unit,
+            disclosure,
+            memberRows,
+            normMode,
+            winStart,
+            winEnd,
+            windowWeeks,
+            resolvedTargetId,
+            targetName,
+            deduplicatedParents);
     }
 
     public async Task<Result<MemberWorkloadDto>> SetMemberCapacityAsync(
@@ -565,19 +773,75 @@ public sealed partial class DeliveryPlatformService
         if (!await IsActiveProjectMemberAsync(projectId, targetUserId, ct))
             return ApplicationError.NotFound("MEMBERSHIP_NOT_FOUND", "Target user is not an active project member.");
 
+        var skillsJson = request.Skills is not null
+            ? SerializeJson(request.Skills.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Take(30).ToList())
+            : null;
+
         var existing = await db.ProjectMemberCapacities.FirstOrDefaultAsync(c => c.ProjectId == projectId && c.UserId == targetUserId, ct);
         if (existing is null)
-            db.ProjectMemberCapacities.Add(ProjectMemberCapacity.Create(projectId, targetUserId, request.WeeklyCapacityEffort, request.Unit, actorId, clock.UtcNow));
+        {
+            db.ProjectMemberCapacities.Add(ProjectMemberCapacity.Create(
+                projectId,
+                targetUserId,
+                request.WeeklyCapacityEffort,
+                request.Unit,
+                actorId,
+                clock.UtcNow,
+                skillsJson,
+                request.AvailabilityStatus,
+                request.AvailabilityPercent));
+        }
         else
-            existing.Update(request.WeeklyCapacityEffort, request.Unit, actorId, clock.UtcNow);
+        {
+            try
+            {
+                existing.Update(
+                    request.WeeklyCapacityEffort,
+                    request.Unit,
+                    actorId,
+                    clock.UtcNow,
+                    skillsJson,
+                    request.AvailabilityStatus,
+                    request.AvailabilityPercent,
+                    request.ExpectedVersion);
+            }
+            catch (InvalidOperationException)
+            {
+                return ApplicationError.Conflict("CONCURRENCY_CONFLICT", "Member capacity was updated concurrently. Reload and retry.");
+            }
+        }
 
-        await db.SaveChangesAsync(ct);
-        var workload = await GetTeamWorkloadAsync(projectId, actorId, ct);
-        return workload.Value.Members.First(m => m.UserId == targetUserId);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return ApplicationError.Conflict("CONCURRENCY_CONFLICT", "Member capacity was updated concurrently. Reload and retry.");
+        }
+
+        // Compute directly via internal helper so callers with PlansManage (but not WorkloadRead) never get 403!
+        var workload = await BuildTeamWorkloadInternalAsync(projectId, "default_week", null, null, null, ct);
+        var updatedRow = workload.Members.FirstOrDefault(m => m.UserId == targetUserId);
+        return updatedRow is not null
+            ? updatedRow
+            : ApplicationError.NotFound("MEMBERSHIP_NOT_FOUND", "Target user is not an active project member.");
     }
 
-    public async Task<Result<MyWorkSummaryDto>> GetMyWorkAsync(Guid actorId, Guid? projectId = null, CancellationToken ct = default)
+    public async Task<Result<MyWorkSummaryDto>> GetMyWorkAsync(
+        Guid actorId,
+        Guid? projectId,
+        string? status,
+        string? priority,
+        string? deadlineBucket,
+        string? search,
+        int page,
+        int pageSize,
+        CancellationToken ct = default)
     {
+        var safePage = Math.Max(1, page);
+        var safePageSize = Math.Clamp(pageSize, 1, 100);
+
         var membershipsQuery = from pm in db.ProjectMembers.AsNoTracking()
                                join p in db.Projects.AsNoTracking() on pm.ProjectId equals p.Id
                                join om in db.OrganizationMembers.AsNoTracking() on new { p.OrganizationId, pm.UserId } equals new { om.OrganizationId, om.UserId }
@@ -593,56 +857,161 @@ public sealed partial class DeliveryPlatformService
         var projMap = accessibleProjects.ToDictionary(p => p.Id);
 
         if (projIds.Count == 0)
-            return new MyWorkSummaryDto([], [], [], [], [], [], []);
+            return new MyWorkSummaryDto([], [], [], [], [], [], [], new MyWorkCountsDto(0, 0, 0, 0, 0, 0, 0), [], safePage, safePageSize);
 
-        var today = DateOnly.FromDateTime(clock.UtcNow.UtcDateTime);
-        var soonCutoff = today.AddDays(5);
+        // Load per-project timezone & canonical due-soon window policy.
+        var plans = await db.ProjectPlans.AsNoTracking().Where(p => projIds.Contains(p.ProjectId)).ToDictionaryAsync(p => p.ProjectId, ct);
+        var policies = await db.ProjectDeliveryPolicies.AsNoTracking().Where(p => projIds.Contains(p.ProjectId)).ToDictionaryAsync(p => p.ProjectId, ct);
 
-        var rawItems = await db.WorkItems.AsNoTracking()
-            .Where(w => projIds.Contains(w.ProjectId) &&
-                        w.Status != WorkItemStatus.Done && w.Status != WorkItemStatus.Cancelled &&
-                        (w.PrimaryAssigneeUserId == actorId || w.ReviewerUserId == actorId || w.AcceptanceOwnerUserId == actorId))
-            .OrderBy(w => w.DueDate == null).ThenBy(w => w.DueDate).ThenByDescending(w => w.UpdatedAt)
-            .Take(200)
+        // Include work items where actor is primary assignee, reviewer, acceptance owner, OR collaborator.
+        var collaboratedItemIds = await db.WorkItemCollaborators.AsNoTracking()
+            .Where(c => c.UserId == actorId)
+            .Select(c => c.WorkItemId)
+            .ToListAsync(ct);
+        var collabSet = collaboratedItemIds.ToHashSet();
+
+        var workQuery = db.WorkItems.AsNoTracking()
+            .Where(w => projIds.Contains(w.ProjectId)
+                && w.Status != WorkItemStatus.Done
+                && w.Status != WorkItemStatus.Cancelled
+                && (w.PrimaryAssigneeUserId == actorId
+                    || w.ReviewerUserId == actorId
+                    || w.AcceptanceOwnerUserId == actorId
+                    || collaboratedItemIds.Contains(w.Id)));
+
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            try
+            {
+                var parsedStatus = WorkItem.ParseStatus(status);
+                workQuery = workQuery.Where(w => w.Status == parsedStatus);
+            }
+            catch (ArgumentException) { }
+        }
+        if (!string.IsNullOrWhiteSpace(priority))
+        {
+            var normPrio = WorkItem.NormalizePriority(priority);
+            workQuery = workQuery.Where(w => w.Priority == normPrio);
+        }
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim().ToLowerInvariant();
+            workQuery = workQuery.Where(w => w.Key.ToLower().Contains(term) || w.Title.ToLower().Contains(term));
+        }
+
+        // Load lightweight classification projection first so totals across all buckets are exact (zero silent Take(200) truncation!).
+        var candidateMeta = await workQuery
+            .OrderBy(w => w.DueDate == null)
+            .ThenBy(w => w.DueDate)
+            .ThenByDescending(w => w.UpdatedAt)
+            .Select(w => new
+            {
+                w.Id,
+                w.ProjectId,
+                w.Status,
+                w.DueDate,
+                w.IsBlocked,
+                w.BlockedReason,
+                w.PrimaryAssigneeUserId,
+                w.ReviewerUserId,
+                w.AcceptanceOwnerUserId
+            })
             .ToListAsync(ct);
 
+        var assignedIds = new List<Guid>();
+        var dueSoonIds = new List<Guid>();
+        var overdueIds = new List<Guid>();
+        var blockedIds = new List<Guid>();
+        var actionReqEntries = new List<(Guid WorkItemId, string Reason, string ReasonKey)>();
+        var deadlineByItemId = new Dictionary<Guid, CanonicalDeadlinePolicy.DeadlineClassification>(candidateMeta.Count);
+
+        foreach (var wi in candidateMeta)
+        {
+            plans.TryGetValue(wi.ProjectId, out var plan);
+            policies.TryGetValue(wi.ProjectId, out var policy);
+            var tz = CanonicalDeadlinePolicy.ResolveProjectTimezone(plan, policy);
+            var winDays = CanonicalDeadlinePolicy.ResolveDueSoonWindowDays(policy);
+            var projToday = CanonicalDeadlinePolicy.ResolveProjectDate(clock.UtcNow, tz);
+            var dl = CanonicalDeadlinePolicy.ClassifyWorkItem(wi.Status, wi.DueDate, projToday, tz, winDays);
+            deadlineByItemId[wi.Id] = dl;
+
+            if (!string.IsNullOrWhiteSpace(deadlineBucket) && !string.Equals(dl.Bucket, deadlineBucket.Trim(), StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var isAssignedOrCollab = wi.PrimaryAssigneeUserId == actorId || collabSet.Contains(wi.Id);
+            if (isAssignedOrCollab)
+            {
+                assignedIds.Add(wi.Id);
+                if (wi.IsBlocked) blockedIds.Add(wi.Id);
+                if (dl.IsOverdue) overdueIds.Add(wi.Id);
+                else if (dl.IsDueSoon) dueSoonIds.Add(wi.Id);
+                if (wi.Status == WorkItemStatus.ChangesRequested && wi.PrimaryAssigneeUserId == actorId)
+                    actionReqEntries.Add((wi.Id, "Changes requested", "myWork.reason.changesRequested"));
+            }
+            if (wi.AcceptanceOwnerUserId == actorId && wi.Status == WorkItemStatus.AwaitingAcceptance && wi.PrimaryAssigneeUserId != actorId)
+                actionReqEntries.Add((wi.Id, "Awaiting your acceptance", "myWork.reason.awaitingAcceptance"));
+            if (wi.ReviewerUserId == actorId && wi.Status == WorkItemStatus.InReview && wi.PrimaryAssigneeUserId != actorId)
+                actionReqEntries.Add((wi.Id, "Awaiting your review", "myWork.reason.awaitingReview"));
+        }
+
+        // Paginate each bucket cleanly with exact total counts.
+        var skip = (safePage - 1) * safePageSize;
+        var pageAssignedIds = assignedIds.Skip(skip).Take(safePageSize).ToList();
+        var pageDueSoonIds = dueSoonIds.Skip(skip).Take(safePageSize).ToList();
+        var pageOverdueIds = overdueIds.Skip(skip).Take(safePageSize).ToList();
+        var pageBlockedIds = blockedIds.Skip(skip).Take(safePageSize).ToList();
+        var pageActionReq = actionReqEntries.Skip(skip).Take(safePageSize).ToList();
+
+        var idsToHydrate = pageAssignedIds
+            .Concat(pageDueSoonIds)
+            .Concat(pageOverdueIds)
+            .Concat(pageBlockedIds)
+            .Concat(pageActionReq.Select(x => x.WorkItemId))
+            .Distinct()
+            .ToList();
+
+        var hydratedItems = idsToHydrate.Count == 0
+            ? new Dictionary<Guid, WorkItem>()
+            : await db.WorkItems.AsNoTracking().Where(w => idsToHydrate.Contains(w.Id)).ToDictionaryAsync(w => w.Id, ct);
+
         var summariesById = new Dictionary<Guid, WorkItemSummaryDto>();
-        foreach (var grp in rawItems.GroupBy(w => w.ProjectId))
+        foreach (var grp in hydratedItems.Values.GroupBy(w => w.ProjectId))
         {
             var dtos = await ProjectWorkItemSummariesAsync(grp.Key, grp.ToList(), ct);
             foreach (var d in dtos) summariesById[d.Id] = d;
         }
 
-        var assigned = new List<MyWorkItemEntryDto>();
-        var dueSoon = new List<MyWorkItemEntryDto>();
-        var overdue = new List<MyWorkItemEntryDto>();
-        var blocked = new List<MyWorkItemEntryDto>();
-        var actionReq = new List<MyWorkItemEntryDto>();
-
-        foreach (var wi in rawItems)
+        MyWorkItemEntryDto? BuildEntry(Guid id, string reason, string reasonKey)
         {
-            if (!summariesById.TryGetValue(wi.Id, out var dto) || !projMap.TryGetValue(wi.ProjectId, out var p)) continue;
-            if (wi.PrimaryAssigneeUserId == actorId)
-            {
-                assigned.Add(new(p.Id, p.Name, p.OrganizationId, dto, "Assigned"));
-                if (wi.IsBlocked) blocked.Add(new(p.Id, p.Name, p.OrganizationId, dto, wi.BlockedReason ?? "Blocked"));
-                if (wi.DueDate.HasValue && wi.DueDate.Value < today) overdue.Add(new(p.Id, p.Name, p.OrganizationId, dto, "Overdue"));
-                else if (wi.DueDate.HasValue && wi.DueDate.Value <= soonCutoff) dueSoon.Add(new(p.Id, p.Name, p.OrganizationId, dto, "Due soon"));
-                if (wi.Status == WorkItemStatus.ChangesRequested) actionReq.Add(new(p.Id, p.Name, p.OrganizationId, dto, "Changes requested"));
-            }
-            if (wi.AcceptanceOwnerUserId == actorId && wi.Status == WorkItemStatus.AwaitingAcceptance)
-                actionReq.Add(new(p.Id, p.Name, p.OrganizationId, dto, "Awaiting your acceptance"));
-            if (wi.ReviewerUserId == actorId && wi.Status == WorkItemStatus.InReview)
-                actionReq.Add(new(p.Id, p.Name, p.OrganizationId, dto, "Awaiting your review"));
+            if (!hydratedItems.TryGetValue(id, out var wi) || !summariesById.TryGetValue(id, out var dto) || !projMap.TryGetValue(wi.ProjectId, out var p))
+                return null;
+            var dl = deadlineByItemId[id];
+            var isCollab = wi.PrimaryAssigneeUserId != actorId && collabSet.Contains(id);
+            return new MyWorkItemEntryDto(
+                p.Id, p.Name, p.OrganizationId, dto, reason, reasonKey, dl.Bucket, dl.DaysUntilDue, dl.ProjectTimezone, isCollab);
         }
 
-        var pendingReviewRows = await (
+        var assigned = pageAssignedIds.Select(id => BuildEntry(id, collabSet.Contains(id) && hydratedItems.GetValueOrDefault(id)?.PrimaryAssigneeUserId != actorId ? "Collaborator" : "Assigned", collabSet.Contains(id) && hydratedItems.GetValueOrDefault(id)?.PrimaryAssigneeUserId != actorId ? "myWork.reason.collaborator" : "myWork.reason.assigned")).Where(x => x is not null).Select(x => x!).ToList();
+        var dueSoon = pageDueSoonIds.Select(id =>
+        {
+            var b = deadlineByItemId[id].Bucket;
+            var rk = b == CanonicalDeadlinePolicy.BucketDueToday ? "myWork.reason.dueToday" : b == CanonicalDeadlinePolicy.BucketDueTomorrow ? "myWork.reason.dueTomorrow" : "myWork.reason.dueSoon";
+            return BuildEntry(id, b, rk);
+        }).Where(x => x is not null).Select(x => x!).ToList();
+        var overdue = pageOverdueIds.Select(id => BuildEntry(id, "Overdue", "myWork.reason.overdue")).Where(x => x is not null).Select(x => x!).ToList();
+        var blocked = pageBlockedIds.Select(id => BuildEntry(id, hydratedItems.GetValueOrDefault(id)?.BlockedReason ?? "Blocked", "myWork.reason.blocked")).Where(x => x is not null).Select(x => x!).ToList();
+        var actionReq = pageActionReq.Select(x => BuildEntry(x.WorkItemId, x.Reason, x.ReasonKey)).Where(x => x is not null).Select(x => x!).ToList();
+
+        // Paged PR reviews with exact total count.
+        var reviewBaseQuery =
             from rev in db.PullRequestReviewers.AsNoTracking()
             join pr in db.PullRequests.AsNoTracking() on rev.PullRequestId equals pr.Id
             where projIds.Contains(pr.ProjectId) && rev.UserId == actorId && pr.State == PullRequestState.Open && rev.Status == PullRequestReviewerStatus.Pending
             orderby pr.UpdatedAt descending
-            select new { pr, Status = rev.Status }
-        ).Take(50).ToListAsync(ct);
+            select new { pr, Status = rev.Status };
+
+        var reviewsTotal = await reviewBaseQuery.CountAsync(ct);
+        var pendingReviewRows = await reviewBaseQuery.Skip(skip).Take(safePageSize).ToListAsync(ct);
 
         var requestedReviews = new List<MyWorkReviewEntryDto>();
         foreach (var grp in pendingReviewRows.GroupBy(x => x.pr.ProjectId))
@@ -656,14 +1025,13 @@ public sealed partial class DeliveryPlatformService
             }
         }
 
-        // Mentioned open threads across accessible projects:
-        // Use PostgreSQL native JSONB containment (`@>`) when running on Npgsql so no
-        // mentioned thread is ever silently missed beyond an arbitrary in-memory scan cap.
+        // Native PostgreSQL JSONB containment (`@>`) for mentions with exact total count + pagination.
+        int mentionsTotal;
         List<Guid> mentionedThreadIds;
         if (db.Database.IsNpgsql())
         {
             var actorJsonArray = $"[\"{actorId:D}\"]";
-            mentionedThreadIds = await (
+            var mentionQuery = (
                 from c in db.ReviewThreadComments.AsNoTracking()
                 join t in db.ReviewThreads.AsNoTracking() on c.ThreadId equals t.Id
                 where !c.IsDeleted
@@ -671,9 +1039,17 @@ public sealed partial class DeliveryPlatformService
                     && projIds.Contains(t.ProjectId)
                     && c.MentionedUserIdsJson != null
                     && EF.Functions.JsonContains(c.MentionedUserIdsJson, actorJsonArray)
-                orderby c.CreatedAt descending
-                select c.ThreadId
-            ).Distinct().Take(30).ToListAsync(ct);
+                select t.Id
+            ).Distinct();
+
+            mentionsTotal = await mentionQuery.CountAsync(ct);
+            mentionedThreadIds = await db.ReviewThreads.AsNoTracking()
+                .Where(t => mentionQuery.Contains(t.Id))
+                .OrderByDescending(t => t.UpdatedAt)
+                .Skip(skip)
+                .Take(safePageSize)
+                .Select(t => t.Id)
+                .ToListAsync(ct);
         }
         else
         {
@@ -685,30 +1061,70 @@ public sealed partial class DeliveryPlatformService
                     && projIds.Contains(t.ProjectId)
                     && c.MentionedUserIdsJson != null
                     && c.MentionedUserIdsJson != "[]"
-                orderby c.CreatedAt descending
+                orderby t.UpdatedAt descending
                 select new { c.ThreadId, c.MentionedUserIdsJson }
             ).ToListAsync(ct);
 
-            mentionedThreadIds = openProjectComments
+            var allMentionIds = openProjectComments
                 .Where(c => DeserializeGuidList(c.MentionedUserIdsJson).Contains(actorId))
                 .Select(c => c.ThreadId)
                 .Distinct()
-                .Take(30)
                 .ToList();
+            mentionsTotal = allMentionIds.Count;
+            mentionedThreadIds = allMentionIds.Skip(skip).Take(safePageSize).ToList();
         }
 
         var mentionedThreads = new List<ReviewThreadDto>();
+        var mentionEntries = new List<MyWorkMentionEntryDto>();
         if (mentionedThreadIds.Count > 0)
         {
             var rawThreads = await db.ReviewThreads.AsNoTracking()
                 .Where(t => mentionedThreadIds.Contains(t.Id) && projIds.Contains(t.ProjectId) && t.Status == ReviewThreadStatus.Open)
                 .OrderByDescending(t => t.UpdatedAt)
                 .ToListAsync(ct);
+            var rawById = rawThreads.ToDictionary(t => t.Id);
             foreach (var grp in rawThreads.GroupBy(t => t.ProjectId))
-                mentionedThreads.AddRange(await ProjectThreadDtosAsync(grp.Key, grp.ToList(), ct));
+            {
+                var p = projMap[grp.Key];
+                var projected = await ProjectThreadDtosAsync(grp.Key, grp.ToList(), ct);
+                mentionedThreads.AddRange(projected);
+                foreach (var dto in projected)
+                {
+                    var rt = rawById[dto.Id];
+                    mentionEntries.Add(new MyWorkMentionEntryDto(
+                        p.Id,
+                        p.Name,
+                        p.OrganizationId,
+                        dto,
+                        BuildThreadNotificationTarget(p.OrganizationId, p.Id, rt)));
+                }
+            }
         }
 
-        return new MyWorkSummaryDto(assigned, dueSoon, overdue, blocked, actionReq, requestedReviews, mentionedThreads);
+        var counts = new MyWorkCountsDto(
+            AssignedTotal: assignedIds.Count,
+            DueSoonTotal: dueSoonIds.Count,
+            OverdueTotal: overdueIds.Count,
+            BlockedTotal: blockedIds.Count,
+            ActionRequiredTotal: actionReqEntries.Count,
+            RequestedReviewsTotal: reviewsTotal,
+            MentionedDiscussionsTotal: mentionsTotal);
+
+        return new MyWorkSummaryDto(
+            assigned,
+            dueSoon,
+            overdue,
+            blocked,
+            actionReq,
+            requestedReviews,
+            mentionedThreads,
+            counts,
+            mentionEntries,
+            safePage,
+            safePageSize,
+            HasMoreAssigned: (skip + assigned.Count) < assignedIds.Count,
+            HasMoreReviews: (skip + requestedReviews.Count) < reviewsTotal,
+            HasMoreMentions: (skip + mentionEntries.Count) < mentionsTotal);
     }
 
     // --- Delivery Policy & Delegations (Part 27) ---
@@ -750,7 +1166,8 @@ public sealed partial class DeliveryPlatformService
             request.WorkItemKeyPrefix,
             request.ExpectedVersion,
             clock.UtcNow,
-            request.AllowSingleMemberSelfAcceptance);
+            request.AllowSingleMemberSelfAcceptance,
+            request.DueSoonWindowDays);
 
         // Synchronize supported branch protection rules to Forgejo when hosted repo is Ready and policy requires protection.
         ProviderBranchProtectionStatus? protectionSync = null;
@@ -885,9 +1302,11 @@ public sealed partial class DeliveryPlatformService
 
     public async Task<OwnerDeliveryDashboardSummaryDto> BuildOwnerDeliveryDashboardSummaryAsync(Guid projectId, CancellationToken ct = default)
     {
+        var policy = await GetOrCreatePolicyAsync(projectId, ct);
         var progress = await ComputeProgressInternalAsync(projectId, ct);
         var today = progress.AsOfDate;
-        var upcomingCutoff = today.AddDays(7);
+        var dueSoonWindow = CanonicalDeadlinePolicy.ResolveDueSoonWindowDays(policy);
+        var upcomingCutoff = today.AddDays(dueSoonWindow);
 
         var items = await db.WorkItems.AsNoTracking()
             .Where(w => w.ProjectId == projectId && w.Status != WorkItemStatus.Done && w.Status != WorkItemStatus.Cancelled)
@@ -895,6 +1314,26 @@ public sealed partial class DeliveryPlatformService
 
         var currentMs = progress.Milestones.FirstOrDefault(m => m.Status is "active" or "awaitingacceptance")
                         ?? progress.Milestones.FirstOrDefault(m => m.Status == "planned");
+
+        var activeSprint = await db.Sprints.AsNoTracking()
+            .Where(s => s.ProjectId == projectId && s.Status == SprintStatus.Active)
+            .OrderBy(s => s.StartDate)
+            .FirstOrDefaultAsync(ct);
+        decimal? activeSprintPct = null;
+        if (activeSprint is not null)
+        {
+            var sprintItems = await db.WorkItems.AsNoTracking()
+                .Where(w => w.ProjectId == projectId && w.SprintId == activeSprint.Id && w.Status != WorkItemStatus.Cancelled)
+                .Select(w => new { w.Status, w.EstimatedEffort })
+                .ToListAsync(ct);
+            if (sprintItems.Count > 0)
+            {
+                var spTotal = sprintItems.Sum(i => i.EstimatedEffort ?? 1m);
+                var spDone = sprintItems.Where(i => i.Status == WorkItemStatus.Done).Sum(i => i.EstimatedEffort ?? 1m);
+                if (spTotal > 0m)
+                    activeSprintPct = Math.Clamp(Math.Round((spDone / spTotal) * 100m, 1), 0m, 100m);
+            }
+        }
 
         var openPrs = await db.PullRequests.AsNoTracking().CountAsync(p => p.ProjectId == projectId && p.State == PullRequestState.Open, ct);
         var mergedCutoff = clock.UtcNow.AddDays(-14);
@@ -913,6 +1352,8 @@ public sealed partial class DeliveryPlatformService
         var unresolvedCrit = await db.FindingStates.AsNoTracking()
             .CountAsync(f => f.ProjectId == projectId && f.Priority == "critical" &&
                              (f.Status == FindingWorkflowStatus.Open || f.Status == FindingWorkflowStatus.InProgress || f.Status == FindingWorkflowStatus.Reopened), ct);
+
+        var risks = await ComputeProjectRisksInternalAsync(projectId, ct);
 
         return new OwnerDeliveryDashboardSummaryDto(
             ProgressState: progress.ProgressState,
@@ -936,7 +1377,16 @@ public sealed partial class DeliveryPlatformService
             AcceptedEffort: progress.AcceptedPlannedEffort,
             UnapprovedBacklogCount: progress.UnapprovedBacklogCount,
             RecentlyMergedPrCount: recentlyMergedPrs,
-            BranchUnresolvedFindingCount: branchUnresolvedFindings);
+            BranchUnresolvedFindingCount: branchUnresolvedFindings,
+            RemainingEffort: progress.RemainingEffort,
+            BlockedEffort: progress.BlockedEffort,
+            OverdueEffort: progress.OverdueEffort,
+            AddedScopeEffort: progress.AddedScopeEffort,
+            RemovedScopeEffort: progress.RemovedScopeEffort,
+            ActiveSprintName: activeSprint?.Name,
+            ActiveSprintProgressPercent: activeSprintPct,
+            ExecutionBreakdown: progress.ExecutionBreakdown,
+            Risks: risks);
     }
 
     public async Task HandleMemberAccessRevokedAsync(Guid projectId, Guid revokedUserId, string reason, CancellationToken ct = default)
@@ -968,6 +1418,8 @@ public sealed partial class DeliveryPlatformService
         // 4. Notify active managers (ProjectOwner / Maintainer) if work or reviews require reassignment.
         if (unfinishedWork.Count > 0 || pendingReviews.Count > 0)
         {
+            var orgId = await GetProjectOrganizationIdAsync(projectId, ct);
+            var target = new CanonicalNotificationCatalog.NotificationTargetDto("work_item", orgId, projectId, Tab: "reassignment");
             var managers = await db.ProjectMembers.AsNoTracking()
                 .Where(m => m.ProjectId == projectId && m.Status == MembershipStatus.Active && m.UserId != revokedUserId &&
                             (m.Role == ProjectRole.ProjectOwner || m.Role == ProjectRole.Maintainer))
@@ -979,38 +1431,27 @@ public sealed partial class DeliveryPlatformService
                 await SendAuthorizedNotificationAsync(
                     mgr,
                     projectId,
-                    "member_reassignment_required",
+                    "member_access_revoked",
                     "Work reassignment needed after membership change",
                     $"{unfinishedWork.Count} unfinished work item(s) and {pendingReviews.Count} pending review request(s) require reassignment.",
-                    $"/projects/{projectId}/work?needsReassignment=true",
+                    orgId.HasValue
+                        ? $"/organizations/{orgId.Value}/projects/{projectId}/work?needsReassignment=true"
+                        : $"/projects/{projectId}/work?needsReassignment=true",
                     $"member_revoked:{projectId:N}:{revokedUserId:N}:{mgr:N}:{now:yyyyMMddHH}",
-                    ct);
+                    actorUserId: null,
+                    payloadParams: new Dictionary<string, string>
+                    {
+                        ["workCount"] = unfinishedWork.Count.ToString(),
+                        ["reviewCount"] = pendingReviews.Count.ToString()
+                    },
+                    target: target,
+                    actionType: "reassign_work",
+                    ct: ct);
             }
         }
     }
 
     // --- Notification Preferences (Part 26) ---
-
-    private static readonly string[] CanonicalNotificationEvents =
-    [
-        "work_item_assigned",
-        "work_item_reassigned",
-        "discussion_mention",
-        "discussion_reply",
-        "review_requested",
-        "review_submitted",
-        "changes_requested",
-        "deadline_upcoming",
-        "work_item_overdue",
-        "dependency_resolved",
-        "pr_merged",
-        "analysis_completed",
-        "critical_finding_detected",
-        "acceptance_requested",
-        "work_item_accepted",
-        "milestone_completed",
-        "member_reassignment_required"
-    ];
 
     public async Task<Result<IReadOnlyList<NotificationPreferenceDto>>> GetNotificationPreferencesAsync(Guid actorId, CancellationToken ct = default)
     {
@@ -1018,10 +1459,10 @@ public sealed partial class DeliveryPlatformService
             .Where(p => p.UserId == actorId)
             .ToDictionaryAsync(p => p.EventType, StringComparer.Ordinal, ct);
 
-        return CanonicalNotificationEvents.Select(ev =>
+        return CanonicalNotificationCatalog.AllEvents.Select(ev =>
         {
-            saved.TryGetValue(ev, out var pref);
-            return new NotificationPreferenceDto(ev, pref?.InApp ?? true, pref?.Email ?? false);
+            saved.TryGetValue(ev.EventType, out var pref);
+            return new NotificationPreferenceDto(ev.EventType, pref?.InApp ?? ev.DefaultInApp, pref?.Email ?? ev.DefaultEmail);
         }).ToList();
     }
 
@@ -1036,11 +1477,17 @@ public sealed partial class DeliveryPlatformService
         foreach (var item in request.Preferences)
         {
             if (string.IsNullOrWhiteSpace(item.EventType) || item.EventType.Length > 80) continue;
-            var key = item.EventType.Trim();
+            var key = ResolvePreferenceLookupKey(item.EventType.Trim());
             if (existing.TryGetValue(key, out var pref))
+            {
                 pref.Update(item.InApp, item.Email, now);
+            }
             else
-                db.NotificationPreferences.Add(NotificationPreference.Create(actorId, key, item.InApp, item.Email, now));
+            {
+                var created = NotificationPreference.Create(actorId, key, item.InApp, item.Email, now);
+                db.NotificationPreferences.Add(created);
+                existing[key] = created; // Prevent duplicate insert within the same batch.
+            }
         }
 
         await db.SaveChangesAsync(ct);
@@ -1112,5 +1559,5 @@ public sealed partial class DeliveryPlatformService
         p.BlockOnCriticalFindings, p.RequireTargetBranchProtection, p.InvalidateApprovalsOnPush,
         DeserializeStringList(p.AutoAnalyzeBranchesJson), p.AutoAnalyzePullRequests,
         p.DefaultCodeAcceptancePolicyJson, p.DefaultNonCodeAcceptancePolicyJson,
-        p.ProjectTimezone, p.EstimationUnit, p.WorkItemKeyPrefix, p.Version, p.AllowSingleMemberSelfAcceptance);
+        p.ProjectTimezone, p.EstimationUnit, p.WorkItemKeyPrefix, p.Version, p.AllowSingleMemberSelfAcceptance, p.DueSoonWindowDays);
 }

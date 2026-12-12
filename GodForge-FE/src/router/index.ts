@@ -19,6 +19,7 @@ const router = createRouter({
             children: [
                 { path: '/my-projects', name: 'myProjects', component: () => import('../views/MyProjectsView.vue') },
                 { path: '/my-work', name: 'myWork', component: () => import('../views/MyWorkView.vue') },
+                { path: '/notifications', name: 'notifications', component: () => import('../views/NotificationCenterView.vue') },
                 { path: '/organizations', name: 'organizations', component: () => import('../views/DashboardView.vue') },
                 { path: '/profile', name: 'accountProfile', component: () => import('../views/UserProfileView.vue') },
                 { path: '/account/preferences', name: 'accountPreferences', component: () => import('../views/AccountPreferencesView.vue') },

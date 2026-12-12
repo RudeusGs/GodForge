@@ -52,6 +52,29 @@ export interface FindingDetail {
     history: FindingStatusHistoryItem[];
 }
 
+export interface NotificationTarget {
+    targetType: string;
+    organizationId?: string | null;
+    projectId?: string | null;
+    resourceId?: string | null;
+    resourceKey?: string | null;
+    branchName?: string | null;
+    commitSha?: string | null;
+    filePath?: string | null;
+    startLine?: number | null;
+    endLine?: number | null;
+    threadId?: string | null;
+    tab?: string | null;
+}
+
+export interface NotificationPayload {
+    titleKey?: string;
+    messageKey?: string;
+    params?: Record<string, string>;
+    target?: NotificationTarget | null;
+    actionType?: string | null;
+}
+
 export interface NotificationItem {
     id: string;
     projectId?: string | null;
@@ -61,6 +84,39 @@ export interface NotificationItem {
     link?: string | null;
     isRead: boolean;
     createdAt: string;
+    category?: string;
+    severity?: 'info' | 'success' | 'warning' | 'critical' | string;
+    payloadJson?: string;
+    actorUserId?: string | null;
+    actorDisplayName?: string | null;
+    isArchived?: boolean;
+    readAt?: string | null;
+    organizationId?: string | null;
+    projectName?: string | null;
+}
+
+export interface ActionRequiredItem {
+    id: string;
+    actionType: string;
+    severity: 'critical' | 'warning' | 'info' | string;
+    organizationId: string;
+    projectId: string;
+    projectName: string;
+    titleKey: string;
+    reasonKey: string;
+    params: Record<string, string>;
+    dueOrUpdatedAt?: string | null;
+    target: NotificationTarget;
+}
+
+export interface ActionRequiredSummary {
+    totalCount: number;
+    pendingReviewCount: number;
+    awaitingAcceptanceCount: number;
+    changesRequestedCount: number;
+    overdueOrDueTodayCount: number;
+    blockedWorkCount: number;
+    items: ActionRequiredItem[];
 }
 
 export interface HealthTrendPoint {
@@ -138,11 +194,20 @@ export const collaborationApi = {
     addFindingComment(projectId: string, findingKey: string, content: string) {
         return baseApi.post<ApiResponse<FindingCommentItem>>(`/projects/${projectId}/findings/${encodeURIComponent(findingKey)}/comments`, { content });
     },
-    listNotifications(params?: { unreadOnly?: boolean; page?: number; pageSize?: number }) {
+    listNotifications(params?: { unreadOnly?: boolean; page?: number; pageSize?: number; category?: string; projectId?: string; includeArchived?: boolean }) {
         return baseApi.get<PageResponse<NotificationItem>>('/notifications', { params });
+    },
+    getActionRequired(params?: { projectId?: string; limit?: number }) {
+        return baseApi.get<ApiResponse<ActionRequiredSummary>>('/notifications/action-required', { params });
     },
     markNotificationRead(notificationId: string) {
         return baseApi.post(`/notifications/${notificationId}/read`, {});
+    },
+    markNotificationUnread(notificationId: string) {
+        return baseApi.post(`/notifications/${notificationId}/unread`, {});
+    },
+    archiveNotification(notificationId: string) {
+        return baseApi.post(`/notifications/${notificationId}/archive`, {});
     },
     markAllNotificationsRead() {
         return baseApi.post('/notifications/read-all', {});

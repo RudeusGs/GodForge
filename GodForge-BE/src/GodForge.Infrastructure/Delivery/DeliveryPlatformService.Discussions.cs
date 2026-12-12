@@ -322,24 +322,38 @@ public sealed partial class DeliveryPlatformService
         db.ReviewThreads.Add(thread);
         db.ReviewThreadComments.Add(comment);
 
+        var orgId = await GetProjectOrganizationIdAsync(projectId, ct);
+        var threadTarget = BuildThreadNotificationTarget(orgId, projectId, thread);
+        var notifiedMentions = new List<Guid>();
         foreach (var mentioned in mentionedIds.Where(id => id != actorId))
         {
-            await SendAuthorizedNotificationAsync(
+            if (await SendAuthorizedNotificationAsync(
                 mentioned,
                 projectId,
-                "discussion_mention",
+                "discussion_mentioned",
                 "You were mentioned in a discussion",
                 $"Mentioned in {contextType.ToString().ToLowerInvariant()} discussion: {request.Title ?? request.FilePath ?? request.TargetId}",
-                BuildThreadPermalink(projectId, thread),
+                BuildThreadPermalink(projectId, thread, orgId),
                 $"mention:{comment.Id:N}:{mentioned:N}",
-                ct);
+                actorId,
+                new Dictionary<string, string>
+                {
+                    ["context"] = FormatContextType(contextType),
+                    ["target"] = request.Title ?? request.FilePath ?? request.TargetId
+                },
+                threadTarget,
+                "open_discussion",
+                ct: ct))
+            {
+                notifiedMentions.Add(mentioned);
+            }
         }
 
         await activity.WriteAsync(projectId, actorId, ActivityActions.ReviewThreadCreated, contextType.ToString().ToLowerInvariant(), thread.Id.ToString("D"), ActivityStatus.Succeeded, correlationId, null, ct);
         await db.SaveChangesAsync(ct);
 
-        foreach (var mentioned in mentionedIds.Where(id => id != actorId))
-            await PublishRealtimeAsync("notification.created", userId: mentioned, ct: ct);
+        foreach (var mentioned in notifiedMentions)
+            await PublishRealtimeAsync("notification.created", projectId: projectId, userId: mentioned, ct: ct);
         await PublishRealtimeAsync("discussion.updated", projectId: projectId, ct: ct);
 
         return await BuildThreadDetailAsync(projectId, thread, ct);
@@ -377,27 +391,41 @@ public sealed partial class DeliveryPlatformService
             .ToListAsync(ct);
         participants.Add(thread.CreatedBy);
 
+        var orgId = await GetProjectOrganizationIdAsync(projectId, ct);
         var notifyTargets = participants.Concat(mentionedIds).Where(id => id != actorId).Distinct().ToList();
-        var link = BuildThreadPermalink(projectId, thread);
+        var link = BuildThreadPermalink(projectId, thread, orgId);
+        var threadTarget = BuildThreadNotificationTarget(orgId, projectId, thread);
+        var notifiedUsers = new List<Guid>();
         foreach (var target in notifyTargets)
         {
             var isMention = mentionedIds.Contains(target);
-            await SendAuthorizedNotificationAsync(
+            if (await SendAuthorizedNotificationAsync(
                 target,
                 projectId,
-                isMention ? "discussion_mention" : "discussion_reply",
+                isMention ? "discussion_mentioned" : "discussion_replied",
                 isMention ? "You were mentioned in a reply" : "New discussion reply",
                 $"New activity on discussion '{thread.Title ?? thread.FilePath ?? thread.TargetId}'.",
                 link,
                 $"reply:{comment.Id:N}:{target:N}",
-                ct);
+                actorId,
+                new Dictionary<string, string>
+                {
+                    ["context"] = FormatContextType(thread.ContextType),
+                    ["target"] = thread.Title ?? thread.FilePath ?? thread.TargetId
+                },
+                threadTarget,
+                "open_discussion",
+                ct: ct))
+            {
+                notifiedUsers.Add(target);
+            }
         }
 
         await activity.WriteAsync(projectId, actorId, ActivityActions.ReviewCommentCreated, "review_thread", thread.Id.ToString("D"), ActivityStatus.Succeeded, correlationId, null, ct);
         await db.SaveChangesAsync(ct);
 
-        foreach (var target in notifyTargets)
-            await PublishRealtimeAsync("notification.created", userId: target, ct: ct);
+        foreach (var target in notifiedUsers)
+            await PublishRealtimeAsync("notification.created", projectId: projectId, userId: target, ct: ct);
         await PublishRealtimeAsync("discussion.updated", projectId: projectId, ct: ct);
 
         return await BuildThreadDetailAsync(projectId, thread, ct);
@@ -711,13 +739,28 @@ public sealed partial class DeliveryPlatformService
         return new ReviewThreadDetailDto(threadDto, commentDtos, mappings);
     }
 
-    private static string BuildThreadPermalink(Guid projectId, ReviewThread thread) => thread.ContextType switch
-    {
-        ReviewContextType.PullRequest when thread.PullRequestId.HasValue => $"/projects/{projectId}/pull-requests?pr={thread.PullRequestId.Value}&thread={thread.Id}",
-        ReviewContextType.WorkItem => $"/projects/{projectId}/work?item={Uri.EscapeDataString(thread.TargetId)}&thread={thread.Id}",
-        ReviewContextType.Finding => $"/projects/{projectId}/findings?finding={Uri.EscapeDataString(thread.TargetId)}&thread={thread.Id}",
-        _ => $"/projects/{projectId}/repository?commit={Uri.EscapeDataString(thread.CommitSha ?? "")}&path={Uri.EscapeDataString(thread.FilePath ?? "")}&thread={thread.Id}"
-    };
+    private static CanonicalNotificationCatalog.NotificationTargetDto BuildThreadNotificationTarget(Guid? orgId, Guid projectId, ReviewThread thread)
+        => thread.ContextType switch
+        {
+            ReviewContextType.PullRequest when thread.PullRequestId.HasValue =>
+                new("pull_request", orgId, projectId, thread.PullRequestId.Value.ToString(), FilePath: thread.FilePath, StartLine: thread.StartLine, EndLine: thread.EndLine, ThreadId: thread.Id),
+            ReviewContextType.WorkItem =>
+                new("work_item", orgId, projectId, thread.TargetId, thread.TargetId, ThreadId: thread.Id, Tab: "discussions"),
+            ReviewContextType.Finding =>
+                new("finding", orgId, projectId, thread.TargetId, thread.TargetId, BranchName: thread.BranchName, ThreadId: thread.Id),
+            ReviewContextType.Branch =>
+                new("branch", orgId, projectId, thread.BranchName ?? thread.TargetId, thread.BranchName ?? thread.TargetId, BranchName: thread.BranchName ?? thread.TargetId, ThreadId: thread.Id),
+            ReviewContextType.Commit =>
+                new("commit", orgId, projectId, thread.CommitSha ?? thread.TargetId, CommitSha: thread.CommitSha ?? thread.TargetId, BranchName: thread.BranchName, ThreadId: thread.Id),
+            ReviewContextType.SourceRange =>
+                new("source_range", orgId, projectId, thread.FilePath, BranchName: thread.BranchName, CommitSha: thread.CommitSha, FilePath: thread.FilePath, StartLine: thread.StartLine, EndLine: thread.EndLine, ThreadId: thread.Id),
+            _ =>
+                new("file", orgId, projectId, thread.FilePath ?? thread.TargetId, BranchName: thread.BranchName, CommitSha: thread.CommitSha, FilePath: thread.FilePath, StartLine: thread.StartLine, EndLine: thread.EndLine, ThreadId: thread.Id)
+        };
+
+    private static string BuildThreadPermalink(Guid projectId, ReviewThread thread, Guid? orgId = null)
+        => CanonicalNotificationCatalog.BuildCanonicalLink(BuildThreadNotificationTarget(orgId, projectId, thread))
+           ?? $"/projects/{projectId}/repository?thread={thread.Id}";
 
     private static bool TryParseContextType(string? raw, out ReviewContextType result)
     {

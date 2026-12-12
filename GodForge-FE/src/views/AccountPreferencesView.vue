@@ -10,7 +10,7 @@ import ResourceState from '@/components/workspace/ResourceState.vue';
 import GfBadge from '@/components/ui/GfBadge.vue';
 import StudioLanguageSwitcher from '@/components/studio/StudioLanguageSwitcher.vue';
 
-const { t } = useI18n();
+const { t, te } = useI18n();
 const persisted = ref<UserPreferences>();
 const form = ref<UserPreferencesInput>();
 const loading = ref(true);
@@ -156,7 +156,12 @@ onMounted(() => {
                 <p v-if="categoryFeedback" role="status" class="rounded-lg bg-[var(--gf-brand-soft)] px-3 py-2 text-xs text-[var(--gf-text)]">{{ categoryFeedback }}</p>
                 <div class="divide-y divide-[var(--gf-border)] rounded-lg border border-[var(--gf-border)]">
                     <div v-for="pref in categoryPrefs" :key="pref.eventType" class="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
-                        <span class="font-mono font-medium text-[var(--gf-text)]">{{ pref.eventType }}</span>
+                        <div>
+                            <span class="font-medium text-[var(--gf-text)]">
+                                {{ te(`notifications.events.${pref.eventType}.label`) ? t(`notifications.events.${pref.eventType}.label`) : pref.eventType.replace(/_/g, ' ') }}
+                            </span>
+                            <span class="ml-2 font-mono text-[10px] text-[var(--gf-text-muted)]">{{ pref.eventType }}</span>
+                        </div>
                         <div class="flex items-center gap-4">
                             <label class="flex items-center gap-1.5 text-[var(--gf-text-secondary)]">
                                 <input v-model="pref.inApp" type="checkbox" />

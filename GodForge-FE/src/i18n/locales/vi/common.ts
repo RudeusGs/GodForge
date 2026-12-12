@@ -65,7 +65,7 @@ export const commonVi = {
     "createReport": "Tạo báo cáo"
 },
     nav: {
-        project: 'Dự án', explore: 'Khám phá', delivery: 'Giao hàng', quality: 'Chất lượng', manage: 'Quản lý', myProjects: 'Dự án của tôi', myWork: 'Việc của tôi',
+        project: 'Dự án', explore: 'Khám phá', delivery: 'Giao hàng', quality: 'Chất lượng', manage: 'Quản lý', myProjects: 'Dự án của tôi', myWork: 'Việc của tôi', notifications: 'Thông báo',
         workItems: 'Công việc',
         pullRequests: 'Pull Requests',
         planningRoadmap: 'Kế hoạch & Lộ trình',

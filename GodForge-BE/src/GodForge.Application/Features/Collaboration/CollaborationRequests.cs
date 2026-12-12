@@ -73,11 +73,19 @@ public sealed class AssignFindingCommandHandler(
 
         if (notifyAssignee)
         {
+            var target = new GodForge.Application.Features.Delivery.Services.CanonicalNotificationCatalog.NotificationTargetDto(
+                "finding", null, r.ProjectId, state.StableFindingKey, state.StableFindingKey);
+            var payload = GodForge.Application.Features.Delivery.Services.CanonicalNotificationCatalog.SerializePayload(
+                "finding_assigned",
+                new Dictionary<string, string> { ["findingKey"] = state.StableFindingKey, ["ruleCode"] = state.RuleCode },
+                target,
+                "open_finding");
+            var link = GodForge.Application.Features.Delivery.Services.CanonicalNotificationCatalog.BuildCanonicalLink(target);
             await store.AddNotificationAsync(Notification.Create(
                 r.AssigneeUserId!.Value, r.ProjectId, "finding_assigned",
                 "Finding assigned",
                 "A team member assigned a finding to you.",
-                $"/projects/{r.ProjectId}/findings/{Uri.EscapeDataString(state.StableFindingKey)}", now), ct);
+                link, now, null, "analysis", "info", payload, r.ActorId), ct);
         }
 
         await audit.WriteAuditAsync(r.ActorId, r.ProjectId, "finding.assigned", "finding", state.Id, "succeeded",
@@ -86,7 +94,7 @@ public sealed class AssignFindingCommandHandler(
         await unitOfWork.SaveChangesAsync(ct);
 
         if (notifyAssignee && realtime is not null)
-            await realtime.PublishAsync(new WorkspaceRealtimeEvent("notification.created", UserId: r.AssigneeUserId), ct);
+            await realtime.PublishAsync(new WorkspaceRealtimeEvent("notification.created", ProjectId: r.ProjectId, UserId: r.AssigneeUserId), ct);
         return (await store.GetFindingDetailAsync(r.ProjectId, r.FindingKey, ct))!;
     }
 }
@@ -162,29 +170,53 @@ public sealed class AddFindingCommentCommandHandler(
 
         if (state.AssigneeUserId.HasValue && state.AssigneeUserId.Value != r.ActorId)
         {
+            var target = new GodForge.Application.Features.Delivery.Services.CanonicalNotificationCatalog.NotificationTargetDto(
+                "finding", null, r.ProjectId, state.StableFindingKey, state.StableFindingKey);
+            var payload = GodForge.Application.Features.Delivery.Services.CanonicalNotificationCatalog.SerializePayload(
+                "finding_commented",
+                new Dictionary<string, string> { ["findingKey"] = state.StableFindingKey, ["ruleCode"] = state.RuleCode },
+                target,
+                "open_finding");
+            var link = GodForge.Application.Features.Delivery.Services.CanonicalNotificationCatalog.BuildCanonicalLink(target);
             await store.AddNotificationAsync(Notification.Create(
                 state.AssigneeUserId.Value, r.ProjectId, "finding_commented",
                 "New finding comment",
                 "A team member commented on your finding.",
-                $"/projects/{r.ProjectId}/findings/{Uri.EscapeDataString(state.StableFindingKey)}", now), ct);
+                link, now, null, "discussion", "info", payload, r.ActorId), ct);
         }
 
         await activity.WriteAsync(r.ProjectId, r.ActorId, "finding.commented", "finding", state.StableFindingKey, ActivityStatus.Succeeded, r.CorrelationId, null, ct);
         await unitOfWork.SaveChangesAsync(ct);
 
         if (state.AssigneeUserId.HasValue && state.AssigneeUserId.Value != r.ActorId && realtime is not null)
-            await realtime.PublishAsync(new WorkspaceRealtimeEvent("notification.created", UserId: state.AssigneeUserId), ct);
+            await realtime.PublishAsync(new WorkspaceRealtimeEvent("notification.created", ProjectId: r.ProjectId, UserId: state.AssigneeUserId), ct);
         return (await store.GetFindingDetailAsync(r.ProjectId, r.FindingKey, ct))!;
     }
 }
 
 // --- Notifications ---
 
-public sealed record ListNotificationsQuery(Guid ActorId, bool UnreadOnly, int Page, int PageSize) : IRequest<Result<PagedResult<NotificationItemDto>>>;
+public sealed record ListNotificationsQuery(
+    Guid ActorId,
+    bool UnreadOnly,
+    int Page,
+    int PageSize,
+    string? Category = null,
+    Guid? ProjectId = null,
+    bool IncludeArchived = false) : IRequest<Result<PagedResult<NotificationItemDto>>>;
+
 public sealed class ListNotificationsQueryHandler(ICollaborationStore store) : IRequestHandler<ListNotificationsQuery, Result<PagedResult<NotificationItemDto>>>
 {
     public async Task<Result<PagedResult<NotificationItemDto>>> Handle(ListNotificationsQuery r, CancellationToken ct)
-        => await store.GetUserNotificationsAsync(r.ActorId, r.UnreadOnly, Math.Max(1, r.Page), Math.Clamp(r.PageSize, 1, 50), ct);
+        => await store.GetUserNotificationsAsync(
+            r.ActorId,
+            r.UnreadOnly,
+            Math.Max(1, r.Page),
+            Math.Clamp(r.PageSize, 1, 50),
+            ct,
+            r.Category,
+            r.ProjectId,
+            r.IncludeArchived);
 }
 
 public sealed record MarkNotificationReadCommand(Guid ActorId, Guid NotificationId) : IRequest<Result>;
@@ -193,6 +225,30 @@ public sealed class MarkNotificationReadCommandHandler(ICollaborationStore store
     public async Task<Result> Handle(MarkNotificationReadCommand r, CancellationToken ct)
     {
         var updated = await store.MarkNotificationReadAsync(r.ActorId, r.NotificationId, ct);
+        if (!updated) return ApplicationError.NotFound("RESOURCE_NOT_FOUND", "Notification was not found.");
+        await unitOfWork.SaveChangesAsync(ct);
+        return Result.Success();
+    }
+}
+
+public sealed record MarkNotificationUnreadCommand(Guid ActorId, Guid NotificationId) : IRequest<Result>;
+public sealed class MarkNotificationUnreadCommandHandler(ICollaborationStore store, IUnitOfWork unitOfWork) : IRequestHandler<MarkNotificationUnreadCommand, Result>
+{
+    public async Task<Result> Handle(MarkNotificationUnreadCommand r, CancellationToken ct)
+    {
+        var updated = await store.MarkNotificationUnreadAsync(r.ActorId, r.NotificationId, ct);
+        if (!updated) return ApplicationError.NotFound("RESOURCE_NOT_FOUND", "Notification was not found.");
+        await unitOfWork.SaveChangesAsync(ct);
+        return Result.Success();
+    }
+}
+
+public sealed record ArchiveNotificationCommand(Guid ActorId, Guid NotificationId) : IRequest<Result>;
+public sealed class ArchiveNotificationCommandHandler(ICollaborationStore store, IUnitOfWork unitOfWork) : IRequestHandler<ArchiveNotificationCommand, Result>
+{
+    public async Task<Result> Handle(ArchiveNotificationCommand r, CancellationToken ct)
+    {
+        var updated = await store.ArchiveNotificationAsync(r.ActorId, r.NotificationId, ct);
         if (!updated) return ApplicationError.NotFound("RESOURCE_NOT_FOUND", "Notification was not found.");
         await unitOfWork.SaveChangesAsync(ct);
         return Result.Success();
@@ -208,6 +264,13 @@ public sealed class MarkAllNotificationsReadCommandHandler(ICollaborationStore s
         await unitOfWork.SaveChangesAsync(ct);
         return Result.Success();
     }
+}
+
+public sealed record GetActionRequiredQuery(Guid ActorId, Guid? ProjectId = null, int Limit = 50) : IRequest<Result<ActionRequiredSummaryDto>>;
+public sealed class GetActionRequiredQueryHandler(ICollaborationStore store) : IRequestHandler<GetActionRequiredQuery, Result<ActionRequiredSummaryDto>>
+{
+    public async Task<Result<ActionRequiredSummaryDto>> Handle(GetActionRequiredQuery r, CancellationToken ct)
+        => await store.GetActionRequiredAsync(r.ActorId, r.ProjectId, Math.Clamp(r.Limit, 1, 100), ct);
 }
 
 // --- Dashboard ---
