@@ -1,0 +1,16 @@
+{
+  "name": "godforge-e2e",
+  "private": true,
+  "version": "1.0.0",
+  "description": "GodForge browser workflows against controlled API contracts",
+  "scripts": {
+    "test": "playwright test",
+    "test:headed": "playwright test --headed"
+  },
+  "license": "UNLICENSED",
+  "type": "commonjs",
+  "devDependencies": {
+    "@playwright/test": "^1.62.1",
+    "@types/node": "^26.2.0"
+  }
+}

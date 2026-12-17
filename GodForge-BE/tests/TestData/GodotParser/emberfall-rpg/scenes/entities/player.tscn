@@ -1,0 +1,17 @@
+[gd_scene load_steps=4 format=3 uid="uid://emberfall_player"]
+
+[ext_resource type="Script" path="res://scripts/entities/player.gd" id="1_player_gd"]
+[ext_resource type="Resource" path="res://resources/player_stats.tres" id="2_stats"]
+[ext_resource type="Shader" path="res://shaders/ember_glow.gdshader" id="3_shader"]
+
+[node name="Player" type="CharacterBody2D" groups=["player", "damageable"]]
+script = ExtResource("1_player_gd")
+stats = ExtResource("2_stats")
+glow_shader = ExtResource("3_shader")
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="."]
+
+[node name="Camera2D" type="Camera2D" parent="."]
+position_smoothing_enabled = true
+
+[node name="Hitbox" type="Area2D" parent="." groups=["combat"]]

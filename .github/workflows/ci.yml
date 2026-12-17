@@ -1,0 +1,239 @@
+name: CI Quality Gates
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend-quality-gate:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: godforge
+          POSTGRES_PASSWORD: godforge_local_password
+          POSTGRES_DB: godforge_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U godforge -d godforge_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      GODFORGE_TEST_POSTGRES: Host=localhost;Port=5432;Database=godforge_test;Username=godforge;Password=godforge_local_password
+      GODFORGE_TEST_REDIS: localhost:6379
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: GodForge-BE/global.json
+      - name: Restore dependencies
+        working-directory: GodForge-BE
+        run: dotnet restore --locked-mode
+      - name: Build
+        working-directory: GodForge-BE
+        run: dotnet build --no-restore
+      - name: Record SDK and runtime diagnostics
+        working-directory: GodForge-BE
+        run: dotnet --info
+      - name: Test
+        working-directory: GodForge-BE
+        run: dotnet test --no-build --collect:"XPlat Code Coverage" --logger trx --results-directory TestResults
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backend-test-results
+          path: GodForge-BE/TestResults
+      - name: Capture service diagnostics on failure
+        if: failure()
+        run: |
+          docker logs ${{ job.services.postgres.id }}
+          docker logs ${{ job.services.redis.id }}
+      - name: Format check
+        working-directory: GodForge-BE
+        run: dotnet format --verify-no-changes
+      - name: Vulnerability check
+        run: node scripts/check-dotnet-vulnerabilities.mjs
+
+  frontend-quality-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        working-directory: GodForge-FE
+        run: npm ci --no-audit --no-fund
+      - name: Lint
+        working-directory: GodForge-FE
+        run: npm run lint
+      - name: Typecheck
+        working-directory: GodForge-FE
+        run: npm run typecheck
+      - name: Test
+        working-directory: GodForge-FE
+        run: npm run test:unit
+      - name: Build
+        working-directory: GodForge-FE
+        run: npm run build
+      - name: Audit high vulnerabilities
+        working-directory: GodForge-FE
+        run: npm audit --audit-level=high
+
+  documentation-quality-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/check-doc-links.mjs
+      - run: npm ci --no-audit --no-fund
+      - run: npm audit --audit-level=high
+      - name: Check whitespace in the complete change
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: git diff --check "$BASE_SHA" HEAD
+
+  backend-runtime-quality-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build and start .NET 10 backend runtime images
+        run: docker compose -f docker-compose.backend.yml up -d --build --wait
+      - name: Verify real HTTP, sessions, tenant workflows and SMTP delivery
+        run: node scripts/backend-smoke.mjs
+      - name: Stop backend runtime stack
+        if: always()
+        run: docker compose -f docker-compose.backend.yml down
+
+  browser-quality-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+        working-directory: GodForge-FE
+      - run: npm ci --no-audit --no-fund
+        working-directory: GodForge-E2E
+      - run: npm audit --audit-level=high
+        working-directory: GodForge-E2E
+      - name: Typecheck browser acceptance tests
+        run: node ../GodForge-FE/node_modules/typescript/bin/tsc --noEmit --ignoreDeprecations 6.0
+        working-directory: GodForge-E2E
+      - run: npx playwright install --with-deps chromium
+        working-directory: GodForge-E2E
+      - run: npm test
+        working-directory: GodForge-E2E
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: browser-test-results
+          path: GodForge-E2E/test-results
+
+  workspace-live-quality-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+        working-directory: GodForge-FE
+      - run: npm ci --no-audit --no-fund
+        working-directory: GodForge-E2E
+      - run: npx playwright install --with-deps chromium
+        working-directory: GodForge-E2E
+      - name: Verify real workspace workflows with isolated services
+        run: npm run test:workspace:live
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: workspace-live-test-results
+          path: GodForge-E2E/test-results
+
+  m2-provider-acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            GodForge-FE/package-lock.json
+            GodForge-E2E/package-lock.json
+      - run: npm ci --prefix GodForge-FE --no-audit --no-fund
+      - run: npm ci --prefix GodForge-E2E --no-audit --no-fund
+      - run: npx --prefix GodForge-E2E playwright install --with-deps chromium
+      - name: Real isolated API, Worker, Forgejo, Git and browser acceptance
+        run: npm run test:m2:acceptance
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: m2-provider-browser-failures
+          path: GodForge-E2E/test-results
+
+  secret-quality-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan checked-out source for credentials
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/repo:ro" ghcr.io/gitleaks/gitleaks:latest dir /repo --redact --no-banner
+
+  container-security-quality-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/trivy
+          key: trivy-db-v2-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: trivy-db-v2-${{ runner.os }}-
+      - name: Build API and Worker release images
+        run: |
+          docker build --target api -f GodForge-BE/Dockerfile -t godforge-api:ci .
+          docker build --target worker -f GodForge-BE/Dockerfile -t godforge-worker:ci .
+      - name: Refresh vulnerability database through official registries
+        run: docker run --rm -v "$HOME/.cache/trivy:/root/.cache/trivy" aquasec/trivy:0.69.3 image --download-db-only --db-repository ghcr.io/aquasecurity/trivy-db:2 --db-repository public.ecr.aws/aquasecurity/trivy-db:2 --timeout 12m --no-progress
+      - name: Scan API runtime and dependencies
+        run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$HOME/.cache/trivy:/root/.cache/trivy" aquasec/trivy:0.69.3 image --skip-db-update --exit-code 1 --severity HIGH,CRITICAL --scanners vuln godforge-api:ci
+      - name: Scan Worker runtime and dependencies
+        run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$HOME/.cache/trivy:/root/.cache/trivy" aquasec/trivy:0.69.3 image --skip-db-update --exit-code 1 --severity HIGH,CRITICAL --scanners vuln godforge-worker:ci
